@@ -261,13 +261,13 @@ int main(int argc, char **argv)
     }
     const char *draft = outbox_draft(box, channel, NULL),
                *other = outbox_draft(box, second_channel, NULL);
-    json_t *result =
-        json_pack("{s:b,s:i,s:b,s:b,s:i,s:I,s:i,s:I,s:b,s:b,s:b,s:i,s:s,s:s}", "saved", saved,
-                  "submit", (int)submitted, "queued_behind", queued_behind, "result_ready", result_ready, "state",
-                  (int)operation.state, "id", (json_int_t)id, "status", (int)operation.status,
-                  "second_id", (json_int_t)second_id, "second_ready", second_ready, "transmitted",
-                  operation.transmitted, "need_confirmation", need_confirmation, "confirmed_count",
-                  (int)count, "draft", draft ? draft : "", "second_draft", other ? other : "");
+    json_t *result = json_pack(
+        "{s:b,s:i,s:b,s:b,s:i,s:I,s:i,s:I,s:b,s:b,s:b,s:i,s:s,s:s}", "saved", saved, "submit",
+        (int)submitted, "queued_behind", queued_behind, "result_ready", result_ready, "state",
+        (int)operation.state, "id", (json_int_t)id, "status", (int)operation.status, "second_id",
+        (json_int_t)second_id, "second_ready", second_ready, "transmitted", operation.transmitted,
+        "need_confirmation", need_confirmation, "confirmed_count", (int)count, "draft",
+        draft ? draft : "", "second_draft", other ? other : "");
     json_object_set_new(result, "second_state", json_integer((json_int_t)second.state));
     json_object_set_new(result, "withdrawn", json_integer(withdrawn));
     json_object_set_new(result, "session", json_boolean(auth_has_session(session)));

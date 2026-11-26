@@ -805,7 +805,9 @@ class HistoryTerminal(support.HistoryTerminal):
                 self.assertNotEqual(block[column].bg, cell("DEPOIS").bg)
                 self.assertEqual(block[column - 1].bg, block[column].bg)
                 tail = column + len("**LITERAL**")
-                self.assertTrue(all(block[x].bg == block[column].bg for x in range(tail, tail + 20)))
+                self.assertTrue(
+                    all(block[x].bg == block[column].bg for x in range(tail, tail + 20))
+                )
             finally:
                 self.assertTrue(t.close())
 

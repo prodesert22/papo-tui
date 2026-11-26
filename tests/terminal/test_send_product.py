@@ -66,9 +66,7 @@ class SendProduct(support.SendProduct):
                 self.assertNotIn("Segunda na fila", self.history_text(terminal))
                 # A right click on the send in flight offers to cancel it.
                 row = next(
-                    y
-                    for y, line in enumerate(terminal.screen.display)
-                    if "Primeira pesada" in line
+                    y for y, line in enumerate(terminal.screen.display) if "Primeira pesada" in line
                 )
                 column = terminal.screen.display[row].index("Primeira pesada")
                 terminal.send(f"\x1b[<2;{column + 1};{row + 1}M\x1b[<2;{column + 1};{row + 1}m")
@@ -99,9 +97,7 @@ class SendProduct(support.SendProduct):
                 self.wait(terminal, "Terceira na fila")
                 # The [x] of the newest queued send removes only that one.
                 row = max(
-                    y
-                    for y, line in enumerate(terminal.screen.display)
-                    if "na fila [x]" in line
+                    y for y, line in enumerate(terminal.screen.display) if "na fila [x]" in line
                 )
                 column = terminal.screen.display[row].index("[x]") + 1
                 terminal.send(f"\x1b[<0;{column + 1};{row + 1}M\x1b[<0;{column + 1};{row + 1}m")

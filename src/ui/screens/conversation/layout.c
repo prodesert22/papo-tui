@@ -535,12 +535,13 @@ int conversation_walk(view *ui, int first, bool paint, bool save, int *anchor)
                                      r->segments[k].width);
                         }
                 for (int k = 0; pending && k < r->count; ++k)
-                    if (!strcmp(r->segments[k].key, "status:dismiss") && r->segments[k].width >= 3) {
+                    if (!strcmp(r->segments[k].key, "status:dismiss") &&
+                        r->segments[k].width >= 3) {
                         int x = 2 + r->x + r->indent + r->segments[k].x + r->segments[k].width - 3;
                         mvwchgat(ui->body, y, x, 3, A_BOLD, THEME_PANEL_ACTIVE, NULL);
                         conversation_message_hit(ui, conversation_str(m, "id"), DISMISS_HIT,
-                                                 getbegy(ui->body) + y, getbegx(ui->body) + x, 1,
-                                                 3, operation);
+                                                 getbegy(ui->body) + y, getbegx(ui->body) + x, 1, 3,
+                                                 operation);
                     }
                 if (r->count && !strcmp(r->segments[0].key, "reply"))
                     conversation_message_hit(

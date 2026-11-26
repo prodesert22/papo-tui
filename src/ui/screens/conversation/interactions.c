@@ -348,8 +348,7 @@ static size_t pending_entry(view *ui)
 }
 static uint64_t pending_operation(view *ui)
 {
-    return pending_entry(ui) == SIZE_MAX ? 0
-                                         : g_ascii_strtoull(ui->selected_message + 8, NULL, 10);
+    return pending_entry(ui) == SIZE_MAX ? 0 : g_ascii_strtoull(ui->selected_message + 8, NULL, 10);
 }
 static void select_entry(view *ui, size_t index)
 {
@@ -457,8 +456,7 @@ void conversation_interactions_sync(view *ui)
     }
     if (ui->reactors_open && history_recovering(ui->model))
         conversation_interactions_close(ui);
-    if (*ui->selected_message && selected_index(ui) == SIZE_MAX &&
-        pending_entry(ui) == SIZE_MAX) {
+    if (*ui->selected_message && selected_index(ui) == SIZE_MAX && pending_entry(ui) == SIZE_MAX) {
         conversation_interactions_close(ui);
         if (history_message_count(ui->model))
             select_message(ui, history_message_count(ui->model) - 1);
@@ -642,14 +640,14 @@ static int server_menu_count(view *ui)
 static int menu_count(view *ui)
 {
     int items[MESSAGE_ACTIONS];
-    return *ui->channel_context_id ? ui->channel_menu == 1 ? 7
-                                     : ui->channel_menu == 2
-                                         ? 4
-                                         : 2 + channel_menu_first(ui) + channel_menu_configure(ui)
-           : ui->server_context    ? server_menu_count(ui)
+    return *ui->channel_context_id                     ? ui->channel_menu == 1 ? 7
+                                                         : ui->channel_menu == 2
+                                                             ? 4
+                                                             : 2 + channel_menu_first(ui) + channel_menu_configure(ui)
+           : ui->server_context                        ? server_menu_count(ui)
            : *ui->dm_context_id || ui->pending_context ? 1
-           : ui->delete_confirm    ? 2
-                                   : menu_actions(ui, items);
+           : ui->delete_confirm                        ? 2
+                                                       : menu_actions(ui, items);
 }
 static void message_action(view *ui, int action)
 {
@@ -1180,7 +1178,7 @@ void conversation_interactions_draw(view *ui)
         mvwhline(w, 1, 1, ' ', width - 2);
         theme_focus_here(w, 1, 2);
         text_label(w, 1, 1, width - 2,
-                   !known                               ? ""
+                   !known                              ? ""
                    : operation.state == OUTBOX_QUEUED  ? _("Remover da fila")
                    : operation.state == OUTBOX_SENDING ? _("Cancelar envio")
                                                        : _("Descartar mensagem"));
