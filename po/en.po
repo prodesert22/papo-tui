@@ -109,9 +109,17 @@ msgstr ""
 "\n"
 "User guide: https://github.com/prodesert22/papo-tui/blob/main/docs/usage.md\n"
 
+#: src/ui/components/share_dialog.c
+msgid " (principal)"
+msgstr " (primary)"
+
 #: src/ui/components/quick_switcher.c
 msgid " (silenciado)"
 msgstr " (muted)"
+
+#: src/ui/screens/conversation/call.c
+msgid " (você)"
+msgstr " (you)"
 
 #: src/ui/screens/profiles.c
 msgid " Adicionar perfil "
@@ -208,6 +216,10 @@ msgstr " · No audio device"
 #: src/ui/components/server_settings/members.c
 msgid " · banido"
 msgstr " · banned"
+
+#: src/ui/screens/conversation/drawing.c
+msgid " · compartilhando a tela"
+msgstr " · sharing your screen"
 
 #: src/ui/components/server_settings/members.c
 msgid " · dono"
@@ -308,6 +320,10 @@ msgstr "%s · Moderation: %s"
 #: src/ui/components/settings.c
 msgid "%s é fixa nesta área: %s."
 msgstr "%s is fixed in this area: %s."
+
+#: src/ui/screens/conversation/drawing.c
+msgid "%s%s · Chamada"
+msgstr "%s%s · Call"
 
 #: src/ui/screens/conversation/drawing.c
 msgid "%s%s · Histórico"
@@ -437,6 +453,14 @@ msgstr "This version's signature does not match; nothing was downloaded."
 msgid "A busca de GIFs falhou"
 msgstr "The GIF search failed"
 
+#: src/net/voice/client.c
+msgid "A captura da tela parou. O compartilhamento foi encerrado."
+msgstr "The screen capture stopped. Sharing has ended."
+
+#: src/ui/screens/conversation/conversation.c
+msgid "A chamada ativa é de outro servidor."
+msgstr "The active call is on another server."
+
 #: src/net/realtime/websocket.c
 msgid "A conexão de tempo real falhou durante o envio."
 msgstr "The real-time connection failed while sending."
@@ -537,6 +561,14 @@ msgstr "The session has no valid cookie. Sign in again."
 msgid "A sessão precisou ser confirmada de novo. Tente trocar a senha outra vez"
 msgstr "The session had to be confirmed again. Try changing the password once more"
 
+#: src/ui/screens/conversation/call.c
+msgid "A transmissão não chegou. Tentando de novo…"
+msgstr "The shared screen did not arrive. Trying again…"
+
+#: src/ui/screens/conversation/call.c
+msgid "A transmissão terminou."
+msgstr "The screen share ended."
+
 #: src/ui/components/settings.c
 msgid "ASCII"
 msgstr "ASCII"
@@ -556,6 +588,10 @@ msgstr "Run papo-tui in an interactive terminal.\n"
 #: src/ui/screens/conversation/drawing.c
 msgid "Abra um canal de texto"
 msgstr "Open a text channel"
+
+#: src/ui/screens/conversation/conversation.c
+msgid "Abra um canal de voz para ver a chamada."
+msgstr "Open a voice channel to see its call."
 
 #: src/model/conversation/discovery.c
 msgid "Abra uma conversa para ver as fixadas."
@@ -757,6 +793,10 @@ msgstr "Waiting to send the password change…"
 msgid "Aguardando para enviar."
 msgstr "Waiting to send."
 
+#: src/ui/screens/conversation/call.c
+msgid "Aguardando…"
+msgstr "Waiting…"
+
 #: src/model/conversation/server_admin.c
 msgid "Aguarde a alteração anterior terminar"
 msgstr "Wait for the previous change to finish"
@@ -906,6 +946,10 @@ msgid "Alternar as colunas de reações e pessoas"
 msgstr "Switch between the reaction and people columns"
 
 #: src/ui/components/help.c
+msgid "Alternar o canal de voz entre a chamada e as mensagens"
+msgstr "Switch the voice channel between its call and its messages"
+
+#: src/ui/components/help.c
 msgid "Alternar o foco entre áudio, microfone e Configurações"
 msgstr "Move focus between audio, microphone and Settings"
 
@@ -932,6 +976,10 @@ msgstr "Enlarge the terminal to 44 columns and 22 rows."
 #: src/ui/screens/conversation/drawing.c
 msgid "Amplie o terminal para 44×14."
 msgstr "Enlarge the terminal to 44×14."
+
+#: src/ui/screens/conversation/call.c
+msgid "Amplie o terminal para ver a chamada."
+msgstr "Enlarge the terminal to see the call."
 
 #: src/ui/components/file_picker.c src/ui/screens/conversation/drawing.c
 msgid "Anexar"
@@ -1053,6 +1101,10 @@ msgstr "Audio options become available when WebRTC is present."
 msgid "As senhas não coincidem."
 msgstr "The passwords do not match."
 
+#: src/ui/components/help.c
+msgid "Assistir à tela compartilhada ao vivo; ← e → passam a outra tela"
+msgstr "Watch the shared screen live; ← and → switch to another screen"
+
 #: src/ui/components/settings.c
 msgid "Atalhos"
 msgstr "Shortcuts"
@@ -1080,6 +1132,10 @@ msgstr "Activate the server or open the connection to another server"
 #: src/ui/components/server_settings/members.c
 msgid "Ativo"
 msgstr "Active"
+
+#: src/ui/screens/conversation/call.c
+msgid "Atualizando as miniaturas das telas."
+msgstr "Refreshing the screen thumbnails."
 
 #: src/model/conversation/discovery.c
 msgid "Atualizando fixadas…"
@@ -1581,6 +1637,10 @@ msgstr "Cancel the newest send in progress or remove it from the queue"
 msgid "Cancelar uma conexão ou voltar à sessão anterior"
 msgstr "Cancel a connection or return to the previous session"
 
+#: src/config/keymap.c
+msgid "Capturar de novo as miniaturas das telas compartilhadas"
+msgstr "Capture the shared screen thumbnails again"
+
 #: src/ui/components/help.c
 msgid "Capturar qualquer combinação ou os botões 4/5 do mouse; Esc cancela a captura"
 msgstr "Capture any combination or mouse buttons 4/5; Esc cancels the capture"
@@ -1729,6 +1789,10 @@ msgstr "Notification center"
 msgid "Certificado TLS da mídia não é confiável."
 msgstr "The media's TLS certificate is not trusted."
 
+#: src/config/keymap.c src/ui/screens/conversation/conversation.c src/ui/screens/conversation/drawing.c
+msgid "Chamada"
+msgstr "Call"
+
 #: src/ui/screens/conversation/drawing.c
 msgid "Chamada conectada"
 msgstr "Call connected"
@@ -1744,6 +1808,10 @@ msgstr "Call ended: connection or session interrupted."
 #: src/net/voice/client.c
 msgid "Chamada encerrada: permissão de voz removida."
 msgstr "Call ended: voice permission removed."
+
+#: src/ui/screens/conversation/drawing.c
+msgid "Chat/Chamada"
+msgstr "Chat/Call"
 
 #: src/app/session_slot.c
 msgid "Chaveiro indisponível. A sessão fica apenas nesta execução."
@@ -1849,6 +1917,34 @@ msgstr "Compact"
 msgid "Compacta tira a linha em branco entre autores; Confortável também separa as mensagens de um mesmo autor. Salvo na sua conta deste servidor."
 msgstr "Compact removes the blank line between authors; Comfortable also separates messages from the same author. Saved in your account on this server."
 
+#: src/ui/screens/conversation/call.c
+msgid "Compartilhamento de tela cancelado."
+msgstr "Screen sharing cancelled."
+
+#: src/ui/screens/conversation/call.c
+msgid "Compartilhamento de tela encerrado."
+msgstr "Screen sharing ended."
+
+#: src/ui/screens/conversation/drawing.c
+msgid "Compartilhando a tela"
+msgstr "Sharing your screen"
+
+#: src/ui/screens/conversation/call.c
+msgid "Compartilhar"
+msgstr "Share"
+
+#: src/ui/components/help.c
+msgid "Compartilhar a sua tela na chamada, ou parar de compartilhar"
+msgstr "Share your screen in the call, or stop sharing"
+
+#: src/config/keymap.c
+msgid "Compartilhar a tela na chamada ou parar de compartilhar"
+msgstr "Share the screen in the call or stop sharing"
+
+#: src/ui/components/share_dialog.c
+msgid "Compartilhar tela"
+msgstr "Share screen"
+
 #: src/ui/screens/conversation/conversation.c
 msgid "Conclua a edição antes de anexar arquivos."
 msgstr "Finish editing before attaching files."
@@ -1861,9 +1957,17 @@ msgstr "Connected"
 msgid "Conectando tempo real…"
 msgstr "Connecting real time…"
 
+#: src/ui/screens/conversation/call.c
+msgid "Conectando à transmissão…"
+msgstr "Connecting to the shared screen…"
+
 #: src/ui/screens/conversation/drawing.c
 msgid "Conectando/saindo da chamada"
 msgstr "Joining/leaving the call"
+
+#: src/ui/screens/conversation/call.c
+msgid "Conectando…"
+msgstr "Connecting…"
 
 #: src/ui/components/help.c
 msgid "Conectar outro servidor"
@@ -2084,6 +2188,10 @@ msgstr "Adjusted contrast"
 #: src/ui/components/settings.c
 msgid "Contraste: < %s >"
 msgstr "Contrast: < %s >"
+
+#: src/ui/screens/conversation/drawing.c
+msgid "Controles da chamada"
+msgstr "Call controls"
 
 #: src/ui/screens/message_browser.c
 msgid "Contém link"
@@ -2626,6 +2734,14 @@ msgid "Enter / clique"
 msgstr "Enter / click"
 
 #: src/ui/components/help.c
+msgid "Enter / clique direito"
+msgstr "Enter / right click"
+
+#: src/ui/components/help.c
+msgid "Enter / clique numa tela"
+msgstr "Enter / click on a screen"
+
+#: src/ui/components/help.c
 msgid "Enter / →"
 msgstr "Enter / →"
 
@@ -2652,6 +2768,10 @@ msgstr "Enter on voice"
 #: src/ui/components/mention_popup.c
 msgid "Enter envia · Esc fecha"
 msgstr "Enter sends · Esc closes"
+
+#: src/ui/components/help.c
+msgid "Enter na chamada atual"
+msgstr "Enter on your current call"
 
 #: src/ui/components/help.c
 msgid "Enter ou clique preenche os filtros de uma busca anterior"
@@ -2681,6 +2801,10 @@ msgstr "Input: < %s >"
 msgid "Entrando na chamada de voz…"
 msgstr "Joining the voice call…"
 
+#: src/ui/screens/conversation/call.c
+msgid "Entrando na chamada…"
+msgstr "Joining the call…"
+
 #: src/net/auth/client.c
 msgid "Entrando na sua conta…"
 msgstr "Signing in to your account…"
@@ -2689,6 +2813,10 @@ msgstr "Signing in to your account…"
 msgid "Entrar em chamadas"
 msgstr "Join calls"
 
+#: src/config/keymap.c src/ui/components/help.c
+msgid "Entrar na chamada ou sair dela"
+msgstr "Join or leave the call"
+
 #: src/ui/components/help.c
 msgid "Entrar nos controles Canais/DMs"
 msgstr "Go to the Channels/DMs controls"
@@ -2696,6 +2824,10 @@ msgstr "Go to the Channels/DMs controls"
 #: src/config/keymap.c src/ui/components/help.c
 msgid "Entrar ou sair da seleção de mensagens"
 msgstr "Enter or leave message selection"
+
+#: src/net/voice/client.c
+msgid "Entre na chamada para compartilhar a tela."
+msgstr "Join the call to share your screen."
 
 #: src/ui/screens/login.c
 msgid "Entre na sua comunidade"
@@ -2885,6 +3017,10 @@ msgstr "Esc: back"
 msgid "Escolha a pessoa na lista abaixo do campo."
 msgstr "Choose the person in the list below the field."
 
+#: src/ui/screens/conversation/call.c
+msgid "Escolha a tela ou janela na pergunta do sistema."
+msgstr "Choose the screen or window in the system's question."
+
 #: src/ui/components/file_picker.c
 msgid "Escolha os anexos que deseja baixar:"
 msgstr "Choose the attachments to download:"
@@ -2998,6 +3134,10 @@ msgid "Escolher um membro"
 msgstr "Choose a member"
 
 #: src/ui/components/help.c
+msgid "Escolher um participante"
+msgstr "Choose a participant"
+
+#: src/ui/components/help.c
 msgid "Escolher uma notificação"
 msgstr "Choose a notification"
 
@@ -3069,6 +3209,14 @@ msgstr "This action works in text fields: use Ctrl, Alt or F1–F12."
 msgid "Esta função já tem %d teclas."
 msgstr "This action already has %d keys."
 
+#: src/ui/screens/conversation/call.c
+msgid "Esta instalação não tem a captura de tela deste sistema."
+msgstr "This installation lacks this system's screen capture."
+
+#: src/net/voice/client.c
+msgid "Esta instalação não tem o codificador de vídeo para compartilhar a tela."
+msgstr "This installation lacks the video encoder for sharing the screen."
+
 #: src/net/auth/responses.c
 msgid "Esta instância é privada. Preencha a senha do servidor."
 msgstr "This instance is private. Fill in the server password."
@@ -3088,6 +3236,10 @@ msgstr "Invalid session state. Recovery turned off."
 #: src/app/session_slot.c
 msgid "Este build não oferece chaveiro. A sessão fica apenas nesta execução."
 msgstr "This build has no keyring. The session lasts only for this run."
+
+#: src/net/voice/client.c
+msgid "Este servidor usa H.264 para telas, que o Papo TUI não envia."
+msgstr "This server uses H.264 for screens, which Papo TUI does not send."
 
 #: src/ui/media/media.c
 msgid "Este terminal não oferece um protocolo gráfico compatível."
@@ -3228,6 +3380,10 @@ msgstr "Audio failure. Check devices, permissions and GStreamer plugins."
 #: src/model/assets/catalog.c
 msgid "Falha nos emojis · {k1:app.refresh} tentar novamente"
 msgstr "Emojis failed · {k1:app.refresh} try again"
+
+#: src/ui/screens/conversation/call.c
+msgid "Falta o plugin PipeWire do GStreamer para compartilhar a tela."
+msgstr "GStreamer's PipeWire plugin is missing, so the screen cannot be shared."
 
 #: src/model/notifications/inbox.c
 msgid "Fechando DM…"
@@ -3493,6 +3649,10 @@ msgstr "Manage server"
 msgid "Gerenciar webhooks"
 msgstr "Manage webhooks"
 
+#: src/ui/screens/conversation/call.c
+msgid "Grade"
+msgstr "Grid"
+
 #: src/net/auth/client.c src/net/auth/password.c src/net/auth/session.c
 msgid "HTTP local exige --allow-local-http. Use HTTPS para acesso remoto."
 msgstr "Local HTTP requires --allow-local-http. Use HTTPS for remote access."
@@ -3649,6 +3809,14 @@ msgstr "Enter a valid URL, such as chat.example.com."
 msgid "Informe uma senha válida, sem controles de terminal."
 msgstr "Enter a valid password, without terminal control characters."
 
+#: src/ui/screens/conversation/call.c
+msgid "Iniciando o compartilhamento da tela…"
+msgstr "Starting the screen share…"
+
+#: src/ui/screens/conversation/call.c
+msgid "Iniciando…"
+msgstr "Starting…"
+
 #: src/ui/components/settings.c
 msgid "Iniciar"
 msgstr "Start"
@@ -3696,6 +3864,10 @@ msgstr "Start of history reached."
 #: src/ui/components/help.c
 msgid "Ir ao início ou ao fim do histórico carregado"
 msgstr "Go to the start or end of the loaded history"
+
+#: src/ui/components/help.c
+msgid "Ir aos botões da chamada; ← e → percorrem os botões"
+msgstr "Go to the call's buttons; ← and → move between them"
 
 #: src/ui/components/quick_switcher.c
 msgid "Ir para conversa"
@@ -3768,6 +3940,18 @@ msgstr "Third-party licenses: THIRD_PARTY_NOTICES.md in the repository"
 #: src/ui/components/help.c
 msgid "Ligar e desligar a checagem diária e as versões beta, copiar o link da versão nova ou o comando de instalação; o botão verifica agora, baixa a versão nova, cancela o download ou instala e sai"
 msgstr "Turn the daily check and beta versions on and off, copy the link of the new version or the install command; the button checks now, downloads the new version, cancels the download or installs and quits"
+
+#: src/config/keymap.c
+msgid "Ligar ou desligar o microfone na chamada"
+msgstr "Turn the microphone on or off in the call"
+
+#: src/ui/components/help.c
+msgid "Ligar ou desligar o microfone ou o áudio da chamada"
+msgstr "Turn the microphone or the call audio on or off"
+
+#: src/config/keymap.c
+msgid "Ligar ou desligar o áudio da chamada"
+msgstr "Turn the call audio on or off"
 
 #: src/ui/components/settings.c
 msgid "Light"
@@ -4161,21 +4345,25 @@ msgstr "Member menu"
 msgid "Menção excede o limite de texto."
 msgstr "The mention exceeds the text limit."
 
-#: src/ui/screens/conversation/drawing.c
+#: src/ui/screens/conversation/call.c src/ui/screens/conversation/drawing.c
 msgid "Microfone"
 msgstr "Microphone"
 
-#: src/ui/screens/conversation/conversation.c
+#: src/ui/screens/conversation/call.c src/ui/screens/conversation/conversation.c
 msgid "Microfone ativado."
 msgstr "Microphone on."
 
-#: src/ui/screens/conversation/conversation.c
+#: src/ui/screens/conversation/call.c src/ui/screens/conversation/conversation.c
 msgid "Microfone desativado."
 msgstr "Microphone off."
 
 #: src/ui/media/media.c src/ui/media/message_blocks.c
 msgid "Miniatura"
 msgstr "Thumbnail"
+
+#: src/ui/screens/conversation/call.c
+msgid "Miniaturas"
+msgstr "Thumbnails"
 
 #: src/ui/components/server_settings/members.c src/ui/media/media.c
 msgid "Moderação"
@@ -4204,6 +4392,22 @@ msgstr "Shows system alerts and plays sounds for this server's notifications. Of
 #: src/ui/components/settings.c
 msgid "Mostra o texto da mensagem no aviso do sistema. Desligado, o aviso diz só \"Nova notificação\"."
 msgstr "Shows the message's text in the system alert. Off, the alert only says \"New notification\"."
+
+#: src/ui/components/help.c
+msgid "Mostrar a chamada do canal de voz aberto ou voltar ao chat"
+msgstr "Show the open voice channel's call or go back to its chat"
+
+#: src/config/keymap.c
+msgid "Mostrar a chamada do canal de voz ou voltar ao chat"
+msgstr "Show the voice channel's call or go back to its chat"
+
+#: src/ui/components/help.c
+msgid "Mostrar a chamada em que você está no lugar do histórico"
+msgstr "Show the call you are in instead of the history"
+
+#: src/ui/components/share_dialog.c
+msgid "Mostrar o cursor"
+msgstr "Show the pointer"
 
 #: src/config/keymap.c src/ui/components/help.c
 msgid "Mostrar ou ocultar as propriedades da mídia"
@@ -4449,6 +4653,10 @@ msgstr "No people loaded"
 msgid "Ninguém com esse nome."
 msgstr "No one with that name."
 
+#: src/ui/screens/conversation/call.c
+msgid "Ninguém na chamada."
+msgstr "Nobody is in the call."
+
 #: src/ui/components/server_settings/channels.c src/ui/components/server_settings/emojis.c src/ui/components/server_settings/overview.c src/ui/components/server_settings/roles.c src/ui/components/server_settings/webhooks.c src/ui/media/media.c
 msgid "Nome"
 msgstr "Name"
@@ -4624,6 +4832,10 @@ msgstr "Could not open the confirmation."
 #: src/ui/screens/conversation/conversation.c
 msgid "Não foi possível abrir a conversa."
 msgstr "Could not open the conversation."
+
+#: src/ui/screens/conversation/call.c
+msgid "Não foi possível abrir a tela X11 para compartilhar."
+msgstr "Could not open the X11 display to share."
 
 #: src/app/session_slot.c
 msgid "Não foi possível abrir o estado privado. A sessão fica apenas nesta execução."
@@ -4846,6 +5058,10 @@ msgid "Não foi possível iniciar a busca de GIFs."
 msgstr "Could not start the GIF search."
 
 #: src/net/voice/client.c
+msgid "Não foi possível iniciar a captura da tela."
+msgstr "Could not start the screen capture."
+
+#: src/net/voice/client.c
 msgid "Não foi possível iniciar a chamada."
 msgstr "Could not start the call."
 
@@ -4856,6 +5072,10 @@ msgstr "Could not start the connection."
 #: src/ui/components/settings.c
 msgid "Não foi possível iniciar a troca de senha. Tente de novo."
 msgstr "Could not start the password change. Try again."
+
+#: src/ui/screens/conversation/call.c
+msgid "Não foi possível iniciar o compartilhamento da tela."
+msgstr "Could not start the screen share."
 
 #: src/ui/components/settings.c src/ui/screens/conversation/update_save.c
 msgid "Não foi possível iniciar o download da atualização."
@@ -5111,6 +5331,10 @@ msgstr "There is no send to cancel."
 msgid "Não há espaço para mais envios; revise os resultados pendentes."
 msgstr "No room for more sends; review the pending results."
 
+#: src/ui/screens/conversation/call.c
+msgid "Não há sessão gráfica para compartilhar a tela."
+msgstr "There is no graphical session to share a screen from."
+
 #: src/ui/media/media.c
 msgid "Não informada"
 msgstr "Not given"
@@ -5171,6 +5395,14 @@ msgstr "GitHub's certificate is not trusted; nothing was requested."
 msgid "O comando excede o limite de texto."
 msgstr "The command exceeds the text limit."
 
+#: src/ui/screens/conversation/call.c
+msgid "O compartilhamento de tela não está disponível em sessões Wayland."
+msgstr "Screen sharing is not available in Wayland sessions."
+
+#: src/ui/screens/conversation/call.c
+msgid "O compartilhamento de tela não está disponível neste sistema."
+msgstr "Screen sharing is not available on this system."
+
 #: src/ui/components/settings.c
 msgid "O cursor do terminal acompanha o item com foco, para leitores de tela como Orca e NVDA; a animação de carregamento para e os ícones viram texto."
 msgstr "The terminal cursor follows the focused item, for screen readers such as Orca and NVDA; the loading animation stops and icons become text."
@@ -5219,6 +5451,10 @@ msgstr "The microphone and output can be muted beside ⚙."
 msgid "O perfil ainda não foi carregado."
 msgstr "The profile has not loaded yet."
 
+#: src/ui/components/share_dialog.c
+msgid "O que compartilhar:"
+msgstr "What to share:"
+
 #: src/ui/screens/conversation/drawing.c
 msgid "O servidor"
 msgstr "The server"
@@ -5255,6 +5491,10 @@ msgstr "The server took too long to answer. Try again."
 msgid "O servidor detectou o reuso de uma sessão desta conta e encerrou as outras. Se não foi você, troque a senha em {k1:conversation.settings} → Conta."
 msgstr "The server detected reuse of a session of this account and ended the others. If it was not you, change the password in {k1:conversation.settings} → Account."
 
+#: src/net/voice/client.c
+msgid "O servidor encerrou o compartilhamento da tela."
+msgstr "The server ended the screen share."
+
 #: src/net/realtime/websocket.c
 msgid "O servidor enviou um encerramento de tempo real inválido."
 msgstr "The server sent an invalid real-time close."
@@ -5275,6 +5515,10 @@ msgstr "The server sent a response that is too large."
 msgid "O servidor informou um erro de tempo real."
 msgstr "The server reported a real-time error."
 
+#: src/net/voice/client.c
+msgid "O servidor não aceita o formato de vídeo desta tela."
+msgstr "The server does not accept this screen's video format."
+
 #: src/net/auth/responses.c
 msgid "O servidor não aceitou a solicitação. Tente novamente."
 msgstr "The server did not accept the request. Try again."
@@ -5286,6 +5530,10 @@ msgstr "The server did not confirm the reset. Try signing in with the new passwo
 #: src/net/auth/responses.c
 msgid "O servidor não confirmou a rotação do cookie. Entre novamente."
 msgstr "The server did not confirm the cookie rotation. Sign in again."
+
+#: src/net/voice/client.c
+msgid "O servidor não confirmou o compartilhamento da tela."
+msgstr "The server did not confirm the screen share."
 
 #: src/ui/components/server_settings/webhooks.c
 msgid "O servidor não enviou o token deste webhook. Revogue-o e crie outro."
@@ -5359,6 +5607,10 @@ msgstr "The server refused access to the account (HTTP 403)."
 msgid "O servidor recusou o acesso à instância (HTTP 403)."
 msgstr "The server refused access to the instance (HTTP 403)."
 
+#: src/net/voice/client.c
+msgid "O servidor recusou o compartilhamento da tela."
+msgstr "The server refused the screen share."
+
 #: src/net/auth/password.c src/net/auth/responses.c
 msgid "O servidor redirecionou a conexão. Informe a URL final."
 msgstr "The server redirected the connection. Enter the final URL."
@@ -5366,6 +5618,14 @@ msgstr "The server redirected the connection. Enter the final URL."
 #: src/net/auth/responses.c
 msgid "O servidor retornou uma resposta incompatível com o Papo."
 msgstr "The server returned a response incompatible with Papo."
+
+#: src/ui/screens/conversation/call.c
+msgid "O sistema não ofereceu a captura de tela."
+msgstr "The system did not offer screen capture."
+
+#: src/ui/components/share_dialog.c
+msgid "O sistema pergunta qual tela ou janela"
+msgstr "The system asks which screen or window"
 
 #: src/net/realtime/websocket.c
 msgid "O tempo real demorou para responder."
@@ -5407,6 +5667,10 @@ msgstr "Online"
 msgid "Opcional: remove o banner em vez de escolher uma imagem"
 msgstr "Optional: removes the banner instead of choosing an image"
 
+#: src/config/profiles.c
+msgid "Opção de compartilhamento de tela inválida."
+msgstr "Invalid screen sharing option."
+
 #: src/ui/components/mention_popup.c
 msgid "Opções"
 msgstr "Options"
@@ -5422,6 +5686,14 @@ msgstr "Original"
 #: src/app/session_slot.c
 msgid "Outra janela usa a sessão salva. Esta janela exige login e não salvará sessão."
 msgstr "Another window uses the saved session. This window needs a login and will not save its session."
+
+#: src/ui/components/help.c
+msgid "Ouvir ou silenciar o áudio da tela ao vivo, quando ela tem som"
+msgstr "Play or silence the live screen's audio, when it has sound"
+
+#: src/config/keymap.c
+msgid "Ouvir ou silenciar o áudio da tela compartilhada"
+msgstr "Play or silence the shared screen's audio"
 
 #: src/ui/components/updates.c
 msgid "PAPO_UPDATE_CHECK=0: as atualizações só são verificadas a pedido."
@@ -5459,7 +5731,11 @@ msgstr "Page Up"
 msgid "Papo TUI atualizado para a versão %s. Abra o programa novamente.\n"
 msgstr "Papo TUI was updated to version %s. Open the program again.\n"
 
-#: src/ui/components/settings.c
+#: src/ui/screens/conversation/call.c
+msgid "Parando…"
+msgstr "Stopping…"
+
+#: src/ui/components/settings.c src/ui/screens/conversation/call.c
 msgid "Parar"
 msgstr "Stop"
 
@@ -5835,6 +6111,14 @@ msgstr "Public · "
 msgid "Público"
 msgstr "Public"
 
+#: src/ui/components/share_dialog.c
+msgid "Quadros por segundo:"
+msgstr "Frames per second:"
+
+#: src/ui/components/share_dialog.c
+msgid "Qualidade:"
+msgstr "Quality:"
+
 #: src/ui/screens/message_browser.c
 msgid "Qualquer"
 msgstr "Any"
@@ -6102,6 +6386,10 @@ msgstr "Revoking blocks new sends with the token. Messages already sent stay."
 #: src/ui/components/server_settings/webhooks.c
 msgid "Revogar webhook"
 msgstr "Revoke webhook"
+
+#: src/ui/components/help.c
+msgid "Rolar a grade da chamada"
+msgstr "Scroll the call's grid"
 
 #: src/ui/components/help.c
 msgid "Rolar as propriedades quando abertas"
@@ -6390,6 +6678,10 @@ msgstr "No permission to react."
 #: src/ui/screens/conversation/reactions.c
 msgid "Sem reações"
 msgstr "No reactions"
+
+#: src/ui/screens/conversation/call.c
+msgid "Sem sinal. Tentando de novo…"
+msgstr "No signal. Trying again…"
 
 #: src/ui/components/server_settings/overview.c
 msgid "Sem ícone"
@@ -6691,6 +6983,18 @@ msgstr "Fixed keys"
 msgid "Teclas fixas não podem ser alteradas."
 msgstr "Fixed keys cannot be changed."
 
+#: src/ui/screens/conversation/call.c
+msgid "Tela"
+msgstr "Screen"
+
+#: src/ui/components/share_dialog.c
+msgid "Tela de teste"
+msgstr "Test screen"
+
+#: src/ui/components/share_dialog.c
+msgid "Tela inteira"
+msgstr "Entire screen"
+
 #: src/ui/components/settings.c
 msgid "Tema: < %s >"
 msgstr "Theme: < %s >"
@@ -6787,6 +7091,10 @@ msgstr "All messages"
 msgid "Todas as sessões da conta serão encerradas. Escolha Confirmar para trocar."
 msgstr "All of the account's sessions will be ended. Choose Confirm to change it."
 
+#: src/ui/components/share_dialog.c
+msgid "Todas as telas"
+msgstr "All screens"
+
 #: src/ui/screens/inbox.c
 msgid "Todos"
 msgstr "All"
@@ -6806,6 +7114,10 @@ msgstr "Token:"
 #: src/ui/components/updates.c
 msgid "Torne o arquivo executável e abra-o no lugar do atual:"
 msgstr "Make the file executable and open it in place of the current one:"
+
+#: src/ui/screens/conversation/call.c
+msgid "Transmitindo a tela"
+msgstr "Sharing the screen"
 
 #: src/ui/components/help.c
 msgid "Transmitir com pressionar para falar; a combinação ou o botão 4/5 do mouse é escolhido em Configurações > Áudio"
@@ -6967,6 +7279,10 @@ msgstr "Users"
 msgid "Valem para todos os canais deste servidor, em qualquer aparelho. Quais mensagens avisam se escolhe no canal (Notificações…); {k1:conversation.notifications} → Preferências silencia só este computador."
 msgstr "They apply to every channel of this server, on any device. Which messages alert is chosen in the channel (Notifications…); {k1:conversation.notifications} → Preferences silences only this computer."
 
+#: src/ui/components/help.c
+msgid "Ver o perfil do participante; na tela ao vivo, Esc ou clique direito voltam à grade"
+msgstr "View the member's profile; on a live screen, Esc or a right click goes back to the grid"
+
 #: src/ui/screens/conversation/interactions.c src/ui/screens/conversation/members.c
 msgid "Ver perfil"
 msgstr "View profile"
@@ -7031,9 +7347,17 @@ msgstr "Media viewer"
 msgid "Visão geral"
 msgstr "Overview"
 
+#: src/ui/screens/conversation/call.c
+msgid "Você está compartilhando a tela."
+msgstr "You are sharing your screen."
+
 #: src/ui/components/updates.c
 msgid "Você está na versão mais recente."
 msgstr "You are on the latest version."
+
+#: src/net/voice/client.c
+msgid "Você não tem permissão para compartilhar a tela nesta chamada."
+msgstr "You are not allowed to share your screen in this call."
 
 #: src/net/auth/client.c
 msgid "Você saiu da conta."
@@ -7243,17 +7567,33 @@ msgstr "[Sign up]"
 msgid "[Canais]"
 msgstr "[Channels]"
 
-#: src/ui/screens/conversation/drawing.c
+#: src/ui/screens/conversation/call.c src/ui/screens/conversation/drawing.c
 msgid "[Cancelar conexão]"
 msgstr "[Cancel connection]"
 
-#: src/ui/screens/conversation/drawing.c src/ui/screens/login.c src/ui/screens/message_browser.c src/ui/screens/profiles.c
+#: src/ui/components/share_dialog.c src/ui/screens/conversation/drawing.c src/ui/screens/login.c src/ui/screens/message_browser.c src/ui/screens/profiles.c
 msgid "[Cancelar]"
 msgstr "[Cancel]"
 
 #: src/ui/screens/message_browser.c
 msgid "[Carregar mais]"
 msgstr "[Load more]"
+
+#: src/ui/screens/conversation/drawing.c
+msgid "[Chamada]"
+msgstr "[Call]"
+
+#: src/ui/components/help.c
+msgid "[Chamada] / [Chat]"
+msgstr "[Call] / [Chat]"
+
+#: src/ui/screens/conversation/call.c src/ui/screens/conversation/drawing.c
+msgid "[Chat]"
+msgstr "[Chat]"
+
+#: src/ui/components/share_dialog.c
+msgid "[Compartilhar]"
+msgstr "[Share]"
 
 #: src/ui/components/settings.c
 msgid "[Confirmar: restaurar todos os atalhos]"
@@ -7278,6 +7618,14 @@ msgstr "[Unpin]"
 #: src/ui/screens/profiles.c
 msgid "[Editar]"
 msgstr "[Edit]"
+
+#: src/ui/screens/conversation/call.c
+msgid "[Entrar na chamada]"
+msgstr "[Join call]"
+
+#: src/ui/screens/conversation/call.c
+msgid "[Entrar]"
+msgstr "[Join]"
 
 #: src/ui/components/help.c
 msgid "[Fechar]"
@@ -7399,13 +7747,17 @@ msgstr "[Repeat: Yes]"
 msgid "[Restaurar todos os atalhos]"
 msgstr "[Restore all shortcuts]"
 
-#: src/ui/components/help.c src/ui/screens/conversation/drawing.c
+#: src/ui/components/help.c src/ui/screens/conversation/call.c src/ui/screens/conversation/drawing.c
 msgid "[Sair da chamada]"
 msgstr "[Leave call]"
 
 #: src/ui/components/help.c
 msgid "[Sair da conta]"
 msgstr "[Sign out]"
+
+#: src/ui/screens/conversation/call.c
+msgid "[Sair]"
+msgstr "[Leave]"
 
 #: src/ui/screens/profiles.c
 msgid "[Salvar]"
@@ -7492,6 +7844,10 @@ msgstr "channel found"
 #: src/ui/components/server_settings/webhooks.c
 msgid "canal indisponível"
 msgstr "channel unavailable"
+
+#: src/ui/components/share_dialog.c
+msgid "compartilhar depois de [Compartilhar]."
+msgstr "to share after [Share]."
 
 #: src/ui/screens/conversation/drawing.c
 msgid "criar uma duplicata."
@@ -7692,6 +8048,26 @@ msgid "{k:audio.stop} / [Parar]"
 msgstr "{k:audio.stop} / [Stop]"
 
 #: src/ui/components/help.c
+msgid "{k:call.leave}"
+msgstr "{k:call.leave}"
+
+#: src/ui/components/help.c
+msgid "{k:call.microphone} / {k:call.output}"
+msgstr "{k:call.microphone} / {k:call.output}"
+
+#: src/ui/components/help.c
+msgid "{k:call.screen_audio}"
+msgstr "{k:call.screen_audio}"
+
+#: src/ui/components/help.c
+msgid "{k:call.share}"
+msgstr "{k:call.share}"
+
+#: src/ui/components/help.c
+msgid "{k:call.view}"
+msgstr "{k:call.view}"
+
+#: src/ui/components/help.c
 msgid "{k:conversation.account}"
 msgstr "{k:conversation.account}"
 
@@ -7843,17 +8219,29 @@ msgstr "{k:profiles.verify} / [Verify]"
 msgid "{k:selection.reply} / {k:selection.react} / {k:selection.reactors}"
 msgstr "{k:selection.reply} / {k:selection.react} / {k:selection.reactors}"
 
-#: src/app/instances.c src/ui/components/help.c src/ui/components/settings.c src/ui/media/media.c src/ui/media/message_blocks.c src/ui/screens/conversation/drawing.c
+#: src/app/instances.c src/ui/components/help.c src/ui/components/settings.c src/ui/media/media.c src/ui/media/message_blocks.c src/ui/screens/conversation/call.c src/ui/screens/conversation/drawing.c
 msgid "Áudio"
 msgstr "Audio"
 
-#: src/ui/screens/conversation/conversation.c
+#: src/ui/screens/conversation/call.c src/ui/screens/conversation/conversation.c
 msgid "Áudio da chamada ativado."
 msgstr "Call audio on."
 
-#: src/ui/screens/conversation/conversation.c
+#: src/ui/screens/conversation/call.c src/ui/screens/conversation/conversation.c
 msgid "Áudio da chamada desativado."
 msgstr "Call audio off."
+
+#: src/ui/screens/conversation/call.c
+msgid "Áudio da tela"
+msgstr "Screen audio"
+
+#: src/ui/screens/conversation/call.c
+msgid "Áudio da tela ativado."
+msgstr "Screen audio on."
+
+#: src/ui/screens/conversation/call.c
+msgid "Áudio da tela desativado."
+msgstr "Screen audio off."
 
 #: src/ui/media/media.c
 msgid "Áudio inválido ou codec indisponível."
@@ -8031,6 +8419,10 @@ msgstr "↑↓ chooses · Tab completes · Enter sends · Esc closes"
 msgid "↑↓ escolhe · Tab completa · Esc fecha"
 msgstr "↑↓ chooses · Tab completes · Esc closes"
 
+#: src/ui/components/share_dialog.c
+msgid "↑↓ escolhe · ←→ ajusta · Tab · Enter compartilha · Esc"
+msgstr "↑↓ choose · ←→ adjust · Tab · Enter shares · Esc"
+
 #: src/ui/screens/inbox.c
 msgid "↑↓ escolher · Enter abrir · {k1:app.refresh} tentar · Esc voltar"
 msgstr "↑↓ choose · Enter open · {k1:app.refresh} retry · Esc back"
@@ -8055,6 +8447,10 @@ msgstr "↑↓: areas · ←→: buttons · Enter: open · Esc: back"
 msgid "↑↓←→ / Enter"
 msgstr "↑↓←→ / Enter"
 
+#: src/ui/components/help.c
+msgid "↑↓←→ / Home / End"
+msgstr "↑↓←→ / Home / End"
+
 #: src/config/keymap.c
 msgid "↑↓←→ / PgUp / PgDn / Home / End"
 msgstr "↑↓←→ / PgUp / PgDn / Home / End"
@@ -8070,6 +8466,10 @@ msgstr "↑↓←→ choose · Enter react · {k1:app.refresh} refresh"
 #: src/ui/components/help.c
 msgid "↓"
 msgstr "↓"
+
+#: src/ui/components/help.c
+msgid "↓ na última linha / Tab"
+msgstr "↓ on the last row / Tab"
 
 #: src/ui/screens/conversation/drawing.c
 msgid "↰ Respondendo a %s"

@@ -62,6 +62,42 @@ if(BUILD_TESTING)
         members
         media)
     papo_set_tests_properties(members-media-terminal PROPERTIES TIMEOUT 120)
+    if(PAPO_VOICE)
+        papo_add_test(
+            NAME
+            call-media-terminal
+            COMMAND
+            ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/terminal/test_call_media.py
+            $<TARGET_FILE:papo-tui>
+            ${FFMPEG_CLI}
+            LABELS
+            voice
+            media)
+        papo_set_tests_properties(call-media-terminal PROPERTIES TIMEOUT 150)
+        find_program(DBUS_PORTAL_RUN_SESSION NAMES dbus-run-session)
+        if(GIO_UNIX_FOUND AND DBUS_PORTAL_RUN_SESSION)
+            add_executable(fake-portal tests/support/fake_portal.c)
+            target_link_libraries(fake-portal PRIVATE PkgConfig::GIO PkgConfig::GIO_UNIX
+                                                      PkgConfig::JANSSON)
+            target_compile_options(fake-portal PRIVATE -Wall -Wextra -Wpedantic -Werror)
+            papo_add_test(
+                NAME
+                call-portal-terminal
+                COMMAND
+                ${DBUS_PORTAL_RUN_SESSION}
+                --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/support/keyring-bus.conf
+                --
+                ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/terminal/test_call_portal.py
+                $<TARGET_FILE:papo-tui>
+                $<TARGET_FILE:fake-portal>
+                LABELS
+                voice
+                platform)
+            papo_set_tests_properties(call-portal-terminal PROPERTIES TIMEOUT 120)
+        endif()
+    endif()
 
     papo_set_tests_properties(media-service-integration PROPERTIES TIMEOUT 45)
     add_executable(emoji-test tests/unit/test_emojis.c)

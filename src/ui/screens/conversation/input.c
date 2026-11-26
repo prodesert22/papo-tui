@@ -181,6 +181,9 @@ bool conversation_input_row(view *ui, int row)
 
 void conversation_set_focus(view *ui, int focus)
 {
+    /* The history area of a voice channel may show its call instead. */
+    if (focus == HISTORY_PANEL && conversation_call_shown(ui))
+        focus = CALL_GRID;
     if (ui->focus == focus)
         return;
     bool was_channels = ui->show_channels;
@@ -195,7 +198,8 @@ void conversation_set_focus(view *ui, int focus)
         ui->show_channels = true;
     if (focus == HISTORY_PANEL || focus == MESSAGE_INPUT || focus == EMOJI_BUTTON ||
         focus == ATTACHMENT_ROW || focus == ATTACH_BUTTON || focus == SEARCH_BUTTON ||
-        focus == PINS_BUTTON || focus == MEMBERS_BUTTON)
+        focus == PINS_BUTTON || focus == MEMBERS_BUTTON || focus == CALL_GRID ||
+        focus == CALL_BAR || focus == CALL_VIEW_BUTTON)
         ui->show_channels = false;
     if (COLS < 80 && was_channels != ui->show_channels)
         conversation_layout(ui);
@@ -219,6 +223,20 @@ void conversation_open_channel(view *ui, bool voice_history)
     if (!channel || !strcmp(conversation_str(channel, "type"), "category"))
         return;
     bool voice = !strcmp(conversation_str(channel, "type"), "voice");
+    voice_client *call = voice_active();
+    if (voice && !voice_history && call && call == history_voice(ui->model) &&
+        !strcmp(voice_channel(call), conversation_str(channel, "id")) &&
+        voice_get_state(call) != VOICE_LEAVING) {
+        /* The call you are in: Enter or a click again shows it. */
+        conversation_call_open_active(ui);
+        return;
+    }
+    if (voice && voice_history) {
+        /* Opening the channel's messages shows its chat, not its call. */
+        char *shown = ui->connections->items[ui->active_tab].call_view;
+        if (!strcmp(shown, conversation_str(channel, "id")))
+            shown[0] = 0;
+    }
     if (voice && !voice_history) {
         conversation_set_focus(ui, CHANNEL_LIST);
         /* The voice status slot already reports the result of this attempt. */
@@ -506,7 +524,11 @@ int conversation_focus_order(view *ui, int order[24])
     order[count++] = LIST_BUTTONS;
     order[count++] = CHANNEL_LIST;
     order[count++] = SETTINGS_BUTTON;
-    order[count++] = HISTORY_PANEL;
+    if (conversation_call_shown(ui)) {
+        order[count++] = CALL_GRID;
+        order[count++] = CALL_BAR;
+    } else
+        order[count++] = HISTORY_PANEL;
     if (conversation_input(ui)) {
         const GPtrArray *files = conversation_attachments(ui);
         if (files && files->len)
@@ -516,6 +538,8 @@ int conversation_focus_order(view *ui, int order[24])
             order[count++] = ATTACH_BUTTON;
         order[count++] = EMOJI_BUTTON;
     }
+    if (conversation_call_available(ui))
+        order[count++] = CALL_VIEW_BUTTON;
     order[count++] = SEARCH_BUTTON;
     order[count++] = PINS_BUTTON;
     order[count++] = MEMBERS_BUTTON;
@@ -584,6 +608,19 @@ static bool component_rect(view *ui, int focus, focus_rect *r)
         *r = (focus_rect){getbegy(body) + ui->history_top, getbegx(body), MAX(1, ui->visible),
                           getmaxx(body)};
         return true;
+    case CALL_GRID:
+        if (!body)
+            return false;
+        *r = (focus_rect){getbegy(body) + ui->call_grid_top, getbegx(body),
+                          MAX(1, ui->call_grid_height), getmaxx(body)};
+        return true;
+    case CALL_BAR:
+        if (!body)
+            return false;
+        *r = (focus_rect){getbegy(body) + ui->call_bar_y, getbegx(body), 1, getmaxx(body)};
+        return true;
+    case CALL_VIEW_BUTTON:
+        return window_row(body, 0, ui->call_view_hit, r);
     case SEARCH_BUTTON:
         return window_row(body, 0, ui->search_hit, r);
     case PINS_BUTTON:

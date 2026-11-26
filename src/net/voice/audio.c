@@ -1,8 +1,7 @@
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
-#define GST_USE_UNSTABLE_API
-#include "net/voice/audio.h"
+#include "net/voice/worker.h"
 #include "platform/runtime.h"
 #include <glib/gstdio.h>
 #include <gst/audio/audio.h>
@@ -20,52 +19,6 @@
 #include <unistd.h>
 #endif
 
-typedef enum {
-    DEVICES,
-    START,
-    STOP,
-    CONFIGURE,
-    OUTPUT,
-    DESCRIPTION,
-    CANDIDATE,
-    PAD,
-    DESCRIBED,
-    QUIT
-} command_kind;
-typedef struct {
-    command_kind kind;
-    uint64_t epoch;
-    audio_config config;
-    unsigned slots, line;
-    bool flag;
-    char *text, *type;
-    json_t *ice;
-    GstPad *pad;
-    gulong probe;
-} audio_command;
-struct voice_audio {
-    gatomicrefcount references;
-    GThread *thread;
-    GAsyncQueue *commands, *events;
-    gint transmit, overflow;
-    /* Candidates gathered before the description is sent travel inside it. */
-    gint trickle, gathered;
-    /* Everything below is worker-owned. */
-    uint64_t epoch;
-    GstElement *pipeline, *rtc, *source, *sink, *capture, *echo, *mix;
-    GstElement *mic_volume, *out_volume, *monitor;
-    GstDeviceMonitor *devices;
-    GPtrArray *catalog;
-    audio_config config;
-    bool monitoring, test_only, output;
-    /* Microphone streaming thread only; reset before each pipeline starts. */
-    GstClockTime voice_until;
-    /* A local description waits for ICE gathering before it is sent. */
-    bool describing, describe_offer, offer_waiting;
-    GstPad *payload; /* Payloader source; the offer waits for its caps. */
-    gint64 describe_deadline, describe_quiet;
-    gint describe_seen;
-};
 static voice_audio *audio_ref(voice_audio *a)
 {
     g_atomic_ref_count_inc(&a->references);
@@ -107,6 +60,10 @@ static void emit_epoch(voice_audio *a, json_t *event, uint64_t epoch)
 static void emit(voice_audio *a, json_t *event)
 {
     emit_epoch(a, event, a->epoch);
+}
+void voice_worker_emit(voice_audio *a, json_t *event)
+{
+    emit(a, event);
 }
 static void error_event(voice_audio *a)
 {
@@ -416,8 +373,23 @@ static void offer_when_ready(voice_audio *a)
     a->offer_waiting = false;
     create_description(a, true);
 }
+void voice_worker_offer(voice_audio *a, GstPad *pad)
+{
+    if (!pad) {
+        a->offer_waiting = false;
+        create_description(a, true);
+        return;
+    }
+    if (a->payload)
+        gst_object_unref(a->payload);
+    a->payload = gst_object_ref(pad);
+    a->offer_waiting = true;
+    offer_when_ready(a);
+}
 static void close_pipeline(voice_audio *a)
 {
+    /* The capture feeds this pipeline: it stops first. */
+    voice_share_close(a);
     g_atomic_int_set(&a->transmit, false);
     g_atomic_int_set(&a->trickle, false);
     g_atomic_int_set(&a->gathered, 0);
@@ -432,6 +404,8 @@ static void close_pipeline(voice_audio *a)
         gst_element_set_state(a->pipeline, GST_STATE_NULL);
         gst_object_unref(a->pipeline);
     }
+    voice_video_close(a);
+    a->screen_volume_count = 0;
     a->pipeline = a->rtc = a->source = a->sink = a->capture = a->echo = a->mix = NULL;
     a->mic_volume = a->out_volume = a->monitor = NULL;
 }
@@ -585,6 +559,8 @@ static bool start_pipeline(voice_audio *a, const audio_command *c)
     close_pipeline(a);
     a->epoch = c->epoch;
     a->config = c->config;
+    a->layout = c->layout;
+    a->line_count = 0;
     a->test_only = c->flag;
     a->monitoring = c->flag;
     refresh_devices(a);
@@ -699,7 +675,7 @@ static bool start_pipeline(voice_audio *a, const audio_command *c)
                      GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDRECV, NULL);
         gst_object_unref(sender);
         /* The send transceiver is created by linking the payloader. */
-        for (unsigned i = 1; i < c->slots; ++i) {
+        for (unsigned i = 1; i < c->layout.microphones; ++i) {
             GstWebRTCRTPTransceiver *transceiver = NULL;
             g_signal_emit_by_name(a->rtc, "add-transceiver",
                                   GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_RECVONLY, caps,
@@ -708,6 +684,9 @@ static bool start_pipeline(voice_audio *a, const audio_command *c)
                 gst_object_unref(transceiver);
         }
         gst_caps_unref(caps);
+        /* Screen-share audio and video lines come after every microphone. */
+        if (!voice_video_transceivers(a))
+            return false;
     }
     controls(a);
     if (gst_element_set_state(a->pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
@@ -729,10 +708,25 @@ static void received_pad(voice_audio *a, audio_command *c)
 {
     if (!a->pipeline || c->epoch != a->epoch)
         return;
+    if (voice_video_pad(a, c->pad))
+        return;
+    /* A screen share's audio ends in a volume of its own, for its mute. */
+    GstWebRTCRTPTransceiver *transceiver = NULL;
+    guint line = G_MAXUINT;
+    g_object_get(c->pad, "transceiver", &transceiver, NULL);
+    if (transceiver) {
+        g_object_get(transceiver, "mlineindex", &line, NULL);
+        gst_object_unref(transceiver);
+    }
+    bool screen = line < a->line_count && a->lines[line].role == LINE_SCREEN_AUDIO &&
+                  a->screen_volume_count < SCREEN_AUDIO_LIMIT;
+    diagnostic("received audio line %u of %u%s", line, a->line_count, screen ? ": screen" : "");
     GError *error = NULL;
     GstElement *branch = gst_parse_bin_from_description(
-        "queue max-size-time=200000000 ! rtpopusdepay ! opusdec use-inband-fec=true ! "
-        "audioconvert ! audioresample",
+        screen ? "queue max-size-time=200000000 ! rtpopusdepay ! opusdec use-inband-fec=true ! "
+                 "audioconvert ! audioresample ! volume name=screen"
+               : "queue max-size-time=200000000 ! rtpopusdepay ! opusdec use-inband-fec=true ! "
+                 "audioconvert ! audioresample",
         true, &error);
     if (error) {
         g_error_free(error);
@@ -740,6 +734,14 @@ static void received_pad(voice_audio *a, audio_command *c)
             gst_object_unref(branch);
         error_event(a);
         return;
+    }
+    if (screen) {
+        GstElement *volume = gst_bin_get_by_name(GST_BIN(branch), "screen");
+        if (volume) {
+            g_object_set(volume, "mute", a->screen_muted, NULL);
+            a->screen_volumes[a->screen_volume_count++] = volume;
+            gst_object_unref(volume); /* The branch keeps it while the pipeline lives. */
+        }
     }
     gst_bin_add(GST_BIN(a->pipeline), branch);
     GstPad *sink = gst_element_get_static_pad(branch, "sink");
@@ -801,7 +803,8 @@ static void bus_events(voice_audio *a)
     GstMessage *message;
     bool failed = false;
     while ((message = gst_bus_pop(bus))) {
-        if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR)
+        /* A screen's decoder failing only takes that screen away. */
+        if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR && !voice_video_error(a, message))
             failed = true;
         if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ELEMENT) {
             const GstStructure *s = gst_message_get_structure(message);
@@ -854,6 +857,10 @@ static gpointer worker(gpointer data)
         }
     }
     a->catalog = g_ptr_array_new_with_free_func(gst_object_unref);
+    if (initialized) {
+        voice_video_support(a);
+        voice_share_support(a);
+    }
     bool quit = false;
     gint64 next_stats = 0;
     while (!quit) {
@@ -917,6 +924,8 @@ static gpointer worker(gpointer data)
                     const GstStructure *reply = gst_promise_get_reply(promise);
                     bool failed = reply && gst_structure_has_field(reply, "error");
                     gst_promise_unref(promise);
+                    if (!failed)
+                        voice_video_describe(a, remote->sdp);
                     gst_webrtc_session_description_free(remote);
                     if (failed) {
                         diagnostic("remote description rejected");
@@ -929,13 +938,22 @@ static gpointer worker(gpointer data)
                 }
             } else if (c->kind == CANDIDATE && a->rtc)
                 g_signal_emit_by_name(a->rtc, "add-ice-candidate", c->line, c->text);
-            else if (c->kind == QUIT)
+            else if (c->kind == WATCH || c->kind == FRAME_SIZE)
+                voice_video_command(a, c);
+            else if ((c->kind == SHARE_START || c->kind == SHARE_STOP) && a->rtc)
+                voice_share_command(a, c);
+            else if (c->kind == SCREEN_MUTE) {
+                a->screen_muted = c->flag;
+                for (unsigned i = 0; i < a->screen_volume_count; ++i)
+                    g_object_set(a->screen_volumes[i], "mute", c->flag, NULL);
+            } else if (c->kind == QUIT)
                 quit = true;
             command_free(c);
         }
         offer_when_ready(a);
         send_description(a);
         bus_events(a);
+        voice_share_poll(a);
     }
     close_pipeline(a);
     if (a->devices) {
@@ -971,6 +989,8 @@ voice_audio *voice_audio_create(void)
         a->commands = g_async_queue_new();
         a->events = g_async_queue_new();
         a->output = true;
+        voice_video_init(a);
+        voice_share_init(a);
     }
     return a;
 }
@@ -999,6 +1019,8 @@ static void audio_unref(voice_audio *a)
         json_decref(event);
     g_async_queue_unref(a->commands);
     g_async_queue_unref(a->events);
+    voice_video_clear(a);
+    voice_share_clear(a);
     g_free(a);
 }
 bool voice_audio_devices(voice_audio *a)
@@ -1007,16 +1029,18 @@ bool voice_audio_devices(voice_audio *a)
     c->kind = DEVICES;
     return submit(a, c);
 }
-bool voice_audio_start(voice_audio *a, uint64_t epoch, const audio_config *config, unsigned slots,
-                       const json_t *ice, bool test_only)
+bool voice_audio_start(voice_audio *a, uint64_t epoch, const audio_config *config,
+                       const voice_offer_layout *layout, const json_t *ice, bool test_only)
 {
-    if (!audio_config_valid(config) || slots < 1 || slots > 64)
+    if (!audio_config_valid(config) || !layout || layout->microphones < 1 ||
+        layout->microphones > 64 || layout->screen_audio > SCREEN_AUDIO_LIMIT ||
+        layout->video > VOICE_VIDEO_SLOTS)
         return false;
     audio_command *c = g_new0(audio_command, 1);
     c->kind = START;
     c->epoch = epoch;
     c->config = *config;
-    c->slots = slots;
+    c->layout = *layout;
     c->ice = json_deep_copy(ice);
     c->flag = test_only;
     return submit(a, c);
@@ -1081,4 +1105,67 @@ bool voice_audio_candidate(voice_audio *a, unsigned line, const char *candidate)
 json_t *voice_audio_pop(voice_audio *a)
 {
     return a ? g_async_queue_try_pop(a->events) : NULL;
+}
+bool voice_audio_share_start(voice_audio *a, const voice_share_request *request, const char *codec)
+{
+    int kind = codec && !strcmp(codec, "VP8") ? 8 : codec && !strcmp(codec, "VP9") ? 9 : 0;
+    if (!a || !request || !kind)
+        return false;
+    audio_command *c = g_new0(audio_command, 1);
+    c->kind = SHARE_START;
+    c->share = *request;
+    c->codec = kind;
+    return submit(a, c);
+}
+bool voice_audio_share_stop(voice_audio *a)
+{
+    if (!a)
+        return false;
+    audio_command *c = g_new0(audio_command, 1);
+    c->kind = SHARE_STOP;
+    return submit(a, c);
+}
+voice_frame *voice_audio_take_preview(voice_audio *a)
+{
+    if (!a)
+        return NULL;
+    g_mutex_lock(&a->preview_lock);
+    voice_frame *frame = a->preview;
+    a->preview = NULL;
+    g_mutex_unlock(&a->preview_lock);
+    return frame;
+}
+unsigned voice_audio_preview_revision(voice_audio *a)
+{
+    return a ? (unsigned)g_atomic_int_get(&a->preview_revision) : 0;
+}
+bool voice_audio_screen_mute(voice_audio *a, bool muted)
+{
+    if (!a)
+        return false;
+    audio_command *c = g_new0(audio_command, 1);
+    c->kind = SCREEN_MUTE;
+    c->flag = muted;
+    return submit(a, c);
+}
+bool voice_audio_watch(voice_audio *a, uint64_t generation, int first_seq)
+{
+    if (!a || first_seq > 65535)
+        return false;
+    audio_command *c = g_new0(audio_command, 1);
+    c->kind = WATCH;
+    c->epoch = generation;
+    c->first_seq = first_seq;
+    return submit(a, c);
+}
+bool voice_audio_frame_size(voice_audio *a, unsigned slot, int width, int height)
+{
+    if (!a || slot >= VOICE_VIDEO_SLOTS || width < 0 || height < 0 || width > 3840 || height > 2160)
+        return false;
+    audio_command *c = g_new0(audio_command, 1);
+    c->kind = FRAME_SIZE;
+    c->slots = slot;
+    c->width = width;
+    c->height = height;
+    return submit(a, c);
 }

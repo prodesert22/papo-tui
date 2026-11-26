@@ -41,6 +41,13 @@ bool icons_url_picture(icon_view *v, WINDOW *w, const char *url, const char *sco
  * Rows a band `columns` wide needs to show one uncropped, at least 2 and at
  * most `limit`; a banner of another shape is cropped at the center to fill it. */
 int icons_banner_rows(int columns, int limit);
+/* An image of the media cache, letterboxed to fit columns x rows at y, x. */
+bool icons_resource_picture(icon_view *v, media_resource *resource, const char *scope, int y, int x,
+                            int columns, int rows, int pair);
+/* Starts encoding resource for the picture icons_resource_picture would paint
+ * with the same size and pair, without placing it; true once it is ready. */
+bool icons_resource_prepare(icon_view *v, media_resource *resource, int columns, int rows,
+                            int pair);
 bool icons_member_picture(icon_view *v, const char *id, bool banner, const char *scope, int y,
                           int x, int columns, int rows, int pair);
 bool icons_message_avatar(icon_view *v, const json_t *message, int y, int x, int top, int bottom,

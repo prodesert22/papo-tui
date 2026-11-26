@@ -14,6 +14,29 @@ def cmake_options(name):
     return []
 
 
+def libvpx_options(prefix=None, *, windows=False, arm64=False):
+    """libvpx's own configure: static PIC, linked into the vpx plugin only."""
+    options = [] if prefix is None else ["--prefix=" + prefix, "--libdir=" + prefix + "/lib"]
+    options += [
+        "--enable-pic",
+        "--enable-static",
+        "--disable-shared",
+        "--enable-vp8",
+        "--enable-vp9",
+        "--enable-runtime-cpu-detect",
+        "--disable-examples",
+        "--disable-tools",
+        "--disable-docs",
+        "--disable-install-docs",
+        "--disable-install-bins",
+        "--disable-install-srcs",
+        "--disable-unit-tests",
+    ]
+    if windows:
+        options.append("--target=" + ("arm64-win64-gcc" if arm64 else "x86_64-win64-gcc"))
+    return options
+
+
 def meson_options(name, *, windows=False):
     options = {
         "opus": ["-Dtests=disabled", "-Ddocs=disabled", "-Dintrinsics=disabled", "-Dasm=disabled"],
@@ -31,6 +54,11 @@ def meson_options(name, *, windows=False):
             "-Daudiotestsrc=enabled",
             "-Dvolume=enabled",
             "-Dopus=enabled",
+            # Screen sharing: raw frames in and out, frame pacing and test sources.
+            "-Dapp=enabled",
+            "-Dvideoconvertscale=enabled",
+            "-Dvideorate=enabled",
+            "-Dvideotestsrc=enabled",
             "-Dtests=disabled",
             "-Dintrospection=disabled",
         ]
@@ -47,9 +75,20 @@ def meson_options(name, *, windows=False):
             "-Dlevel=enabled",
             "-Drtp=enabled",
             "-Drtpmanager=enabled",
+            "-Dvpx=enabled",
             "-Dtests=disabled",
         ]
-        + ([] if windows else ["-Dpulse=enabled"]),
+        + (
+            []
+            if windows
+            else [
+                "-Dpulse=enabled",
+                "-Dximagesrc=enabled",
+                "-Dximagesrc-xshm=enabled",
+                "-Dximagesrc-xfixes=enabled",
+                "-Dximagesrc-xdamage=enabled",
+            ]
+        ),
         "gst-plugins-bad": [
             "-Dwebrtc=enabled",
             "-Dwebrtcdsp=enabled",
@@ -61,6 +100,6 @@ def meson_options(name, *, windows=False):
             "-Dintrospection=disabled",
             "-Dgpl=disabled",
         ]
-        + (["-Dwasapi2=enabled"] if windows else []),
+        + (["-Dwasapi2=enabled", "-Dwinscreencap=enabled"] if windows else []),
     }
     return options.get(name, [])

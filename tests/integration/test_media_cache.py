@@ -63,6 +63,23 @@ class Cache(unittest.TestCase):
             self.assertEqual(list(Path(directory).iterdir()), [path])
             self.assertTrue(all(not r[2] for r in server.requests if "/webhooks/" in r[1]))
 
+    def test_screen_pixels_are_ready_at_once_and_kept_until_dropped(self):
+        with HistoryMock(count=1) as server, tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [BINARY, server.url, "pixels"],
+                env=dict(os.environ, TMPDIR=directory),
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            report = json.loads(result.stdout)
+            self.assertTrue(report["kept_under_pressure"])
+            self.assertEqual((report["decodes"], report["requests"]), (0, 0))
+            # Nothing a member shares is written to disk.
+            self.assertEqual(list(Path(directory).iterdir()), [])
+            self.assertFalse(any("/attachments/" in r[1] for r in server.requests))
+
     def test_batch_coalesces_sizes_before_starting_one_decode(self):
         with HistoryMock(count=1) as server, tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "source.png"

@@ -138,7 +138,10 @@ static const char *focus_name(view *ui, int focus)
                            _("Áudio"),
                            _("Microfone"),
                            _("Sair da chamada"),
-                           _("Pressionar para falar")};
+                           _("Pressionar para falar"),
+                           _("Chamada"),
+                           _("Controles da chamada"),
+                           _("Chat/Chamada")};
     if (focus < 0 || focus >= (int)(sizeof(areas) / sizeof(areas[0])))
         return "";
     return focus == CHANNEL_LIST ? ui->list_dms ? _("DMs") : _("Canais") : areas[focus];
@@ -391,17 +394,25 @@ bool conversation_collect_notices(view *ui, auth_client *auth)
                                       _("Desktop indisponível"));
     char voice_status[1024];
     snprintf(voice_status, sizeof(voice_status), "%s", voice_notice(history_voice(ui->model)));
-    if (call)
+    /* Sharing your screen shows for as long as it lasts, also when short. */
+    bool sharing = call && (voice_share_status(call) == VOICE_SHARE_STARTING ||
+                            voice_share_status(call) == VOICE_SHARE_LIVE);
+    if (call) {
+        char suffix[256];
+        snprintf(suffix, sizeof(suffix), "%s%s", sharing ? _(" · compartilhando a tela") : "",
+                 voice_testing()       ? _(" · teste local")
+                 : voice_ptt_pressed() ? _(" · transmitindo")
+                                       : "");
         snprintf(voice_status, sizeof(voice_status), _("%s · %s · microfone %s · áudio %s%s"),
                  voice_get_state(call) == VOICE_CONNECTED ? _("Chamada conectada")
                                                           : _("Conectando/saindo da chamada"),
                  voice_instance(call), voice_microphone_enabled() ? "ativado" : "desativado",
-                 voice_output_enabled() ? "ativado" : "desativado",
-                 voice_testing()       ? _(" · teste local")
-                 : voice_ptt_pressed() ? _(" · transmitindo")
-                                       : "");
+                 voice_output_enabled() ? "ativado" : "desativado", suffix);
+    }
     changed |= status_bar_set_compact(&ui->status, STATUS_VOICE, voice_status,
-                                      call ? _("Chamada de voz") : _("Falha de voz"));
+                                      sharing ? _("Compartilhando a tela")
+                                      : call  ? _("Chamada de voz")
+                                              : _("Falha de voz"));
     /* Shown until a password change clears the server's reuse flag. */
     changed |= status_bar_set_compact(
         &ui->status, STATUS_SECURITY,
@@ -704,13 +715,20 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
                     voice_client *call = history_voice(ui->model);
                     bool speaking = voice_speaking(call, channel, participant);
                     int muted = voice_muted(call, channel, participant);
-                    const char *microphone = NULL;
-                    int microphone_width = 0;
+                    const char *microphone = NULL, *sharing = NULL;
+                    int microphone_width = 0, sharing_width = 0;
                     if (muted >= 0 && ui->side >= 14) {
                         microphone = theme_text_symbols() ? (muted ? "[M x]" : "[Mic]")
                                      : simple             ? (muted ? "[●×]" : "[●]")
                                                           : (muted ? "[🎤×]" : "[🎤]");
                         microphone_width = text_label(NULL, 0, 0, 32, microphone);
+                    }
+                    /* The screen marker sits left of the microphone one and is the
+                     * first to go when the rail is too narrow for both. */
+                    if (voice_screen_sharing(call, channel, participant) == 1 &&
+                        ui->side >= (microphone ? 20 : 14)) {
+                        sharing = theme_text_symbols() || simple ? "[▶]" : "[📺]";
+                        sharing_width = text_label(NULL, 0, 0, 32, sharing);
                     }
                     int background = focused ? THEME_FOCUS_AREA : THEME_PANEL;
                     wattrset(ui->list, COLOR_PAIR(theme_status_pair(
@@ -720,8 +738,15 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
                     snprintf(name, sizeof(name), "  %s%s", speaking ? "● " : "  ",
                              history_author(ui->model, participant));
                     int microphone_x = ui->side - 1 - microphone_width;
-                    int name_width = microphone ? MAX(1, microphone_x - 2) : ui->side - 2;
+                    int sharing_x = (microphone ? microphone_x - 1 : ui->side - 1) - sharing_width;
+                    int marker_x = sharing ? sharing_x : microphone_x;
+                    int name_width = microphone || sharing ? MAX(1, marker_x - 2) : ui->side - 2;
                     text_label(ui->list, row + 1, 1, name_width, name);
+                    if (sharing) {
+                        wattrset(ui->list,
+                                 COLOR_PAIR(theme_member_pair(0x1ed4245, background)) | A_BOLD);
+                        text_label(ui->list, row + 1, sharing_x, sharing_width, sharing);
+                    }
                     if (microphone) {
                         wattrset(ui->list, COLOR_PAIR(theme_member_pair(
                                                muted ? 0x1ff7b72 : 0x1a0a4af, background)) |
@@ -872,28 +897,46 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
     if (ui->body && (paint_history || scope == DRAW_EDITOR)) {
         json_t *c = history_channel(ui->model, history_selected(ui->model));
         if (paint_history) {
+            bool call = conversation_call_shown(ui);
+            bool area_focus =
+                ui->focus == HISTORY_PANEL || ui->focus == CALL_GRID || ui->focus == CALL_BAR;
             wbkgd(ui->body, COLOR_PAIR(THEME_PANEL));
             werase(ui->body);
-            if (ui->focus == HISTORY_PANEL) {
+            if (area_focus) {
                 wattrset(ui->body, COLOR_PAIR(THEME_HISTORY_AREA));
                 for (int row = 0; row < ui->history_top + ui->visible; ++row)
                     mvwhline(ui->body, row, 0, ' ', getmaxx(ui->body));
             }
             char title[2200];
-            snprintf(title, sizeof(title), _("%s%s · Histórico"),
+            snprintf(title, sizeof(title), call ? _("%s%s · Chamada") : _("%s%s · Histórico"),
                      c ? json_is_true(json_object_get(c, "_dm"))         ? _("DM com ")
                          : !strcmp(conversation_str(c, "type"), "voice") ? "♪ "
                                                                          : "# "
                        : "",
                      c ? conversation_str(c, "name") : _("Conversa"));
-            wattrset(ui->body, COLOR_PAIR(ui->focus == HISTORY_PANEL ? THEME_HISTORY_MUTED
-                                                                     : THEME_PANEL_MUTED) |
-                                   A_BOLD);
+            wattrset(ui->body,
+                     COLOR_PAIR(area_focus ? THEME_HISTORY_MUTED : THEME_PANEL_MUTED) | A_BOLD);
             int body_width = getmaxx(ui->body);
             ui->search_hit = (click_range){body_width - 19, 5};
             ui->pins_hit = (click_range){body_width - 13, 5};
             ui->members_hit = (click_range){body_width - 7, 5};
-            text_label(ui->body, 0, 2, MAX(0, body_width - 23), title);
+            /* A voice channel switches its history area between chat and call. */
+            ui->call_view_hit = (click_range){0, 0};
+            const char *switch_label = call ? _("[Chat]") : _("[Chamada]");
+            int switch_width =
+                conversation_call_available(ui) ? text_label(NULL, 0, 0, 32, switch_label) : 0;
+            /* The title keeps priority: the switch only shows when the title
+             * still fits whole, or keeps 20 columns when it is long. */
+            int title_width = text_label(NULL, 0, 0, 512, title);
+            if (switch_width && body_width - 24 - switch_width >= MIN(MAX(1, title_width), 20))
+                ui->call_view_hit = (click_range){body_width - 20 - switch_width, switch_width};
+            text_label(ui->body, 0, 2,
+                       MAX(0, body_width - 23 - (ui->call_view_hit.width ? switch_width + 1 : 0)),
+                       title);
+            if (ui->call_view_hit.width)
+                button_draw(ui->body, 0, ui->call_view_hit.x, ui->call_view_hit.width, switch_label,
+                            ui->focus == CALL_VIEW_BUTTON ? BUTTON_FOCUSED : BUTTON_NORMAL,
+                            BUTTON_PANEL);
             bool console = theme_text_symbols();
             button_draw(ui->body, 0, ui->search_hit.x, ui->search_hit.width, console ? "[/]" : "🔍",
                         ui->focus == SEARCH_BUTTON ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
@@ -905,8 +948,7 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
             button_draw(ui->body, 0, ui->members_hit.x, ui->members_hit.width,
                         console ? "[@]" : "👤",
                         ui->focus == MEMBERS_BUTTON ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
-            wattrset(ui->body, COLOR_PAIR(ui->focus == HISTORY_PANEL ? THEME_HISTORY_MUTED
-                                                                     : THEME_PANEL_MUTED));
+            wattrset(ui->body, COLOR_PAIR(area_focus ? THEME_HISTORY_MUTED : THEME_PANEL_MUTED));
             if (ui->history_top == 3)
                 text_label(ui->body, 1, 2, getmaxx(ui->body) - 4,
                            json_is_true(json_object_get(c, "_dm"))
@@ -915,18 +957,18 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
                                      conversation_str(json_object_get(c, "user"), "id")))
                                : conversation_str(c, "topic"));
             if (ui->history_top > 1) {
-                wattrset(ui->body, COLOR_PAIR(ui->focus == HISTORY_PANEL ? THEME_HISTORY_BORDER
-                                                                         : THEME_BORDER));
+                wattrset(ui->body, COLOR_PAIR(area_focus ? THEME_HISTORY_BORDER : THEME_BORDER));
                 mvwhline(ui->body, ui->history_top - 1, 0, ACS_HLINE, getmaxx(ui->body));
             }
-            wattrset(ui->body, COLOR_PAIR(ui->focus == HISTORY_PANEL ? THEME_HISTORY_MUTED
-                                                                     : THEME_PANEL_MUTED));
+            wattrset(ui->body, COLOR_PAIR(area_focus ? THEME_HISTORY_MUTED : THEME_PANEL_MUTED));
             conversation_selection_rows(ui);
             if (auth_server_unreachable(auth))
                 draw_offline(ui, auth);
             else if (!auth_has_session(auth))
                 text_label(ui->body, ui->history_top, 2, getmaxx(ui->body) - 4,
                            _("Revalidando sessão…"));
+            else if (call)
+                conversation_call_draw(ui);
             else if (conversation_entry_count(ui)) {
                 int ignored;
                 ui->first = conversation_position(ui);
@@ -1146,6 +1188,10 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
     if (switcher_window)
         icons_overlay(ui->icons, getbegy(switcher_window), getbegx(switcher_window),
                       getmaxy(switcher_window), getmaxx(switcher_window));
+    WINDOW *share_window = share_dialog_draw(&ui->share);
+    if (share_window)
+        icons_overlay(ui->icons, getbegy(share_window), getbegx(share_window),
+                      getmaxy(share_window), getmaxx(share_window));
     /* The file picker chosen from Perfil stays above the settings panel. */
     bool settings_shown = ui->settings.open && !file_picker_open(ui->files);
     if (settings_shown)

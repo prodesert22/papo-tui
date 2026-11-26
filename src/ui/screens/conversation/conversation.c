@@ -61,6 +61,10 @@ help_context conversation_help_context(view *ui, const char **area)
         *area = _("Editor de mensagens");
         return HELP_EDITOR;
     }
+    if (ui->focus == CALL_GRID || ui->focus == CALL_BAR) {
+        *area = _("Chamada");
+        return HELP_CALL;
+    }
     if (ui->focus == HISTORY_PANEL) {
         *area = ui->navigating ? _("Seleção de mensagens") : _("Histórico da conversa");
         return ui->navigating ? HELP_SELECTION : HELP_HISTORY;
@@ -535,6 +539,7 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
             history_active(ui->model, false);
         help_destroy(&ui->help);
         quick_switcher_destroy(&ui->switcher);
+        share_dialog_destroy(&ui->share);
         r8_modal_destroy(ui->r8);
         conversation_destroy_layout(ui);
         g_hash_table_destroy(ui->layout_index);
@@ -587,9 +592,10 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
         /* Without focus reports, a message counts as seen only shortly after
          * input (conversation_walk). A read already queued for one keeps going
          * when that window closes, since the reader did see it. */
+        /* The call view hides the history, so nothing in it is being read. */
         if (conversation_overlay_open(ui) || !ui->body || !ui->at_end || r8_modal_is_open(ui->r8) ||
-            conversation_panel_open(ui) || ui->duplicate_modal || file_picker_open(ui->files) ||
-            ui->remove_confirm || mention_popup_open(ui->mentions) ||
+            conversation_call_shown(ui) || conversation_panel_open(ui) || ui->duplicate_modal ||
+            file_picker_open(ui->files) || ui->remove_confirm || mention_popup_open(ui->mentions) ||
             emoji_picker_open(ui->emojis) || media_view_modal(ui->media) || ui->context_open ||
             ui->reactors_open || conversation_members_modal(ui) ||
             (ui->members_open && !ui->members_reserved) ||
@@ -701,6 +707,19 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
         if (conversation_editor_geometry(ui)) {
             redraw = true;
             scope = DRAW_ALL;
+        }
+        if (conversation_call_sync(ui)) {
+            redraw = true;
+            scope = DRAW_ALL;
+        }
+        if (conversation_call_poll(ui)) {
+            if (!redraw)
+                scope = DRAW_CONVERSATION;
+            else if (scope == DRAW_NAVIGATION)
+                scope = DRAW_ALL;
+            else if (scope == DRAW_EDITOR || scope == DRAW_MEDIA || scope == DRAW_FOOTER)
+                scope = DRAW_CONVERSATION;
+            redraw = true;
         }
         if (!(r8_modal_is_open(ui->r8) || conversation_panel_open(ui)) &&
             mention_popup_update(ui->mentions, conversation_input(ui),
@@ -817,7 +836,8 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
         }
         instances_visible(
             connections, auth,
-            ui->body && ui->at_end && !conversation_overlay_open(ui) &&
+            ui->body && ui->at_end && !conversation_call_shown(ui) &&
+                    !conversation_overlay_open(ui) &&
                     !(r8_modal_is_open(ui->r8) || conversation_panel_open(ui)) &&
                     !emoji_picker_open(ui->emojis) && !media_view_modal(ui->media) &&
                     !ui->context_open && !ui->reactors_open && !file_picker_open(ui->files) &&
@@ -838,6 +858,8 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
         }
         uint32_t key;
         int input_delay = media_view_input_delay(ui->media);
+        if (conversation_call_live(ui))
+            input_delay = MIN(input_delay, 8);
         timeout(input_delay);
         int type = ui->paste ? text_paste_read(&ui->paste_data, &key, true, graphics_terminal_input,
                                                input_delay)
@@ -995,6 +1017,11 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
             break;
         }
         if (help_key(&ui->help, type, key)) {
+            scope = DRAW_ALL;
+            continue;
+        }
+        if (share_dialog_key(&ui->share, type, key)) {
+            conversation_call_share(ui);
             scope = DRAW_ALL;
             continue;
         }
@@ -1231,6 +1258,15 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
             scope = DRAW_ALL;
             continue;
         }
+        if (shortcut_is(type, key, KEYMAP_CALL_VIEW)) {
+            if (conversation_call_available(ui))
+                conversation_call_toggle(ui);
+            else if (!conversation_call_open_active(ui))
+                ui->feedback = voice_active() ? _("A chamada ativa é de outro servidor.")
+                                              : _("Abra um canal de voz para ver a chamada.");
+            scope = DRAW_ALL;
+            continue;
+        }
         if (conversation_interactions_key(ui, type, key)) {
             scope = DRAW_ALL;
             continue;
@@ -1326,10 +1362,16 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
             continue;
         }
         if (type == OK && key == 27) {
+            if ((ui->focus == CALL_GRID || ui->focus == CALL_BAR) && conversation_call_back(ui)) {
+                redraw = true;
+                scope = DRAW_ALL;
+                continue;
+            }
             conversation_set_focus(ui, ui->focus == EMOJI_BUTTON    ? MESSAGE_INPUT
                                        : ui->focus == MESSAGE_INPUT ? HISTORY_PANEL
-                                       : ui->focus == HISTORY_PANEL ? CHANNEL_LIST
-                                                                    : HISTORY_PANEL);
+                                       : ui->focus == HISTORY_PANEL || ui->focus == CALL_GRID
+                                           ? CHANNEL_LIST
+                                           : HISTORY_PANEL);
             continue;
         }
         if (type == OK && key == 14 && ui->focus != SERVER_TABS && conversation_input(ui)) {
@@ -1427,6 +1469,10 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
                     continue;
                 }
                 if (conversation_interactions_mouse(ui, &e)) {
+                    scope = DRAW_ALL;
+                    continue;
+                }
+                if (conversation_call_mouse(ui, &e)) {
                     scope = DRAW_ALL;
                     continue;
                 }
@@ -1677,10 +1723,13 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
                 conversation_set_focus(ui, MESSAGE_INPUT);
             continue;
         }
-        if (ui->focus == SEARCH_BUTTON || ui->focus == PINS_BUTTON || ui->focus == MEMBERS_BUTTON) {
+        if (ui->focus == SEARCH_BUTTON || ui->focus == PINS_BUTTON || ui->focus == MEMBERS_BUTTON ||
+            ui->focus == CALL_VIEW_BUTTON) {
             if (enter || (type == OK && key == ' ')) {
                 if (ui->focus == MEMBERS_BUTTON)
                     conversation_members_toggle(ui);
+                else if (ui->focus == CALL_VIEW_BUTTON)
+                    conversation_call_toggle(ui);
                 else {
                     conversation_interactions_close(ui);
                     r8_modal_open(ui->r8, ui->focus == SEARCH_BUTTON ? R8_SEARCH : R8_PINNED);
@@ -1688,9 +1737,13 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
             } else if (type == KEY_CODE_YES && key == KEY_LEFT)
                 conversation_set_focus(ui, ui->focus == MEMBERS_BUTTON ? PINS_BUTTON
                                            : ui->focus == PINS_BUTTON  ? SEARCH_BUTTON
-                                                                       : CHANNEL_LIST);
+                                           : ui->focus == SEARCH_BUTTON && ui->call_view_hit.width
+                                               ? CALL_VIEW_BUTTON
+                                               : CHANNEL_LIST);
             else if (type == KEY_CODE_YES && key == KEY_RIGHT) {
-                if (ui->focus == SEARCH_BUTTON)
+                if (ui->focus == CALL_VIEW_BUTTON)
+                    conversation_set_focus(ui, SEARCH_BUTTON);
+                else if (ui->focus == SEARCH_BUTTON)
                     conversation_set_focus(ui, PINS_BUTTON);
                 else if (ui->focus == PINS_BUTTON)
                     conversation_set_focus(ui, MEMBERS_BUTTON);
@@ -1720,6 +1773,11 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
                 conversation_set_focus(ui, CHANNEL_LIST);
             } else if (type == KEY_CODE_YES && key == KEY_UP)
                 conversation_set_focus(ui, SERVER_TABS);
+            scope = DRAW_ALL;
+            continue;
+        }
+        if ((ui->focus == CALL_GRID || ui->focus == CALL_BAR) &&
+            conversation_call_key(ui, type, key, enter)) {
             scope = DRAW_ALL;
             continue;
         }
@@ -1847,6 +1905,7 @@ finished:
             profiles_set_player_volume(connections->config, level);
     }
     conversation_members_destroy(ui);
+    conversation_call_close(ui);
     conversation_downloads_close(ui);
     conversation_update_save_close(ui);
     conversation_attachments_close(ui);
@@ -1887,6 +1946,7 @@ finished:
     }
     help_destroy(&ui->help);
     quick_switcher_destroy(&ui->switcher);
+    share_dialog_destroy(&ui->share);
     r8_modal_destroy(ui->r8);
     g_hash_table_destroy(ui->layout_index);
     json_decref(ui->pending);

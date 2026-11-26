@@ -31,7 +31,9 @@ if(PAPO_VOICE)
         gstreamer-webrtc-1.0>=1.28
         gstreamer-sdp-1.0>=1.28
         gstreamer-audio-1.0>=1.28
-        gstreamer-rtp-1.0>=1.28)
+        gstreamer-rtp-1.0>=1.28
+        gstreamer-video-1.0>=1.28
+        gstreamer-app-1.0>=1.28)
 endif()
 option(PAPO_DESKTOP_SESSIONS "Enable optional desktop credential managers" ON)
 option(PAPO_DESKTOP_NOTIFICATIONS "Enable optional asynchronous desktop notifications" ON)
@@ -40,6 +42,10 @@ if(WIN32)
     pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0>=2.90)
 else()
     pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0>=2.66)
+endif()
+if(NOT WIN32)
+    # File descriptors over D-Bus: the desktop's screen chooser hands one over.
+    pkg_check_modules(GIO_UNIX IMPORTED_TARGET gio-unix-2.0)
 endif()
 if(PAPO_DESKTOP_SESSIONS AND NOT WIN32)
     pkg_check_modules(SECRET QUIET IMPORTED_TARGET libsecret-1>=0.20)

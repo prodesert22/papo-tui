@@ -34,7 +34,7 @@ Papo TUI offers:
 - file attachments, clipboard paste and attachment downloads;
 - images, animated GIFs, video and audio playback with Kitty, Sixel or iTerm2
   graphics, a Chafa character fallback and a text-only mode;
-- voice calls over GStreamer WebRTC and Opus;
+- voice calls over GStreamer WebRTC and Opus, with screen sharing;
 - profile and password management, and server administration: roles, channels,
   emojis, webhooks, members and the audit log;
 - a Portuguese and English interface, accessibility options and customizable
@@ -202,7 +202,7 @@ Papo TUI is written in C17 and builds on these libraries:
 | Network and data | libcurl (HTTPS and WebSocket), Jansson (JSON) |
 | Images and text drawing | Chafa, libsixel, PangoCairo, librsvg (SVG), Fontconfig, zlib, the Noto Color Emoji font |
 | Video and audio | FFmpeg, libmpv |
-| Voice calls | GStreamer WebRTC, libnice, Opus, libsrtp, WebRTC Audio Processing |
+| Voice calls and screen sharing | GStreamer WebRTC, libnice, Opus, libvpx, libsrtp, WebRTC Audio Processing |
 | System integration | GLib, GModule and GIO; libsecret and libxcb, optional on Linux |
 
 **Running a release package** needs no separate setup of these libraries: the
@@ -210,11 +210,13 @@ DEB, RPM and Arch packages carry the program's private libraries and let the
 package manager install their declared system dependencies, the AppImage and
 the Windows ZIP/installer include their libraries beside the program, Flatpak
 uses the Freedesktop 26.08 runtime and the Termux package uses Termux
-libraries. Some features use optional programs on Linux:
+libraries. Some features use optional programs and libraries on Linux:
 
 - `wl-clipboard` (Wayland) or `xclip` (X11) to copy and paste files and images
   through the system clipboard;
 - `xdg-open` from xdg-utils to open links in the browser;
+- libX11 and libXrandr on X11, or a desktop portal with screen sharing and
+  GStreamer's PipeWire plugin on Wayland, to share your screen in a call;
 - a Secret Service or KWallet credential store to remember sessions.
 
 **Building from source** needs a C17 compiler (with C++17 for the media and

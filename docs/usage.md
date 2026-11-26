@@ -51,7 +51,7 @@ shows.
 | --- | --- |
 | [Application modes](usage/application-modes.md) | Normal, Light and Ultralight modes and terminal graphics |
 | [Images, video and audio](usage/media.md) | Opening media, the video and audio players and link previews |
-| [Voice calls and audio settings](usage/voice-calls.md) | Joining calls, microphone and playback, audio devices and push-to-talk |
+| [Voice calls and audio settings](usage/voice-calls.md) | Joining calls, the call view, watching shared screens and sharing yours, microphone and playback, audio devices and push-to-talk |
 
 ## Settings and controls
 

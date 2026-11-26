@@ -8,6 +8,7 @@ if command -v apt-get >/dev/null 2>&1; then
         nasm python3 python3-venv python3-dev curl git libssl-dev zlib1g-dev libncurses-dev \
         libglib2.0-dev libpango1.0-dev libcairo2-dev librsvg2-dev libfontconfig-dev libpulse-dev libasound2-dev \
         libgcrypt20-dev libass-dev libplacebo-dev libva-dev libdrm-dev hwdata ffmpeg openssl dbus-daemon libsecret-1-dev \
+        libx11-dev libxext-dev libxfixes-dev libxdamage-dev \
         fonts-noto-color-emoji ncurses-term kitty-terminfo patchelf dpkg-dev rpm libarchive-tools desktop-file-utils appstream locales
     $elevate localedef -i pt_BR -f UTF-8 pt_BR.UTF-8
     for sources in /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list.d/debian.sources; do
@@ -20,6 +21,7 @@ elif command -v dnf >/dev/null 2>&1; then
         nasm python3 python3-pip python3-devel curl git openssl-devel zlib-devel ncurses-devel \
         glib2-devel pango-devel cairo-devel librsvg2-devel fontconfig-devel pulseaudio-libs-devel alsa-lib-devel \
         libgcrypt-devel libass-devel libplacebo-devel libva-devel libdrm-devel hwdata ffmpeg-free openssl dbus-daemon libsecret-devel \
+        libX11-devel libXext-devel libXfixes-devel libXdamage-devel \
         google-noto-color-emoji-fonts kitty-terminfo patchelf rpm-build libarchive desktop-file-utils appstream dnf5-plugins glibc-langpack-pt
 else
     echo 'Use a supported Debian/Ubuntu or Fedora packaging host.' >&2

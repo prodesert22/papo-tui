@@ -37,6 +37,13 @@ media_resource *media_cache_acquire_svg(media_cache *cache, const char *id, uint
 media_resource *media_cache_acquire_url(media_cache *cache, const char *url, uint64_t revision);
 media_resource *media_cache_acquire_file(media_cache *cache, const char *path, uint64_t revision);
 media_resource *media_cache_acquire_unicode(media_cache *cache, const char *text);
+/* An image the application holds in memory, such as a frame of a shared
+ * screen: rgb has width * height packed RGB888 pixels and is copied, ready at
+ * once. name (at most 40 characters) and revision tell images apart. Its pixels are never evicted;
+ * give the reference back with media_resource_drop, which also forgets it. */
+media_resource *media_cache_acquire_pixels(media_cache *cache, const char *name, uint64_t revision,
+                                           const unsigned char *rgb, int width, int height);
+void media_resource_drop(media_resource *resource);
 /* A presentation keeps one balanced visible lease per occurrence. */
 void media_resource_hold(media_resource *resource, bool visible);
 /* Reuse avatars across scrolling/idle periods. This skips age-based expiry;

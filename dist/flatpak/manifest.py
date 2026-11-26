@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bootstrap import LEAK_PATCHES, ROOT, ffmpeg_protocol_options, ncurses_options, sha256
 from voice_dependencies import (
     cmake_options as voice_cmake_options,
+    libvpx_options,
     meson_options as voice_meson_options,
 )
 
@@ -66,6 +67,8 @@ def module(entry):
         result["config-opts"] = ["--enable-shared", "--disable-static", "--libdir=/app/lib"]
         if name == "chafa":
             result["config-opts"] += ["--without-imagemagick", "--without-librsvg"]
+        elif name == "libvpx":
+            result["config-opts"] = libvpx_options()
         elif name == "ncurses":
             result["config-opts"] = ncurses_options("/app")
     elif name == "ffmpeg":

@@ -27,6 +27,8 @@ taken from the emoji map published by Emzi0767; see data/emoji/README.md.
 | libnice | ICE/STUN/TURN | MPL-1.1 OR LGPL-2.1-only |
 | Opus | Voice encoding and decoding | BSD-3-Clause |
 | libsrtp | Secure RTP | BSD-3-Clause |
+| libvpx | VP8/VP9 video for screen sharing | BSD-3-Clause, with the WebM patent grant |
+| libX11 / libXext / libXfixes / libXdamage | X11 screen capture on Linux | MIT/X11 |
 | WebRTC Audio Processing | Echo cancellation and noise suppression | BSD-3-Clause, with upstream notices |
 | Abseil | WebRTC Audio Processing dependency | Apache-2.0 |
 | usrsctp (inside GStreamer) | WebRTC transport dependency | BSD-3-Clause |

@@ -246,6 +246,30 @@ class DistributionTests(unittest.TestCase):
             self.assertIn("-Dd3d-hwaccel=enabled", setup)
             self.assertIn("--prefix=C:/Users/Pedro/Documents/papo-tui/build/release-deps", setup)
 
+    def test_static_libvpx_links_with_its_thread_libraries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory) / "prefix with spaces"
+            pc = prefix / "lib/pkgconfig"
+            pc.mkdir(parents=True)
+            (pc / "vpx.pc").write_text(
+                "prefix=/usr\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n"
+                "Name: vpx\nDescription: synthetic libvpx metadata\nVersion: 1.17.0\n"
+                "Libs: -L${libdir} -lvpx -lm\nLibs.private: -lm -lpthread\n"
+                "Cflags: -I${includedir}\n"
+            )
+            bootstrap.link_vpx_threads(prefix)
+            # Cached prefixes pass through the same change again.
+            bootstrap.link_vpx_threads(prefix)
+            flags = shlex.split(
+                subprocess.check_output(
+                    ["pkg-config", "--libs", "vpx"], env={"PKG_CONFIG_LIBDIR": str(pc)}, text=True
+                )
+            )
+            # Without --static, as the GStreamer plugin's build asks.
+            self.assertEqual(flags.count("-lpthread"), 1)
+            self.assertEqual(flags.count("-lm"), 1)
+            self.assertIn("-lvpx", flags)
+
     def test_ncurses_pkg_config_uses_native_relocatable_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             prefix = Path(directory) / "prefix with spaces"

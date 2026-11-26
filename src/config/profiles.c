@@ -123,6 +123,11 @@ static json_int_t newer_format(const json_t *root)
                : 0;
 }
 
+static bool screen_share_valid(int height, int framerate)
+{
+    return (height == 720 || height == 1080) &&
+           (framerate == 5 || framerate == 15 || framerate == 30);
+}
 static bool decode(profile_config *config, json_t *root)
 {
     config->mode = APP_MODE_NORMAL;
@@ -130,6 +135,7 @@ static bool decode(profile_config *config, json_t *root)
     config->player_volume = PLAYER_VOLUME_DEFAULT;
     audio_config_default(&config->audio);
     accessibility_default(&config->accessibility);
+    config->screen_share = (screen_share_config){.height = 1080, .framerate = 15, .cursor = true};
     if (!json_is_object(root) || !json_is_integer(json_object_get(root, "version")))
         return false;
     json_int_t version = json_integer_value(json_object_get(root, "version"));
@@ -150,7 +156,8 @@ static bool decode(profile_config *config, json_t *root)
                                        : version == 10 ? 14U
                                        : version <= 13 ? 15U
                                        : version == 14 ? 16U
-                                                       : 17U) ||
+                                       : version == 15 ? 17U
+                                                       : 18U) ||
             !json_is_number(rate) || !json_is_integer(burst) || json_integer_value(burst) <= 0 ||
             json_integer_value(burst) > UINT_MAX ||
             !net_rate_parameters_valid(json_number_value(rate),
@@ -214,6 +221,22 @@ static bool decode(profile_config *config, json_t *root)
             return false;
         config->update_prereleases = json_is_true(prereleases);
     }
+    if (version >= 16) {
+        json_t *share = json_object_get(root, "screen_share"),
+               *height = json_object_get(share, "height"),
+               *framerate = json_object_get(share, "framerate"),
+               *cursor = json_object_get(share, "cursor");
+        if (!json_is_object(share) || json_object_size(share) != 3 || !json_is_integer(height) ||
+            !json_is_integer(framerate) || !json_is_boolean(cursor) ||
+            json_integer_value(height) > 1080 || json_integer_value(framerate) > 30 ||
+            !screen_share_valid((int)json_integer_value(height),
+                                (int)json_integer_value(framerate)))
+            return false;
+        config->screen_share =
+            (screen_share_config){.height = (int)json_integer_value(height),
+                                  .framerate = (int)json_integer_value(framerate),
+                                  .cursor = json_is_true(cursor)};
+    }
     json_t *array = json_object_get(root, "profiles");
     json_t *selected = json_object_get(root, "selected_profile");
     if (!json_is_array(array) || json_array_size(array) > PROFILE_LIMIT)
@@ -253,6 +276,7 @@ bool profiles_reload(profile_config *config)
     config->update_check = true;
     audio_config_default(&config->audio);
     accessibility_default(&config->accessibility);
+    config->screen_share = (screen_share_config){.height = 1080, .framerate = 15, .cursor = true};
     config->player_volume = PLAYER_VOLUME_DEFAULT;
     player_volume_set(PLAYER_VOLUME_DEFAULT);
     if (!profiles_storage_open(config)) {
@@ -380,7 +404,11 @@ static bool save_locked(profile_config *config)
     json_t *audio = audio_config_encode(&config->audio);
     json_t *shortcuts = keymap_overrides_encode(&config->shortcuts);
     json_t *accessibility = accessibility_encode(&config->accessibility);
-    if (!root || !audio || !shortcuts || !accessibility ||
+    json_t *share =
+        json_pack("{s:i,s:i,s:b}", "height", config->screen_share.height, "framerate",
+                  config->screen_share.framerate, "cursor", config->screen_share.cursor);
+    if (!root || !audio || !shortcuts || !accessibility || !share ||
+        json_object_set(root, "screen_share", share) < 0 ||
         json_object_set(root, "audio", audio) < 0 ||
         json_object_set(root, "shortcuts", shortcuts) < 0 ||
         json_object_set(root, "accessibility", accessibility) < 0) {
@@ -390,6 +418,7 @@ static bool save_locked(profile_config *config)
     json_decref(audio);
     json_decref(shortcuts);
     json_decref(accessibility);
+    json_decref(share);
     char *serialized = root ? json_dumps(root, JSON_INDENT(2) | JSON_SORT_KEYS) : NULL;
     json_decref(root);
     if (!serialized)
@@ -562,6 +591,17 @@ bool profiles_set_update_check(profile_config *config, bool automatic)
     if (!copy)
         return false;
     copy->update_check = automatic;
+    return commit(config, copy);
+}
+bool profiles_set_screen_share(profile_config *config, int height, int framerate, bool cursor)
+{
+    if (!screen_share_valid(height, framerate))
+        return error(config, _("Opção de compartilhamento de tela inválida."));
+    profile_config *copy = candidate(config);
+    if (!copy)
+        return false;
+    copy->screen_share =
+        (screen_share_config){.height = height, .framerate = framerate, .cursor = cursor};
     return commit(config, copy);
 }
 bool profiles_set_update_prereleases(profile_config *config, bool accepted)

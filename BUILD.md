@@ -58,11 +58,14 @@ compiler, build tools and system libraries used by the dependency recipes.
 The recipes build ncurses, curl, Jansson, libunibreak, libsixel, Chafa, FFmpeg,
 libplacebo, libass, libmpv and libsecret in the private prefix.
 They also build GStreamer, libnice, Opus, libsrtp, WebRTC Audio Processing and
-Abseil for voice. The compiler must support C++17 for these dependencies.
+Abseil for voice, and libvpx, linked statically into GStreamer's vpx plugin,
+for screen sharing. The compiler must support C++17 for these dependencies.
 GStreamer runtime plugins must include coreelements, audioconvert, audiomixer,
 audioresample, volume, opus, level, rtp, rtpmanager, nice, dtls, srtp, sctp,
-webrtc, webrtcdsp and autodetect, plus ALSA/PulseAudio on Linux or WASAPI2 on
-Windows. Bundled packages install these beside the media helpers. The audio
+webrtc, webrtcdsp, autodetect, app, videoconvertscale, videorate and vpx, plus
+ALSA, PulseAudio and ximagesrc on Linux or WASAPI2 and winscreencap on Windows.
+Linux hosts need the X11, Xext, Xfixes and Xdamage development packages for
+ximagesrc. Bundled packages install these beside the media helpers. The audio
 worker starts lazily when devices or voice are used; Ultralight still supports
 voice without enabling images or video.
 

@@ -120,6 +120,256 @@ class VoiceConversation(unittest.TestCase):
                 any(e.get("type", "").startswith("voice_") for e in server.ws_messages)
             )
 
+    def test_screen_sharing_member_shows_a_marker_left_of_the_microphone(self):
+        with RealtimeMock() as server:
+            t = self.login(server)
+            self.require_voice(t)
+            self.wait(t, "Tempo real conectado")
+            server.emit(
+                dict(
+                    type="presence_sync",
+                    members=[
+                        dict(
+                            user_id=uuid(21), status="online", status_message="", user_voice=[VOICE]
+                        )
+                    ],
+                )
+            )
+
+            def participant_line():
+                for y, line in enumerate(t.screen.display):
+                    if "Apelido" in line[:25] and "voz" in t.screen.display[y - 1][:25]:
+                        return line[:25]
+                return ""
+
+            def wait_line(predicate):
+                deadline = time.monotonic() + 5
+                while not predicate(participant_line()) and time.monotonic() < deadline:
+                    t.read(0.03)
+                self.assertTrue(predicate(participant_line()), self.screen(t))
+
+            def state(sharing, **extra):
+                server.emit(
+                    dict(
+                        type="voice_state_update",
+                        channel_id=VOICE,
+                        user_id=uuid(21),
+                        muted=False,
+                        camera_on=False,
+                        screen_sharing=sharing,
+                        **extra,
+                    )
+                )
+
+            # Instances before the separate screen-audio track omit screen_audio.
+            state(True)
+            wait_line(lambda line: "[▶]" in line and "[●]" in line)
+            line = participant_line()
+            self.assertLess(line.index("[▶]"), line.index("[●]"), self.screen(t))
+            self.assertIn("Apelido", line)
+            state(False, screen_audio=False)
+            wait_line(lambda line: "[●]" in line and "[▶]" not in line)
+            state(True, screen_audio=True)
+            wait_line(lambda line: "[▶]" in line)
+            server.emit(dict(type="voice_leave", channel_id=VOICE, user_id=uuid(21)))
+            wait_line(lambda line: not line)
+            self.assertFalse(
+                any(
+                    e.get("type", "").startswith(("voice_", "track_", "screen_share"))
+                    for e in server.ws_messages
+                )
+            )
+
+    def call_members(self, server, sharing=(), muted=()):
+        """Three members in the voice channel's call, with their states."""
+        members = [uuid(21), uuid(22), uuid(23)]
+        server.emit(
+            dict(
+                type="presence_sync",
+                members=[
+                    dict(user_id=m, status="online", status_message="", user_voice=[VOICE])
+                    for m in members
+                ],
+            )
+        )
+        for m in members:
+            server.emit(
+                dict(
+                    type="voice_state_update",
+                    channel_id=VOICE,
+                    user_id=m,
+                    muted=m in muted,
+                    camera_on=False,
+                    screen_sharing=m in sharing,
+                )
+            )
+        return members
+
+    def history_rows(self, t):
+        """The rows of the conversation pane, without the channel list."""
+        return [line[26:] for line in t.screen.display]
+
+    def click_text(self, t, text, after_row=0):
+        row = next(
+            y for y, line in enumerate(self.history_rows(t)) if y >= after_row and text in line
+        )
+        t.click(row, 26 + self.history_rows(t)[row].index(text) + 1)
+
+    def test_voice_channel_shows_its_call_and_returns_to_its_chat(self):
+        with VoiceRealtimeMock() as server:
+            t = self.login(server)
+            self.require_voice(t)
+            self.voice(t)
+            self.wait(t, "Conversa de voz 0003")
+            self.wait(t, "Tempo real conectado")
+            members = self.call_members(server, sharing=[uuid(22)], muted=[uuid(22)])
+            self.click_text(t, "[Chamada]")
+            self.wait(t, "♪ voz · Chamada")
+            self.wait(t, "Foco: Chamada")
+            self.wait(t, "[Entrar na chamada]")
+            # Sharers come first: the muted sharer's tile is the leftmost.
+            labels = next(line for line in self.history_rows(t) if line.count("[●") >= 3)
+            self.assertLess(labels.index("[●×]"), labels.index("[●]"), self.screen(t))
+            self.assertIn("▶", self.screen(t))
+            self.assertNotIn("Conversa de voz", self.screen(t))
+            # While the call shows, the chat is not being read.
+            reads = len([r for r in server.requests if r[0] == "PUT"])
+            message = dict(
+                server.message(4),
+                id=uuid(504),
+                channel_id=VOICE,
+                author_id=members[0],
+                content="Nova na chamada",
+            )
+            server.messages.append(message)
+            # As the backend, the channel listing reports it from now on: a
+            # recovery that lists channels after the event still sees it.
+            voice = next(c for c in server.channels if c["id"] == VOICE)
+            voice["last_message"] = dict(id=message["id"], created_at=message["created_at"])
+            server.emit(dict(message, type="message"))
+            t.send("\x1b[C")
+            t.read(1.5)
+            self.assertEqual(len([r for r in server.requests if r[0] == "PUT"]), reads)
+            # ↓ from the only row reaches the bar; → then Enter picks [Chat].
+            t.send("\x1b[B")
+            self.wait(t, "Foco: Controles da chamada")
+            t.send("\x1b[C\r")
+            self.wait(t, "♪ voz · Histórico")
+            self.wait(t, "Nova na chamada")
+            # Without focus reports, a message counts as seen only shortly after
+            # input: End in the history is the reader looking at it.
+            t.send("\x1bOF")
+            deadline = time.monotonic() + 5
+            while (
+                not any(r[0] == "PUT" and r[1].endswith(f"/{VOICE}/read") for r in server.requests)
+                and time.monotonic() < deadline
+            ):
+                t.read(0.05)
+            self.assertTrue(
+                any(r[0] == "PUT" and r[1].endswith(f"/{VOICE}/read") for r in server.requests),
+                server.requests,
+            )
+            # F6 shows the call again and leaves it; the header button does too.
+            t.send("\x1b[17~")
+            self.wait(t, "♪ voz · Chamada")
+            t.send("\x1b[17~")
+            self.wait(t, "♪ voz · Histórico")
+            self.click_text(t, "[Chamada]")
+            self.wait(t, "♪ voz · Chamada")
+            self.click_text(t, "[Chat]")
+            self.wait(t, "♪ voz · Histórico")
+            self.assertFalse(
+                any(
+                    e.get("type", "").startswith(("voice_", "track_", "screen_share"))
+                    for e in server.ws_messages
+                ),
+                server.ws_messages,
+            )
+
+    def test_call_you_joined_opens_again_with_its_controls(self):
+        with VoiceRealtimeMock() as server:
+            t = self.login(server)
+            self.require_voice(t)
+            self.voice(t)
+            self.wait(t, "Conversa de voz 0003")
+            self.wait(t, "Tempo real conectado")
+            self.call_members(server)
+            self.assertTrue(self.join_call(t, server), (server.ws_messages, self.screen(t)))
+            # Joining keeps the chat on screen; the channel again shows the
+            # call, with your own tile and the call's controls.
+            self.assertIn("♪ voz · Histórico", self.screen(t))
+            row = next(y for y, line in enumerate(t.screen.display) if "♪ voz" in line[:25])
+            t.click(row, 5)
+            self.wait(t, "♪ voz · Chamada")
+            self.wait(t, "josé (você)")
+            # In 80 columns the microphone and audio buttons keep their marks
+            # only, so the words that name the other actions fit.
+            self.wait(t, "[●] [♪] [▣ Compartilhar] [Chat]")
+            t.resize(24, 100)
+            self.wait(t, "[● Microfone]")
+            t.send("m")
+            self.wait(t, "[●× Microfone]")
+            t.send("a")
+            self.wait(t, "[♪× Áudio]")
+            t.send("am")
+            self.wait(t, "[● Microfone] [♪ Áudio]")
+            # The bar's [Chat] is below the header's switch.
+            bar = next(y for y, line in enumerate(self.history_rows(t)) if "Microfone]" in line)
+            self.click_text(t, "[Chat]", after_row=bar)
+            self.wait(t, "♪ voz · Histórico")
+            t.send("\x1b[17~")
+            self.wait(t, "♪ voz · Chamada")
+            joins = len([e for e in server.ws_messages if e.get("type") == "voice_join"])
+            t.send("x")
+            self.assertTrue(self.wait_event(t, server, "voice_leave"), server.ws_messages)
+            self.wait(t, "[Entrar na chamada]")
+            self.assertNotIn("josé (você)", self.screen(t))
+            self.assertEqual(
+                len([e for e in server.ws_messages if e.get("type") == "voice_join"]), joins
+            )
+
+    def test_call_grid_scrolls_and_follows_terminal_size(self):
+        with RealtimeMock() as server:
+            t = self.login(server)
+            self.require_voice(t)
+            self.wait(t, "Tempo real conectado")
+            members = [uuid(100 + n) for n in range(25)]
+            server.emit(
+                dict(
+                    type="presence_sync",
+                    members=[
+                        dict(user_id=m, status="online", status_message="", user_voice=[VOICE])
+                        for m in members
+                    ],
+                )
+            )
+            self.voice(t)
+            t.send("\x1b[17~")
+            self.wait(t, "♪ voz · Chamada")
+            # 25 tiles do not fit in 80x24: the grid scrolls by rows.
+            self.wait(t, "1/")
+            first = next(line for line in self.history_rows(t) if "1/" in line)
+            pages = int(first.split("1/")[1].split()[0])
+            self.assertGreater(pages, 1)
+            t.send("\x1b[6~")
+            self.wait(t, f"2/{pages}")
+            t.send("\x1bOF")  # End: the last tile's row.
+            self.wait(t, f"{pages}/{pages}")
+            t.send("\x1bOH")  # Home
+            self.wait(t, f"1/{pages}")
+            t.resize(40, 140)
+            deadline = time.monotonic() + 5
+            while f"1/{pages}" in self.screen(t) and time.monotonic() < deadline:
+                t.read(0.05)
+            self.assertIn("♪ voz · Chamada", self.screen(t))
+            self.assertNotIn(f"1/{pages}", self.screen(t))
+            t.resize(22, 60)
+            self.wait(t, "♪ voz · Chamada")
+            self.wait(t, "[Entrar")
+            t.resize(24, 80)
+            self.wait(t, "♪ voz · Chamada")
+            self.wait(t, f"1/{pages}")
+
     def test_own_name_turns_green_only_in_member_list(self):
         with RealtimeMock() as server:
             t = self.login(server)
@@ -437,26 +687,44 @@ class VoiceConversation(unittest.TestCase):
             t.click(6, 4)
             self.wait(t, "Foco: Canais")
             self.wait(t, "Ctrl+G: ajuda")
+            # Joining keeps the text conversation, its draft and its reads.
             before = self.reads(server)
-            for action in ("\n", "\r", "\x1b[13u", "\x1bOM", "\x1bOC"):
-                t.send(action)
-                self.wait(t, "Foco: Canais")
-                self.assertIn("# geral · Histórico", self.screen(t))
-                self.assertIn("Rascunho do geral", self.screen(t))
-                self.assertEqual(self.reads(server), before)
-            t.click(6, 4)
-            self.assertEqual(self.reads(server), before)
             self.assertIn("# geral · Histórico", self.screen(t))
+            self.assertIn("Rascunho do geral", self.screen(t))
+            voice = voice_supported(t)
+            if voice:
+                self.assertTrue(self.wait_event(t, server, "voice_join"), server.ws_messages)
+            self.assertEqual(self.reads(server), before)
             t.send("\x1b[13;2u")
             self.wait(t, "Conversa de voz 0001")
             self.assertIn("♪ voz · Histórico", self.screen(t))
             self.assertEqual(len(self.reads(server)), len(before) + 1)
-            t.send("Rascunho de voz\x1b\x1bOD\n")
+            t.send("Rascunho de voz\x1b\x1b")
             self.wait(t, "Foco: Canais")
             self.assertIn("Rascunho de voz", self.screen(t))
             before = self.reads(server)
             t.send("\x0f")
             self.wait(t, "Foco: Histórico")
+            self.assertEqual(self.reads(server), before)
+            self.assertIn("Rascunho de voz", self.screen(t))
+            t.send("\x1b")
+            self.wait(t, "Foco: Canais")
+            # Enter in any encoding, → or another click on the call you are in
+            # shows that call; without voice support they change nothing.
+            for action in ("\n", "\r", "\x1b[13u", "\x1bOM", "\x1bOC", None):
+                if action is None:
+                    t.click(6, 4)
+                else:
+                    t.send(action)
+                if not voice:
+                    t.read(0.3)
+                    self.assertIn("♪ voz · Histórico", self.screen(t))
+                    continue
+                self.wait(t, "♪ voz · Chamada")
+                t.send("\x1b[17~")
+                self.wait(t, "♪ voz · Histórico")
+                t.send("\x1b")
+                self.wait(t, "Foco: Canais")
             self.assertEqual(self.reads(server), before)
             self.assertIn("Rascunho de voz", self.screen(t))
 

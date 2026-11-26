@@ -78,7 +78,8 @@ target_link_libraries(
 # Voice calls need the GStreamer WebRTC stack. Platforms without it build the inert stub instead, so
 # the rest of the program stays available.
 if(PAPO_VOICE)
-    target_sources(papo_auth PRIVATE src/net/voice/audio.c src/net/voice/client.c)
+    target_sources(papo_auth PRIVATE src/net/voice/audio.c src/net/voice/video.c
+                                     src/net/voice/share.c src/net/voice/client.c)
     target_link_libraries(papo_auth PUBLIC PkgConfig::GSTREAMER)
 else()
     target_sources(papo_auth PRIVATE src/net/voice/stub.c)
@@ -145,6 +146,7 @@ add_library(
     src/platform/${PAPO_PLATFORM}/file_transfer.c
     src/platform/${PAPO_PLATFORM}/clipboard.c
     src/platform/${PAPO_PLATFORM}/browser.c
+    src/platform/${PAPO_PLATFORM}/screen_capture.c
     src/ui/media/backend_module.c
     src/ui/media/sound.c
     src/app/instances.c
@@ -158,6 +160,13 @@ target_link_libraries(
            PkgConfig::UNIBREAK
            PkgConfig::GLIB
            PkgConfig::GMODULE)
+if(GIO_UNIX_FOUND)
+    set_property(
+        SOURCE src/platform/linux/screen_capture.c
+        APPEND
+        PROPERTY COMPILE_DEFINITIONS HAVE_GIO_UNIX)
+    target_link_libraries(papo_send_editor PRIVATE PkgConfig::GIO_UNIX)
+endif()
 target_compile_options(papo_send_editor PRIVATE -Wall -Wextra -Wpedantic -Werror)
 # Sounds load their module lazily; the module is built alongside the client.
 target_compile_definitions(
@@ -263,8 +272,15 @@ add_library(
     src/ui/media/message_blocks.c
     src/ui/media/hyperlinks.c
     src/model/text/markdown.c)
-target_link_libraries(papo_media PUBLIC papo_send_editor PkgConfig::GMODULE PkgConfig::GIO
-                                        PkgConfig::ZLIB PkgConfig::MD4C Threads::Threads m)
+target_link_libraries(
+    papo_media
+    PUBLIC papo_send_editor
+           PkgConfig::GMODULE
+           PkgConfig::GIO
+           PkgConfig::ZLIB
+           PkgConfig::MD4C
+           Threads::Threads
+           m)
 target_compile_definitions(
     papo_media
     PRIVATE PAPO_MEDIA_WORKER_FILE="$<TARGET_FILE_NAME:papo-media-worker>"
@@ -290,6 +306,8 @@ add_executable(
     src/ui/screens/conversation/members.c
     src/ui/screens/conversation/layout.c
     src/ui/screens/conversation/selection.c
+    src/ui/screens/conversation/call.c
+    src/ui/components/call_grid.c
     src/ui/components/about.c
     src/ui/components/updates.c
     src/ui/components/settings.c
@@ -308,7 +326,8 @@ add_executable(
     src/ui/components/button.c
     src/ui/components/input_border.c
     src/ui/components/help.c
-    src/ui/components/quick_switcher.c)
+    src/ui/components/quick_switcher.c
+    src/ui/components/share_dialog.c)
 target_sources(papo-tui PRIVATE src/ui/components/file_picker.c)
 target_compile_definitions(papo-tui
                            PRIVATE PAPO_NATIVE_FILE_DIALOGS=$<BOOL:${PAPO_NATIVE_FILE_DIALOGS}>)

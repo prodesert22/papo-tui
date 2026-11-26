@@ -749,6 +749,47 @@ def build_events():
             "unicode": "👍",
             "count": 2,
         },
+        {
+            "type": "voice_joined",
+            "channel_id": CHANNEL,
+            "members": [
+                {
+                    "user_id": PEER,
+                    "muted": False,
+                    "camera_on": False,
+                    "screen_sharing": True,
+                    "screen_audio": True,
+                }
+            ],
+            "active_speakers": [PEER],
+        },
+        {
+            "type": "voice_state_update",
+            "channel_id": CHANNEL,
+            "user_id": PEER,
+            "muted": True,
+            "camera_on": False,
+            "screen_sharing": True,
+            "screen_audio": False,
+        },
+        {
+            "type": "voice_state_update",
+            "channel_id": CHANNEL,
+            "user_id": PEER,
+            "muted": False,
+            "camera_on": False,
+            "screen_sharing": False,
+        },
+        {
+            "type": "voice_audio_routes",
+            "channel_id": CHANNEL,
+            "routes": [
+                {"track_id": "papo-audio-0", "user_id": PEER, "kind": "audio"},
+                {"track_id": "papo-screen-audio-0", "user_id": PEER, "kind": "screen_audio"},
+            ],
+        },
+        {"type": "active_speaker_update", "channel_id": CHANNEL, "user_ids": [PEER]},
+        {"type": "voice_leave", "channel_id": CHANNEL, "user_id": PEER},
         {"type": "presence_activity"},
         {"type": "heartbeat"},
         {"type": "heartbeat_ack"},

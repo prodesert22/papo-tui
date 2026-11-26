@@ -150,6 +150,32 @@
   (The audio's message is not available). The mini-player keeps working.
 - **Missing media helper or module:** reinstall the complete package. For the
   ZIP, keep the DLLs and the `papo-backends` folder alongside the program.
+- **A shared screen shows only Transmitindo a tela (Sharing the screen):** pictures of shared
+  screens appear only in calls you are in, outside Ultralight, and only when the
+  server sends screens as VP8 or VP9; see
+  [Shared screens](voice-calls.md#shared-screens). Press `r` in the call view to
+  capture them again.
+- **I cannot share my screen:** `s` in the call view says why. Sharing needs a
+  call you are in and a Linux desktop or Windows; see
+  [Sharing your screen](voice-calls.md#sharing-your-screen). **Não foi possível
+  abrir a tela X11 para compartilhar.** (Could not open the X11 display) means
+  the X11 libraries are missing or the terminal has no access to the display,
+  as happens over SSH without display forwarding. On Wayland, **Falta o plugin
+  PipeWire do GStreamer para compartilhar a tela.** (GStreamer's PipeWire
+  plugin is missing) asks for that system package, and **O sistema não ofereceu
+  a captura de tela.** (The system did not offer screen capture) means no
+  desktop portal with screen sharing answered; **Compartilhamento de tela
+  cancelado.** (Screen sharing cancelled) follows a question you closed.
+- **My share stops by itself:** the notice in the footer gives the reason.
+  **A captura da tela parou.** (The screen capture stopped) is a failure on
+  your computer; the other notices come from the server.
+- **A shared screen plays no sound:** the member must share it with sound, and
+  the server must send screen sound; then **[🔈 Áudio da tela]** shows while you
+  watch it live. Check that the button is not crossed out (`o` turns it on) and
+  that the call audio is on.
+- **A live screen stops moving:** a menu, popup or dialog is open over it; the
+  screen continues when it closes. On Sixel and iTerm2 terminals, live screens
+  update a few times a second.
 - **No notification or call sounds:** check **Sons** in Ctrl+S → Notificações
   for the server's account, **Sons neste aparelho** in Ctrl+D → Preferências,
   that the call output is not silenced next to ⚙, and the system's audio

@@ -550,6 +550,43 @@ bool icons_member_picture(icon_view *v, const char *id, bool banner, const char 
     icons_scope(v, scope, 0);
     return offer(v, resource, request, y, x, 0, 0, 0);
 }
+static bool picture_request(icon_view *v, media_resource *resource, int columns, int rows, int pair,
+                            image_decode_request *request)
+{
+    graphics_terminal terminal = graphics_terminal_get();
+    if (!v || !resource || !terminal.supported || app_mode_get() == APP_MODE_ULTRALIGHT ||
+        terminal.cell_width < 1 || terminal.cell_height < 1 || columns < 1 || rows < 1)
+        return false;
+    *request = (image_decode_request){.width = columns * terminal.cell_width,
+                                      .height = rows * terminal.cell_height,
+                                      .terminal = terminal,
+                                      .center = true,
+                                      .matte = true,
+                                      .background = background(pair),
+                                      .max_side = 4096};
+    return true;
+}
+bool icons_resource_picture(icon_view *v, media_resource *resource, const char *scope, int y, int x,
+                            int columns, int rows, int pair)
+{
+    image_decode_request request;
+    if (!picture_request(v, resource, columns, rows, pair, &request))
+        return false;
+    /* The caller keeps its reference; the placement takes one for the frame. */
+    media_resource_ref(resource);
+    icons_scope(v, scope, 0);
+    return offer(v, resource, request, y, x, 0, 0, 0);
+}
+bool icons_resource_prepare(icon_view *v, media_resource *resource, int columns, int rows, int pair)
+{
+    image_decode_request request;
+    if (!picture_request(v, resource, columns, rows, pair, &request))
+        return false;
+    uint64_t now = 0;
+    net_now_ms(&now);
+    media_resource_use_image(resource, false, false);
+    return media_resource_image(resource, false, request, now) != NULL;
+}
 bool icons_url_picture(icon_view *v, WINDOW *w, const char *url, const char *scope, size_t slot,
                        int y, int x, int columns, int rows, int pair)
 {

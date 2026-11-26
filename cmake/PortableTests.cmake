@@ -19,7 +19,87 @@ if(PAPO_VOICE)
         voice
         audio)
     papo_set_tests_properties(voice-audio-integration PROPERTIES TIMEOUT 25)
+    add_executable(voice-video-test tests/integration/test_voice_video.c
+                                    tests/support/voice_devices.c tests/support/voice_peer.c)
+    target_include_directories(voice-video-test PRIVATE tests/support)
+    target_link_libraries(voice-video-test PRIVATE papo_auth)
+    target_compile_options(voice-video-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    papo_add_test(
+        NAME
+        voice-video-integration
+        COMMAND
+        voice-video-test
+        LABELS
+        voice
+        media)
+    papo_set_tests_properties(voice-video-integration PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+    add_executable(voice-screen-audio-test tests/integration/test_voice_screen_audio.c
+                                           tests/support/voice_devices.c tests/support/voice_peer.c)
+    target_include_directories(voice-screen-audio-test PRIVATE tests/support)
+    target_link_libraries(voice-screen-audio-test PRIVATE papo_auth)
+    target_compile_options(voice-screen-audio-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic
+                                                           -Werror)
+    papo_add_test(
+        NAME
+        voice-screen-audio-integration
+        COMMAND
+        voice-screen-audio-test
+        LABELS
+        voice
+        audio)
+    papo_set_tests_properties(voice-screen-audio-integration PROPERTIES TIMEOUT 30)
+    add_executable(voice-share-test tests/integration/test_voice_share.c
+                                    tests/support/voice_devices.c tests/support/voice_peer.c)
+    target_include_directories(voice-share-test PRIVATE tests/support)
+    target_link_libraries(voice-share-test PRIVATE papo_auth)
+    target_compile_options(voice-share-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    papo_add_test(
+        NAME
+        voice-share-integration
+        COMMAND
+        voice-share-test
+        LABELS
+        voice
+        media)
+    papo_set_tests_properties(voice-share-integration PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77)
+    # Each of these runs a WebRTC call in real time, with pauses that prove something stopped: side
+    # by side on a runner's four CPUs they slow each other past their limits.
+    papo_set_tests_properties(
+        voice-audio-integration
+        voice-video-integration
+        voice-screen-audio-integration
+        voice-share-integration
+        PROPERTIES
+        RESOURCE_LOCK
+        voice-media)
 endif()
+add_executable(call-grid-test tests/unit/test_call_grid.c src/ui/components/call_grid.c)
+target_include_directories(call-grid-test PRIVATE src)
+target_compile_options(call-grid-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+papo_add_test(
+    NAME
+    call-grid-unit
+    COMMAND
+    call-grid-test
+    LABELS
+    voice
+    ui)
+add_executable(screen-capture-test tests/unit/test_screen_capture.c
+                                   src/platform/${PAPO_PLATFORM}/screen_capture.c)
+target_include_directories(screen-capture-test PRIVATE src)
+target_link_libraries(screen-capture-test PRIVATE PkgConfig::GLIB PkgConfig::GMODULE)
+if(GIO_UNIX_FOUND)
+    target_link_libraries(screen-capture-test PRIVATE PkgConfig::GIO PkgConfig::GIO_UNIX)
+endif()
+target_compile_options(screen-capture-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+papo_add_test(
+    NAME
+    screen-capture-unit
+    COMMAND
+    screen-capture-test
+    LABELS
+    voice
+    platform)
 add_executable(channel-mutes-test tests/unit/test_channel_mutes.c)
 target_link_libraries(channel-mutes-test PRIVATE papo_auth)
 papo_add_test(NAME channel-mutes-unit COMMAND channel-mutes-test LABELS notifications)

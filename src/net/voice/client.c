@@ -8,18 +8,69 @@
 struct voice_client {
     auth_client *auth;
     voice_audio *audio;
-    json_t *rooms, *speakers, *mutes, *devices, *ice, *early_remote, *early_local, *outgoing;
+    json_t *rooms, *speakers, *mutes, *shares, *devices, *ice, *early_remote, *early_local,
+        *outgoing;
     voice_state state;
     uint64_t context, ws_epoch, epoch, revision, deadline, token_time, speaking_until, polled_at;
     double tokens, rms, peak;
     bool server_muted, requested_muted, remote_description, local_description, engine, speaking;
+    /* The instance reported screen_audio in a voice state, so it routes the
+     * screen-share audio on its own track (papo-backend#49). */
+    bool screen_audio_reported;
     char channel[37], next_channel[37], notice[192], pending[37];
     uint64_t pending_until;
+    /* Watching a screen (see watch_poll). watch_target is the publisher the
+     * application asked for, watch_server the one subscribed on the server;
+     * watched lists everyone subscribed during the call, for a resync. */
+    char watch_target[37], watch_server[37];
+    bool watch_live;
+    int watch_op, watch_slot;
+    unsigned watch_attempts;
+    uint64_t watch_until, watch_next, watch_generation, watch_seen[VOICE_VIDEO_SLOTS];
+    voice_watch_state watch_state;
+    /* Listening to the watched screen's audio (see listen_poll):
+     * listen_target is asked for, listen_server subscribed on the server. */
+    char listen_target[37], listen_server[37];
+    int listen_op;
+    unsigned listen_attempts;
+    /* listen_refused: until then, a refusal while no picture operation is
+     * pending answers the last screen-audio request; servers far away answer
+     * after the settling time, and an unclaimed refusal ends the call. */
+    uint64_t listen_until, listen_next, listen_refused;
+    json_t *watched;
+    /* Sharing the screen (see share_poll). share_announced: the server was
+     * told of the current step; share_started: it was told of a start, so a
+     * stop is owed; share_capturing: the worker was asked to capture;
+     * share_offered: the step's offer went out. offer_pending: an offer of
+     * ours awaits its answer, and the next step waits for it. */
+    voice_share_state share_state;
+    voice_share_request share_request;
+    bool share_announced, share_started, share_capturing, share_offered, offer_pending;
+    uint64_t share_until, share_preview_due;
+    char share_notice[192];
+    /* From the worker: the coders present and the server's answer. */
+    bool encode_vp8, encode_vp9, capture_x11, capture_test, capture_portal, capture_windows;
+    bool decode_vp8, decode_vp9;
+    char video_codec[16];
+    unsigned video_slots;
+    /* PAPO_VOICE_FAKE_MEDIA: the synthetic frame of the subscribed screen. */
+    voice_frame *fake;
+    uint64_t fake_revision, fake_due;
+    int fake_width, fake_height;
 };
+/* One subscription operation at a time: the server limits them, and a slot it
+ * frees is reused cleanly only once the previous publisher's packets stop. */
+enum { WATCH_NONE, WATCH_UNSUBSCRIBING, WATCH_SUBSCRIBING };
+#define WATCH_SETTLE_MS 300
+#define WATCH_FRAME_MS 4000
+#define WATCH_ATTEMPTS 3
+#define WATCHED_LIMIT 16
 static GList *clients;
 static voice_client *active, *next_call, *tester;
 static audio_config settings;
 static bool configured, microphone = true, output = true, pressed;
+/* Shared screens' audio plays unless silenced; it lasts for the process. */
+static bool screen_output = true;
 static const char *str(const json_t *o, const char *key)
 {
     const char *s = json_string_value(json_object_get(o, key));
@@ -71,6 +122,9 @@ static bool member(voice_client *v, const char *channel, const char *user, bool 
         json_t *mutes = json_object_get(v->mutes, channel);
         if (mutes)
             json_object_del(mutes, user);
+        json_t *shares = json_object_get(v->shares, channel);
+        if (shares)
+            json_object_del(shares, user);
     }
     return true;
 }
@@ -91,14 +145,44 @@ static bool set_mute(voice_client *v, const char *channel, const char *user, boo
         return false;
     return json_object_set(users, user, muted ? json_true() : json_false()) == 0;
 }
-static void prune_mutes(voice_client *v)
+/* Channel -> user -> SHARE_* bits, only for members that reported them. */
+#define SHARE_SCREEN 1
+#define SHARE_AUDIO 2
+static bool set_share(voice_client *v, const char *channel, const char *user, const json_t *state)
+{
+    const json_t *screen = json_object_get(state, "screen_sharing"),
+                 *audio = json_object_get(state, "screen_audio");
+    if (!json_is_boolean(screen) && !json_is_boolean(audio))
+        return true;
+    if (!uuid(channel) || !uuid(user))
+        return false;
+    json_t *users = json_object_get(v->shares, channel);
+    if (!users) {
+        if (json_object_size(v->shares) >= 2048 ||
+            json_object_set_new(v->shares, channel, json_object()) < 0)
+            return false;
+        users = json_object_get(v->shares, channel);
+    }
+    if (json_object_size(users) >= 4096 && !json_object_get(users, user))
+        return false;
+    json_int_t bits = json_integer_value(json_object_get(users, user));
+    if (json_is_boolean(screen))
+        bits = json_is_true(screen) ? bits | SHARE_SCREEN : bits & ~SHARE_SCREEN;
+    if (json_is_boolean(audio)) {
+        bits = json_is_true(audio) ? bits | SHARE_AUDIO : bits & ~SHARE_AUDIO;
+        v->screen_audio_reported = true;
+    }
+    return json_object_set_new(users, user, json_integer(bits)) == 0;
+}
+/* Keeps only entries of members still listed in their room. */
+static void prune_states(voice_client *v, json_t **map)
 {
     json_t *mutes = json_object();
     if (!mutes)
         return;
     const char *channel;
     json_t *users;
-    json_object_foreach(v->mutes, channel, users)
+    json_object_foreach(*map, channel, users)
     {
         json_t *room = json_object_get(v->rooms, channel);
         if (!json_is_array(room))
@@ -122,8 +206,8 @@ static void prune_mutes(voice_client *v)
         else
             json_decref(kept);
     }
-    json_decref(v->mutes);
-    v->mutes = mutes;
+    json_decref(*map);
+    *map = mutes;
 }
 static bool send_event(voice_client *v, json_t *event)
 {
@@ -138,8 +222,88 @@ static bool send_event(voice_client *v, json_t *event)
     json_decref(event);
     return result;
 }
+/* Tests only: with PAPO_VOICE_FAKE_MEDIA the call connects without WebRTC or
+ * audio devices, and a subscribed screen yields synthetic frames of a colour
+ * picked by its publisher, so terminal tests drive the screen views against a
+ * mock server. The decoding path has its own integration test. */
+static bool fake_media(void)
+{
+    static int set = -1;
+    if (set < 0)
+        set = g_getenv("PAPO_VOICE_FAKE_MEDIA") != NULL;
+    return set == 1;
+}
+static void fake_drop(voice_client *v)
+{
+    voice_frame_free(v->fake);
+    v->fake = NULL;
+}
+static void fake_frame(voice_client *v, uint64_t now)
+{
+    if (!fake_media() || !*v->watch_server || v->watch_op == WATCH_UNSUBSCRIBING ||
+        now < v->fake_due)
+        return;
+    static const unsigned char palette[][3] = {{220, 40, 40},  {40, 200, 60},  {40, 80, 220},
+                                               {230, 200, 40}, {200, 40, 200}, {40, 200, 200}};
+    unsigned hash = 0;
+    for (const char *c = v->watch_server; *c; ++c)
+        hash = hash * 31 + (unsigned char)*c;
+    const unsigned char *rgb = palette[hash % 6];
+    int width = v->fake_width > 0 ? v->fake_width & ~1 : 320,
+        height = v->fake_height > 0 ? v->fake_height & ~1 : 180;
+    voice_frame *frame = g_try_new0(voice_frame, 1);
+    unsigned char *pixels = frame ? g_try_malloc((gsize)width * height * 3) : NULL;
+    if (!pixels) {
+        g_free(frame);
+        return;
+    }
+    for (gsize i = 0; i < (gsize)width * height; ++i)
+        memcpy(pixels + i * 3, rgb, 3);
+    /* A white band moves across with each frame: live pictures change. */
+    int band = MAX(2, width / 8),
+        left = (int)((v->fake_revision * (unsigned)band / 2) % (unsigned)MAX(1, width - band));
+    for (int y = 0; y < height; ++y)
+        memset(pixels + ((gsize)y * width + left) * 3, 255, (gsize)band * 3);
+    *frame = (voice_frame){
+        .width = width, .height = height, .generation = v->watch_generation, .rgb = pixels};
+    fake_drop(v);
+    v->fake = frame;
+    ++v->fake_revision;
+    v->fake_due = now + 100;
+}
+static uint64_t frame_revision(voice_client *v, unsigned slot)
+{
+    return fake_media() ? (slot ? 0 : v->fake_revision)
+                        : voice_audio_frame_revision(v->audio, slot);
+}
+/* The call that carried the subscriptions is gone with them. */
+static void watch_reset(voice_client *v)
+{
+    bool changed = *v->watch_target || v->watch_state != VOICE_WATCH_IDLE;
+    v->watch_target[0] = v->watch_server[0] = 0;
+    v->watch_op = WATCH_NONE;
+    v->watch_slot = -1;
+    v->watch_attempts = 0;
+    v->watch_until = v->watch_next = 0;
+    v->watch_state = VOICE_WATCH_IDLE;
+    v->listen_target[0] = v->listen_server[0] = 0;
+    v->listen_op = WATCH_NONE;
+    v->listen_attempts = 0;
+    v->listen_until = v->listen_next = v->listen_refused = 0;
+    v->video_codec[0] = 0;
+    v->video_slots = 0;
+    changed |= v->share_state != VOICE_SHARE_IDLE;
+    v->share_state = VOICE_SHARE_IDLE;
+    v->share_announced = v->share_started = v->share_capturing = v->share_offered = false;
+    v->offer_pending = false;
+    json_array_clear(v->watched);
+    fake_drop(v);
+    if (changed)
+        ++v->revision;
+}
 static void stop_engine(voice_client *v)
 {
+    watch_reset(v);
     voice_audio_stop(v->audio);
     v->engine = false;
     ++v->epoch;
@@ -208,6 +372,9 @@ voice_client *voice_create(auth_client *auth)
     v->rooms = json_object();
     v->speakers = json_object();
     v->mutes = json_object();
+    v->shares = json_object();
+    v->watched = json_array();
+    v->watch_slot = -1;
     v->devices = json_array();
     v->early_local = json_array();
     v->early_remote = json_array();
@@ -216,8 +383,8 @@ voice_client *voice_create(auth_client *auth)
     v->rms = v->peak = -120;
     v->context = auth_context_generation(auth);
     v->ws_epoch = auth_ws_epoch(auth);
-    if (!v->audio || !v->rooms || !v->speakers || !v->mutes || !v->devices || !v->early_local ||
-        !v->early_remote || !v->outgoing) {
+    if (!v->audio || !v->rooms || !v->speakers || !v->mutes || !v->shares || !v->watched ||
+        !v->devices || !v->early_local || !v->early_remote || !v->outgoing) {
         voice_destroy(v);
         return NULL;
     }
@@ -244,6 +411,9 @@ void voice_destroy(voice_client *v)
     json_decref(v->rooms);
     json_decref(v->speakers);
     json_decref(v->mutes);
+    json_decref(v->shares);
+    json_decref(v->watched);
+    fake_drop(v);
     json_decref(v->devices);
     json_decref(v->ice);
     json_decref(v->early_local);
@@ -377,6 +547,298 @@ void voice_ice_response(voice_client *v, const json_t *body, long status, uint64
     v->state = VOICE_JOINING;
     ++v->revision;
 }
+static bool watch_send(voice_client *v, const char *type, const char *publisher)
+{
+    return send_event(
+        v, json_pack("{s:s,s:s,s:s}", "type", type, "publisher_id", publisher, "kind", "screen"));
+}
+static uint64_t watch_backoff(unsigned attempts)
+{
+    return 1000ULL << MIN(attempts, 3U);
+}
+/* Frames appeared where no subscription should be: the server kept one of
+ * an earlier watch. Release everyone subscribed during the call but the one
+ * being watched. */
+static void watch_resync(voice_client *v)
+{
+    for (size_t i = json_array_size(v->watched); i > 0; --i) {
+        const char *publisher = json_string_value(json_array_get(v->watched, i - 1));
+        if (publisher && strcmp(publisher, v->watch_server)) {
+            watch_send(v, "track_unsubscribe", publisher);
+            json_array_remove(v->watched, i - 1);
+        }
+    }
+    voice_audio_diagnostic("screen watch resync");
+}
+/* A failed attempt waits longer each time and stops after a few. */
+static void watch_failed(voice_client *v, uint64_t now)
+{
+    v->watch_server[0] = 0;
+    v->watch_op = WATCH_NONE;
+    v->watch_slot = -1;
+    ++v->watch_attempts;
+    v->watch_next = now + watch_backoff(v->watch_attempts);
+    v->watch_state = v->watch_attempts >= WATCH_ATTEMPTS ? VOICE_WATCH_FAILED : VOICE_WATCH_WAITING;
+    ++v->revision;
+}
+/* Errors of a subscription are answers to it: the call goes on. */
+/* Sharing the screen. The server must hear screen_share_start before the
+ * offer that adds the video line, and screen_share_stop before the one that
+ * sets it inactive; both travel in order on the outgoing queue, the offer
+ * after the worker makes it. Only one offer of ours is ever unanswered: a
+ * step waits for the previous answer. A share that ends by itself (capture
+ * failure, refusal, no confirmation) goes through the same stop, which is
+ * also how a refused offer is recovered: the line is offered inactive. */
+#define SHARE_CONFIRM_MS 15000
+#define SHARE_STOP_MS 10000
+static void share_end(voice_client *v, const char *notice)
+{
+    if (v->share_state != VOICE_SHARE_STARTING && v->share_state != VOICE_SHARE_LIVE)
+        return;
+    snprintf(v->share_notice, sizeof(v->share_notice), "%s", notice ? notice : "");
+    v->share_state = VOICE_SHARE_STOPPING;
+    v->share_announced = v->share_offered = false;
+    ++v->revision;
+}
+static bool share_refused(voice_client *v, const char *code)
+{
+    if (v->share_state == VOICE_SHARE_IDLE || !v->share_announced ||
+        (strcmp(code, "voice-invalid-sdp") && strcmp(code, "voice-codec-unsupported") &&
+         strcmp(code, "voice-forbidden") && strcmp(code, "voice-rate-limited") &&
+         strcmp(code, "voice-not-found")))
+        return false;
+    voice_audio_diagnostic("screen share refused: %s", code);
+    /* A refused offer gets no answer. */
+    v->offer_pending = false;
+    if (v->share_state == VOICE_SHARE_STOPPING) {
+        /* The stop itself was refused: nothing more to undo. */
+        v->share_state = VOICE_SHARE_IDLE;
+        v->share_announced = v->share_started = v->share_capturing = v->share_offered = false;
+        ++v->revision;
+        return true;
+    }
+    share_end(v, !strcmp(code, "voice-codec-unsupported")
+                     ? _("O servidor não aceita o formato de vídeo desta tela.")
+                 : !strcmp(code, "voice-forbidden")
+                     ? _("Você não tem permissão para compartilhar a tela nesta chamada.")
+                     : _("O servidor recusou o compartilhamento da tela."));
+    return true;
+}
+static void share_poll(voice_client *v, uint64_t now)
+{
+    if (active != v || v->state != VOICE_CONNECTED || v->share_state == VOICE_SHARE_IDLE)
+        return;
+    int own = voice_screen_sharing(v, v->channel, auth_user_id(v->auth));
+    if (v->share_state == VOICE_SHARE_STARTING) {
+        if (!v->share_announced) {
+            if (v->offer_pending) {
+                /* An earlier offer never got its answer: the share cannot go. */
+                if (now >= v->share_until)
+                    share_end(v, _("O servidor não confirmou o compartilhamento da tela."));
+                return;
+            }
+            v->share_announced = true;
+            v->share_offered = false;
+            v->share_until = now + SHARE_CONFIRM_MS;
+            if (!send_event(v, json_pack("{s:s}", "type", "screen_share_start"))) {
+                share_end(v, _("Fila de sinalização de voz cheia."));
+                return;
+            }
+            v->share_started = true;
+            if (!fake_media()) {
+                if (!voice_audio_share_start(v->audio, &v->share_request, v->video_codec)) {
+                    share_end(v, _("Não foi possível iniciar a captura da tela."));
+                    return;
+                }
+                v->share_capturing = true;
+            }
+        } else if (own == 1) {
+            v->share_state = VOICE_SHARE_LIVE;
+            ++v->revision;
+        } else if (now >= v->share_until)
+            share_end(v, _("O servidor não confirmou o compartilhamento da tela."));
+    } else if (v->share_state == VOICE_SHARE_LIVE) {
+        if (own == 0)
+            share_end(v, _("O servidor encerrou o compartilhamento da tela."));
+    } else if (!v->share_announced) {
+        /* Nothing was announced or captured: nothing to undo. */
+        if (v->offer_pending && (v->share_started || v->share_capturing))
+            return;
+        v->share_announced = true;
+        v->share_offered = false;
+        v->share_until = now + SHARE_STOP_MS;
+        if (v->share_started)
+            send_event(v, json_pack("{s:s}", "type", "screen_share_stop"));
+        if (v->share_capturing)
+            voice_audio_share_stop(v->audio);
+    } else if (!v->share_capturing || (v->share_offered && !v->offer_pending) ||
+               now >= v->share_until) {
+        /* The line is inactive again, or was never offered. */
+        v->share_state = VOICE_SHARE_IDLE;
+        v->share_announced = v->share_started = v->share_capturing = v->share_offered = false;
+        ++v->revision;
+    }
+}
+static bool watch_error(voice_client *v, const char *code)
+{
+    uint64_t now = 0;
+    net_now_ms(&now);
+    bool listening = v->listen_op != WATCH_NONE || now < v->listen_refused;
+    if ((v->watch_op == WATCH_NONE && !listening) ||
+        (strcmp(code, "voice-not-found") && strcmp(code, "voice-room-full") &&
+         strcmp(code, "voice-rate-limited")))
+        return false;
+    if (v->watch_op == WATCH_NONE) {
+        /* Errors name no request: only one operation is ever pending. A
+         * refused subscription holds nothing, so it is asked for again. */
+        voice_audio_diagnostic("screen audio refused: %s", code);
+        if (*v->listen_server) {
+            v->listen_server[0] = 0;
+            v->listen_next = now + watch_backoff(v->listen_attempts++);
+        }
+        v->listen_op = WATCH_NONE;
+        v->listen_refused = 0;
+        return true;
+    }
+    voice_audio_diagnostic("screen watch refused: %s", code);
+    if (v->watch_op == WATCH_UNSUBSCRIBING) {
+        v->watch_op = WATCH_NONE;
+        return true;
+    }
+    /* Nothing was subscribed; a full server still holds an old slot. */
+    json_t *current = json_string(v->watch_server);
+    for (size_t i = json_array_size(v->watched); i > 0; --i)
+        if (json_equal(json_array_get(v->watched, i - 1), current))
+            json_array_remove(v->watched, i - 1);
+    json_decref(current);
+    watch_failed(v, now);
+    if (!strcmp(code, "voice-room-full"))
+        watch_resync(v);
+    return true;
+}
+static bool listen_send(voice_client *v, const char *type, const char *publisher)
+{
+    return send_event(v, json_pack("{s:s,s:s,s:s}", "type", type, "publisher_id", publisher, "kind",
+                                   "screen_audio"));
+}
+/* A watched screen's audio is subscribed after its picture arrives, on
+ * servers that report screen audio and only while its sharer sends it. Like
+ * pictures, one operation at a time, settled before the next. */
+static void listen_poll(voice_client *v, uint64_t now)
+{
+    if (active != v || v->state != VOICE_CONNECTED)
+        return;
+    if (v->listen_op != WATCH_NONE) {
+        if (now < v->listen_until)
+            return;
+        if (v->listen_op == WATCH_SUBSCRIBING)
+            v->listen_attempts = 0;
+        v->listen_op = WATCH_NONE;
+    }
+    bool wanted = *v->listen_target && v->screen_audio_reported &&
+                  voice_screen_audio(v, v->channel, v->listen_target) == 1 &&
+                  voice_screen_sharing(v, v->channel, v->listen_target) == 1;
+    if (v->watch_op != WATCH_NONE)
+        return;
+    if (*v->listen_server && (!wanted || strcmp(v->listen_server, v->listen_target))) {
+        listen_send(v, "track_unsubscribe", v->listen_server);
+        v->listen_server[0] = 0;
+        v->listen_op = WATCH_UNSUBSCRIBING;
+        v->listen_until = now + WATCH_SETTLE_MS;
+        v->listen_refused = now + WATCH_FRAME_MS;
+        return;
+    }
+    if (!wanted || *v->listen_server || now < v->listen_next ||
+        strcmp(v->watch_server, v->listen_target) || v->watch_state != VOICE_WATCH_LIVE)
+        return;
+    if (!listen_send(v, "track_subscribe", v->listen_target)) {
+        v->listen_next = now + watch_backoff(v->listen_attempts++);
+        return;
+    }
+    snprintf(v->listen_server, sizeof(v->listen_server), "%s", v->listen_target);
+    v->listen_op = WATCH_SUBSCRIBING;
+    v->listen_until = now + WATCH_SETTLE_MS;
+    v->listen_refused = now + WATCH_FRAME_MS;
+}
+static void watch_poll(voice_client *v, uint64_t now)
+{
+    if (active != v || v->state != VOICE_CONNECTED)
+        return;
+    /* A screen whose sharing stopped is no longer watched. */
+    if (*v->watch_target && voice_screen_sharing(v, v->channel, v->watch_target) == 0) {
+        v->watch_target[0] = 0;
+        v->watch_state = VOICE_WATCH_IDLE;
+        ++v->revision;
+    }
+    fake_frame(v, now);
+    bool frame = false;
+    for (unsigned slot = 0; slot < VOICE_VIDEO_SLOTS; ++slot) {
+        uint64_t seen = frame_revision(v, slot);
+        if (seen == v->watch_seen[slot])
+            continue;
+        v->watch_seen[slot] = seen;
+        if (!*v->watch_server || v->watch_op == WATCH_UNSUBSCRIBING)
+            continue;
+        if (v->watch_slot < 0)
+            v->watch_slot = (int)slot;
+        if ((int)slot == v->watch_slot)
+            frame = true;
+        else
+            watch_resync(v);
+    }
+    if (v->watch_op == WATCH_SUBSCRIBING && frame) {
+        v->watch_op = WATCH_NONE;
+        v->watch_attempts = 0;
+        v->watch_state = VOICE_WATCH_LIVE;
+        ++v->revision;
+    } else if (v->watch_op == WATCH_SUBSCRIBING && now >= v->watch_until) {
+        /* No frame came: release the slot before trying again. */
+        watch_send(v, "track_unsubscribe", v->watch_server);
+        watch_failed(v, now);
+        v->watch_op = WATCH_UNSUBSCRIBING;
+        v->watch_until = now + WATCH_SETTLE_MS;
+    } else if (v->watch_op == WATCH_UNSUBSCRIBING && now >= v->watch_until)
+        v->watch_op = WATCH_NONE;
+    if (v->watch_op != WATCH_NONE || v->listen_op != WATCH_NONE || now < v->watch_next)
+        return;
+    if (*v->watch_server && strcmp(v->watch_server, v->watch_target)) {
+        watch_send(v, "track_unsubscribe", v->watch_server);
+        v->watch_server[0] = 0;
+        v->watch_slot = -1;
+        v->watch_op = WATCH_UNSUBSCRIBING;
+        v->watch_until = now + WATCH_SETTLE_MS;
+        return;
+    }
+    if (*v->watch_server || !*v->watch_target || v->watch_state == VOICE_WATCH_FAILED ||
+        !voice_screens_viewable(v) || voice_screen_sharing(v, v->channel, v->watch_target) != 1)
+        return;
+    /* Everything the slots still carry from before is cut at this boundary. */
+    if (!voice_audio_watch(v->audio, ++v->watch_generation, -1) ||
+        !watch_send(v, "track_subscribe", v->watch_target)) {
+        watch_failed(v, now);
+        return;
+    }
+    for (unsigned slot = 0; slot < VOICE_VIDEO_SLOTS; ++slot)
+        v->watch_seen[slot] = frame_revision(v, slot);
+    fake_drop(v);
+    v->fake_due = now + 150;
+    snprintf(v->watch_server, sizeof(v->watch_server), "%s", v->watch_target);
+    json_t *publisher = json_string(v->watch_server);
+    bool known = false;
+    for (size_t i = 0; i < json_array_size(v->watched); ++i)
+        known |= json_equal(json_array_get(v->watched, i), publisher);
+    if (!known) {
+        if (json_array_size(v->watched) >= WATCHED_LIMIT)
+            json_array_remove(v->watched, 0);
+        json_array_append(v->watched, publisher);
+    }
+    json_decref(publisher);
+    v->watch_slot = -1;
+    v->watch_op = WATCH_SUBSCRIBING;
+    v->watch_until = now + WATCH_FRAME_MS;
+    v->watch_state = VOICE_WATCH_WAITING;
+    ++v->revision;
+}
 static bool speakers(voice_client *v, const char *channel, const json_t *ids)
 {
     if (!uuid(channel) || !json_is_array(ids) || json_array_size(ids) > 4096)
@@ -431,14 +893,15 @@ bool voice_event(voice_client *v, const json_t *event)
         }
         json_decref(old);
         json_object_clear(v->speakers);
-        prune_mutes(v);
+        prune_states(v, &v->mutes);
+        prune_states(v, &v->shares);
         ++v->revision;
         return true;
     }
     if (!strcmp(type, "voice_state_update")) {
         const json_t *value = json_object_get(event, "muted");
         if (!json_is_boolean(value) || !member(v, channel, user, true) ||
-            !set_mute(v, channel, user, json_is_true(value)))
+            !set_mute(v, channel, user, json_is_true(value)) || !set_share(v, channel, user, event))
             return false;
         if (json_is_true(value))
             remove_id(json_object_get(v->speakers, channel), user);
@@ -462,6 +925,7 @@ bool voice_event(voice_client *v, const json_t *event)
         size_t i;
         json_t *m;
         json_object_del(v->mutes, channel);
+        json_object_del(v->shares, channel);
         json_array_foreach(members, i, m)
         {
             const json_t *muted = json_object_get(m, "muted");
@@ -470,18 +934,33 @@ bool voice_event(voice_client *v, const json_t *event)
             if (json_is_boolean(muted) &&
                 !set_mute(v, channel, str(m, "user_id"), json_is_true(muted)))
                 return false;
+            if (!set_share(v, channel, str(m, "user_id"), m))
+                return false;
         }
         if (!speakers(v, channel, json_object_get(event, "active_speakers")))
             return false;
         v->server_muted = v->requested_muted = true;
-        v->engine = voice_audio_start(v->audio, v->epoch, &settings,
-                                      audio_config_slots(&settings, auth_instance_url(v->auth)),
-                                      v->ice, false);
+        if (fake_media()) {
+            v->engine = true;
+            v->state = VOICE_CONNECTED;
+            v->deadline = 0;
+            v->decode_vp8 = v->decode_vp9 = v->encode_vp8 = v->encode_vp9 = true;
+            snprintf(v->video_codec, sizeof(v->video_codec), "VP8");
+            v->video_slots = VOICE_VIDEO_SLOTS;
+            ++v->revision;
+            return true;
+        }
+        voice_offer_layout layout = {.microphones =
+                                         audio_config_slots(&settings, auth_instance_url(v->auth)),
+                                     .screen_audio = VOICE_SCREEN_AUDIO_SLOTS,
+                                     .video = VOICE_VIDEO_SLOTS};
+        v->engine = voice_audio_start(v->audio, v->epoch, &settings, &layout, v->ice, false);
         if (!v->engine) {
             fail(v, _("Não foi possível iniciar o áudio."));
             return true;
         }
         voice_audio_output(v->audio, output);
+        voice_audio_screen_mute(v->audio, !screen_output);
         v->state = VOICE_NEGOTIATING;
     } else if (!strcmp(type, "voice_offer") || !strcmp(type, "voice_answer")) {
         if (strcmp(channel, v->channel) || !v->engine || v->state == VOICE_LEAVING)
@@ -490,6 +969,8 @@ bool voice_event(voice_client *v, const json_t *event)
                                      str(event, "sdp")))
             return false;
         v->remote_description = true;
+        if (!strcmp(type, "voice_answer"))
+            v->offer_pending = false;
         for (size_t i = 0; i < json_array_size(v->early_remote); ++i) {
             json_t *candidate = json_array_get(v->early_remote, i);
             if (!voice_audio_candidate(
@@ -520,6 +1001,8 @@ bool voice_event(voice_client *v, const json_t *event)
             return true;
         if (v->state == VOICE_LEAVING && !strcmp(str(event, "code"), "voice-not-found"))
             idle(v);
+        else if (watch_error(v, str(event, "code")) || share_refused(v, str(event, "code")))
+            return true;
         else
             fail(v, !strcmp(str(event, "code"), "voice-invalid-sdp")
                         ? _("Negociação recusada. Confira os fluxos de áudio desta instância.")
@@ -527,7 +1010,23 @@ bool voice_event(voice_client *v, const json_t *event)
                             "disponibilidade."));
     } else if (!strcmp(type, "voice_audio_routes"))
         return true; /* Slot IDs are not stable identities; UI uses the server's speaker IDs. */
-    else
+    else if (!strcmp(type, "voice_video_routes")) {
+        /* papo-backend#48: the slot that carries the watched screen. */
+        if (strcmp(channel, v->channel) || !*v->watch_server)
+            return true;
+        size_t i;
+        json_t *route;
+        json_array_foreach(json_object_get(event, "routes"), i, route)
+        {
+            unsigned slot;
+            if (!strcmp(str(route, "user_id"), v->watch_server) &&
+                !strcmp(str(route, "kind"), "screen") &&
+                sscanf(str(route, "track_id"), "papo-video-%u", &slot) == 1 &&
+                slot < VOICE_VIDEO_SLOTS)
+                v->watch_slot = (int)slot;
+        }
+        return true;
+    } else
         return !strncmp(type, "voice_", 6);
     ++v->revision;
     return true;
@@ -597,6 +1096,8 @@ bool voice_poll(voice_client *v)
         json_object_clear(v->rooms);
         json_object_clear(v->speakers);
         json_object_clear(v->mutes);
+        json_object_clear(v->shares);
+        v->screen_audio_reported = false;
         v->context = auth_context_generation(v->auth);
         v->ws_epoch = auth_ws_epoch(v->auth);
         if (in_call)
@@ -641,11 +1142,40 @@ bool voice_poll(voice_client *v)
                 v->devices = json_incref(devices);
                 ++v->revision;
             }
+        } else if (!strcmp(type, "share_support")) {
+            v->encode_vp8 = json_is_true(json_object_get(event, "vp8"));
+            v->encode_vp9 = json_is_true(json_object_get(event, "vp9"));
+            v->capture_x11 = json_is_true(json_object_get(event, "x11"));
+            v->capture_test = json_is_true(json_object_get(event, "test"));
+            v->capture_portal = json_is_true(json_object_get(event, "portal"));
+            v->capture_windows = json_is_true(json_object_get(event, "windows"));
+            ++v->revision;
+        } else if (!strcmp(type, "video_support")) {
+            v->decode_vp8 = json_is_true(json_object_get(event, "vp8"));
+            v->decode_vp9 = json_is_true(json_object_get(event, "vp9"));
+            ++v->revision;
         } else if ((uint64_t)json_integer_value(json_object_get(event, "epoch")) == v->epoch &&
                    v->engine) {
             if (!strcmp(type, "audio_error"))
                 fail(v, _("Falha no áudio. Confira dispositivos, permissões e plugins GStreamer."));
-            else if (!strcmp(type, "level")) {
+            else if (!strcmp(type, "share_error")) {
+                if (v->share_state == VOICE_SHARE_STARTING || v->share_state == VOICE_SHARE_LIVE)
+                    share_end(v, _("A captura da tela parou. O compartilhamento foi encerrado."));
+            } else if (!strcmp(type, "layout")) {
+                snprintf(v->video_codec, sizeof(v->video_codec), "%s", str(event, "video_codec"));
+                json_int_t slots = json_integer_value(json_object_get(event, "video_slots"));
+                v->video_slots = slots > 0 ? (unsigned)MIN(slots, VOICE_VIDEO_SLOTS) : 0;
+                ++v->revision;
+            } else if (!strcmp(type, "video_error") || !strcmp(type, "video_unsupported")) {
+                /* A screen's decoder broke: that screen is retried, the call stays. */
+                if (*v->watch_server &&
+                    json_integer_value(json_object_get(event, "slot")) == v->watch_slot) {
+                    watch_send(v, "track_unsubscribe", v->watch_server);
+                    watch_failed(v, now);
+                    v->watch_op = WATCH_UNSUBSCRIBING;
+                    v->watch_until = now + WATCH_SETTLE_MS;
+                }
+            } else if (!strcmp(type, "level")) {
                 v->rms = json_number_value(json_object_get(event, "rms"));
                 v->peak = json_number_value(json_object_get(event, "peak"));
                 update_speaking(v, now, v->rms > SELF_SPEAKING_RMS);
@@ -672,6 +1202,11 @@ bool voice_poll(voice_client *v)
                     fail(v, _("Fila de sinalização de voz cheia."));
                 else {
                     v->local_description = true;
+                    if (!strcmp(type, "offer")) {
+                        v->offer_pending = true;
+                        if (v->share_announced)
+                            v->share_offered = true;
+                    }
                     for (size_t i = 0; i < json_array_size(v->early_local); ++i)
                         send_event(v, json_incref(json_array_get(v->early_local, i)));
                     json_array_clear(v->early_local);
@@ -719,6 +1254,9 @@ bool voice_poll(voice_client *v)
     }
     if (v->deadline && now >= v->deadline)
         fail(v, _("Tempo de conexão/saída esgotado. Entre novamente para tentar."));
+    watch_poll(v, now);
+    listen_poll(v, now);
+    share_poll(v, now);
     dispatch(v, now);
     if (!active && next_call) {
         voice_client *next = next_call;
@@ -764,6 +1302,212 @@ int voice_muted(const voice_client *v, const char *channel, const char *user)
     const json_t *users = json_object_get(v->mutes, channel);
     const json_t *muted = users ? json_object_get(users, user) : NULL;
     return json_is_boolean(muted) ? (json_is_true(muted) ? 1 : 0) : -1;
+}
+static json_int_t share_bits(const voice_client *v, const char *channel, const char *user)
+{
+    if (!v || !uuid(channel) || !uuid(user))
+        return -1;
+    const json_t *users = json_object_get(v->shares, channel);
+    const json_t *bits = users ? json_object_get(users, user) : NULL;
+    return json_is_integer(bits) ? json_integer_value(bits) : -1;
+}
+int voice_screen_sharing(const voice_client *v, const char *channel, const char *user)
+{
+    json_int_t bits = share_bits(v, channel, user);
+    return bits < 0 ? -1 : (bits & SHARE_SCREEN) != 0;
+}
+int voice_screen_audio(const voice_client *v, const char *channel, const char *user)
+{
+    json_int_t bits = share_bits(v, channel, user);
+    return bits < 0 || !v->screen_audio_reported ? -1 : (bits & SHARE_AUDIO) != 0;
+}
+bool voice_screen_audio_supported(const voice_client *v)
+{
+    return v && v->screen_audio_reported;
+}
+bool voice_screens_viewable(const voice_client *v)
+{
+    return v && v == active && v->state == VOICE_CONNECTED && v->video_slots &&
+           ((!strcmp(v->video_codec, "VP8") && v->decode_vp8) ||
+            (!strcmp(v->video_codec, "VP9") && v->decode_vp9));
+}
+const char *voice_video_codec(const voice_client *v)
+{
+    return v ? v->video_codec : "";
+}
+bool voice_watch(voice_client *v, const char *publisher, bool live)
+{
+    if (!v || v != active || !uuid(publisher))
+        return false;
+    if (strcmp(v->watch_target, publisher) || v->watch_state == VOICE_WATCH_FAILED) {
+        snprintf(v->watch_target, sizeof(v->watch_target), "%s", publisher);
+        v->watch_attempts = 0;
+        v->watch_next = 0;
+        v->watch_state = VOICE_WATCH_WAITING;
+        if (strcmp(v->watch_server, publisher))
+            v->watch_slot = -1;
+        ++v->revision;
+    }
+    v->watch_live = live;
+    return true;
+}
+void voice_watch_stop(voice_client *v)
+{
+    if (!v || !*v->watch_target)
+        return;
+    v->watch_target[0] = 0;
+    v->watch_state = VOICE_WATCH_IDLE;
+    ++v->revision;
+}
+const char *voice_share_blocked(const voice_client *v)
+{
+    if (!v || v != active || v->state != VOICE_CONNECTED)
+        return _("Entre na chamada para compartilhar a tela.");
+    if (!strcmp(v->video_codec, "H264"))
+        return _("Este servidor usa H.264 para telas, que o Papo TUI não envia.");
+    if (!((!strcmp(v->video_codec, "VP8") && v->encode_vp8) ||
+          (!strcmp(v->video_codec, "VP9") && v->encode_vp9)))
+        return _("Esta instalação não tem o codificador de vídeo para compartilhar a tela.");
+    return NULL;
+}
+bool voice_share_captures(const voice_client *v, voice_share_kind kind)
+{
+    if (!v)
+        return false;
+    if (fake_media())
+        return true;
+    switch (kind) {
+    case VOICE_SHARE_X11:
+        return v->capture_x11;
+    case VOICE_SHARE_PORTAL:
+        return v->capture_portal;
+    case VOICE_SHARE_WINDOWS:
+        return v->capture_windows;
+    default:
+        return v->capture_test;
+    }
+}
+bool voice_share_start(voice_client *v, const voice_share_request *request)
+{
+    if (!request || voice_share_blocked(v) || v->share_state != VOICE_SHARE_IDLE)
+        return false;
+    v->share_request = *request;
+    v->share_state = VOICE_SHARE_STARTING;
+    v->share_announced = v->share_started = v->share_capturing = v->share_offered = false;
+    v->share_notice[0] = 0;
+    v->share_preview_due = 0;
+    uint64_t now = 0;
+    net_now_ms(&now);
+    v->share_until = now + SHARE_CONFIRM_MS;
+    ++v->revision;
+    return true;
+}
+void voice_share_stop(voice_client *v)
+{
+    if (v)
+        share_end(v, "");
+}
+voice_share_state voice_share_status(const voice_client *v)
+{
+    return v ? v->share_state : VOICE_SHARE_IDLE;
+}
+const char *voice_share_notice(const voice_client *v)
+{
+    return v ? v->share_notice : "";
+}
+voice_frame *voice_share_take_preview(voice_client *v)
+{
+    if (!v || (v->share_state != VOICE_SHARE_STARTING && v->share_state != VOICE_SHARE_LIVE))
+        return NULL;
+    if (!fake_media())
+        return v->share_capturing ? voice_audio_take_preview(v->audio) : NULL;
+    /* Tests: a grey picture a second, with a band that moves. */
+    uint64_t now = 0;
+    net_now_ms(&now);
+    if (now < v->share_preview_due)
+        return NULL;
+    v->share_preview_due = now + 1000;
+    enum { WIDTH = 320, HEIGHT = 180 };
+    voice_frame *frame = g_try_new0(voice_frame, 1);
+    unsigned char *pixels = frame ? g_try_malloc(WIDTH * HEIGHT * 3) : NULL;
+    if (!pixels) {
+        g_free(frame);
+        return NULL;
+    }
+    memset(pixels, 96, WIDTH * HEIGHT * 3);
+    int left = (int)((now / 1000) * 40 % (WIDTH - 40));
+    for (int y = 0; y < HEIGHT; ++y)
+        memset(pixels + (y * WIDTH + left) * 3, 255, 40 * 3);
+    *frame = (voice_frame){.width = WIDTH, .height = HEIGHT, .rgb = pixels};
+    return frame;
+}
+void voice_listen_screen(voice_client *v, const char *publisher)
+{
+    if (!v || (publisher && *publisher && !uuid(publisher)))
+        return;
+    if (strcmp(v->listen_target, publisher ? publisher : "")) {
+        snprintf(v->listen_target, sizeof(v->listen_target), "%s", publisher ? publisher : "");
+        v->listen_attempts = 0;
+        v->listen_next = 0;
+    }
+}
+const char *voice_listen_publisher(const voice_client *v)
+{
+    return v ? v->listen_server : "";
+}
+void voice_screen_audio_toggle(void)
+{
+    screen_output = !screen_output;
+    if (active) {
+        voice_audio_screen_mute(active->audio, !screen_output);
+        ++active->revision;
+    }
+}
+bool voice_screen_audio_enabled(void)
+{
+    return screen_output;
+}
+voice_watch_state voice_watch_status(const voice_client *v)
+{
+    return v ? v->watch_state : VOICE_WATCH_IDLE;
+}
+const char *voice_watch_publisher(const voice_client *v)
+{
+    return v ? v->watch_target : "";
+}
+void voice_watch_size(voice_client *v, int width, int height)
+{
+    if (v) {
+        v->fake_width = width;
+        v->fake_height = height;
+    }
+    /* Any slot may carry the next screen; sizes cost nothing until frames come. */
+    for (unsigned slot = 0; v && slot < VOICE_VIDEO_SLOTS; ++slot)
+        voice_audio_frame_size(v->audio, slot, width, height);
+}
+voice_frame *voice_watch_take(voice_client *v)
+{
+    if (!v || v->watch_slot < 0 || !*v->watch_server || strcmp(v->watch_server, v->watch_target) ||
+        v->watch_state != VOICE_WATCH_LIVE)
+        return NULL;
+    voice_frame *frame =
+        fake_media() ? v->fake : voice_audio_take_frame(v->audio, (unsigned)v->watch_slot);
+    if (fake_media())
+        v->fake = NULL;
+    if (frame && frame->generation != v->watch_generation) {
+        voice_frame_free(frame);
+        return NULL;
+    }
+    if (frame) {
+        snprintf(frame->publisher, sizeof(frame->publisher), "%s", v->watch_server);
+        if (!v->watch_live) {
+            /* A thumbnail needs one frame: the subscription can go. */
+            v->watch_target[0] = 0;
+            v->watch_state = VOICE_WATCH_IDLE;
+            ++v->revision;
+        }
+    }
+    return frame;
 }
 voice_client *voice_active(void)
 {
@@ -839,7 +1583,8 @@ bool voice_test(voice_client *v, bool enabled)
     if (v == active)
         return voice_audio_configure(v->audio, &settings, true);
     ++v->epoch;
-    v->engine = voice_audio_start(v->audio, v->epoch, &settings, 8, NULL, true);
+    v->engine = voice_audio_start(v->audio, v->epoch, &settings,
+                                  &(voice_offer_layout){.microphones = 8}, NULL, true);
     if (v->engine)
         voice_audio_output(v->audio, output);
     else

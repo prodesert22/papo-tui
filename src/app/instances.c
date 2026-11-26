@@ -12,6 +12,7 @@
 #include "model/text/translation.h"
 #include "net/clock.h"
 #include "net/retry.h"
+#include "platform/screen_capture.h"
 #include "ui/components/terminal_title.h"
 #include "ui/input/editor.h"
 #include "ui/input/text.h"
@@ -261,6 +262,7 @@ void instances_destroy(instance_connections *connections)
 {
     if (!connections)
         return;
+    screen_capture_end(connections->screen_capture);
     finish_renewals(connections);
     for (size_t i = 0; i < connections->count; ++i) {
         session_store_unwatch(connections->sessions, connections->items[i].auth);

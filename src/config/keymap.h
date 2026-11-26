@@ -30,6 +30,7 @@ typedef enum {
     KEYMAP_SCOPE_DM_LIST,
     KEYMAP_SCOPE_SERVER_TABS,
     KEYMAP_SCOPE_MEMBERS,
+    KEYMAP_SCOPE_CALL,
     KEYMAP_SCOPE_MENU,
     KEYMAP_SCOPE_REACTIONS,
     KEYMAP_SCOPE_EMOJIS,
@@ -75,6 +76,13 @@ typedef enum {
     KEYMAP_SELECT,
     KEYMAP_MENU,
     KEYMAP_CLOSE_DM,
+    KEYMAP_CALL_VIEW,
+    KEYMAP_CALL_MICROPHONE,
+    KEYMAP_CALL_OUTPUT,
+    KEYMAP_CALL_REFRESH,
+    KEYMAP_CALL_SCREEN_AUDIO,
+    KEYMAP_CALL_SHARE,
+    KEYMAP_CALL_LEAVE,
     KEYMAP_ITEM_MENU,
     KEYMAP_REPLY,
     KEYMAP_REACT,
@@ -150,7 +158,7 @@ bool keymap_overrides_decode(keymap_overrides *overrides, const json_t *object);
 json_t *keymap_overrides_encode(const keymap_overrides *overrides);
 
 /* Areas of the Atalhos list, in display order. */
-#define KEYMAP_GROUPS 7
+#define KEYMAP_GROUPS 8
 /* Translated name of the area a command is listed under; commands of one area
  * are consecutive and share the same pointer. */
 const char *keymap_action_group(keymap_action action);

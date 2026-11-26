@@ -51,6 +51,7 @@ struct image_object {
     uint64_t used, epoch;
     bool pinned, failed, keep_cached, video;
     bool vector; /* SVG: decodes at any size, so enlargement renders again. */
+    bool memory; /* Pixels given by the application: never decoded or dropped. */
     const char *error;
     animation *frames;
     task *job;
@@ -62,7 +63,7 @@ struct media_resource {
     auth_media_kind kind;
     uint64_t revision, used;
     size_t refs, visible_refs;
-    enum { SOURCE_REST, SOURCE_URL, SOURCE_FILE, SOURCE_UNICODE } source_type;
+    enum { SOURCE_REST, SOURCE_URL, SOURCE_FILE, SOURCE_UNICODE, SOURCE_MEMORY } source_type;
     char *source;
     bool video, svg, wanted, modal, keep_cached;
     unsigned expired;
@@ -416,7 +417,7 @@ static bool make_room(size_t memory, size_t files)
                         oldest = v;
                         owner = o;
                     }
-                if (!object_busy(o) && o->frames) {
+                if (!object_busy(o) && o->frames && !o->memory) {
                     if (!o->pinned && (!decoded || o->used < decoded->used))
                         decoded = o;
                     if (o->frames->count > 1 && atomic_load(&o->frames->references) == 1 &&
@@ -889,6 +890,66 @@ media_resource *media_cache_acquire_file(media_cache *c, const char *path, uint6
 media_resource *media_cache_acquire_unicode(media_cache *c, const char *text)
 {
     return acquire_source(c, SOURCE_UNICODE, text, 0);
+}
+media_resource *media_cache_acquire_pixels(media_cache *c, const char *name, uint64_t revision,
+                                           const unsigned char *rgb, int width, int height)
+{
+    /* "pixels:", 40 characters and 20 digits fit an object's 72-byte name. */
+    if (!c || !name || strlen(name) > 40 || !rgb || width < 1 || height < 1 ||
+        !graphics_image_capacity(width, height))
+        return NULL;
+    char key[72];
+    snprintf(key, sizeof(key), "pixels:%.40s:%llu", name, (unsigned long long)revision);
+    media_resource *r =
+        acquire(c, key, AUTH_MEDIA_ATTACHMENT, "", revision, false, SOURCE_MEMORY, NULL);
+    if (!r || r->objects[0])
+        return r;
+    size_t bytes = image_frame_bytes(width, height);
+    animation *a = make_room(bytes + sizeof(animation), 0) ? calloc(1, sizeof(*a)) : NULL;
+    unsigned char *pixels = a ? calloc(1, bytes) : NULL;
+    image_object *o = pixels ? calloc(1, sizeof(*o)) : NULL;
+    if (!o) {
+        free(pixels);
+        free(a);
+        media_resource_drop(r);
+        return NULL;
+    }
+    /* The padding stays zeroed for the scalers' wide reads. */
+    memcpy(pixels, rgb, (size_t)width * height * 3U);
+    atomic_init(&a->references, 1);
+    a->pixels[0] = pixels;
+    a->count = 1;
+    a->bytes = bytes;
+    a->width = a->source_width = width;
+    a->height = a->source_height = height;
+    o->cache = c;
+    snprintf(o->hash, sizeof(o->hash), "%s", key);
+    o->frames = a;
+    o->memory = o->keep_cached = true;
+    shared.stats.memory += bytes + sizeof(animation);
+    ++shared.stats.objects;
+    object_ref(o); /* The objects table's. */
+    g_hash_table_insert(c->objects, o->hash, o);
+    object_ref(o);
+    r->objects[0] = o;
+    r->keep_cached = true;
+    r->state = RESOURCE_READY;
+    return r;
+}
+void media_resource_drop(media_resource *r)
+{
+    if (!r)
+        return;
+    if (r->source_type == SOURCE_MEMORY) {
+        media_cache *c = r->cache;
+        image_object *o = r->objects[0];
+        if (o && g_hash_table_lookup(c->objects, o->hash) == o)
+            g_hash_table_remove(c->objects, o->hash);
+        /* Only the table and this caller hold it: nothing shows it now. */
+        if (r->refs == 2 && g_hash_table_lookup(c->resources, r->key) == r)
+            g_hash_table_remove(c->resources, r->key);
+    }
+    media_resource_release(r);
 }
 void media_resource_hold(media_resource *r, bool visible)
 {
@@ -1380,7 +1441,7 @@ const graphics_image *media_resource_image(media_resource *r, bool author,
         else
             g_thread_pool_move_to_front(shared.pool, o->job);
     }
-    if (!o->glyph && (!o->frames || enlarge)) {
+    if (!o->glyph && !o->memory && (!o->frames || enlarge)) {
         /* Never replace canonical pixels while an encoder still borrows them.
          * Retain existing graphics until the larger decode is published. */
         if (!object_busy(o)) {

@@ -31,9 +31,11 @@ install(
 install(FILES README.md BUILD.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
 install(FILES docs/usage.md docs/installation.md docs/builds.md
         DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs)
-install(DIRECTORY docs/usage
-        DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs
-        FILES_MATCHING PATTERN "*.md")
+install(
+    DIRECTORY docs/usage
+    DESTINATION ${CMAKE_INSTALL_DOCDIR}/docs
+    FILES_MATCHING
+    PATTERN "*.md")
 if(UNIX)
     install(FILES dist/io.github.prodesert22.PapoTUI.desktop
             DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
@@ -72,11 +74,15 @@ if(PAPO_BUNDLE_RUNTIME AND PAPO_VOICE)
         webrtc
         nice
         autodetect
-        webrtcdsp)
+        webrtcdsp
+        app
+        videoconvertscale
+        videorate
+        vpx)
     if(WIN32)
-        list(APPEND voice_plugins wasapi2)
+        list(APPEND voice_plugins wasapi2 winscreencap)
     else()
-        list(APPEND voice_plugins alsa pulseaudio)
+        list(APPEND voice_plugins alsa pulseaudio ximagesrc)
     endif()
     set(PAPO_VOICE_PLUGINS "")
     foreach(plugin IN LISTS voice_plugins)

@@ -74,6 +74,9 @@ that do not report Ctrl+/ can reach global help through contextual help's
 | Ctrl+O or Anexar | Choose files to attach |
 | Ctrl+V in a conversation | Paste copied files, an image, or text from the local clipboard |
 | Shift+Enter or Ctrl+O on a voice channel in the channel list | Open its message history |
+| Enter, → or a click on the voice channel of your call | Show that call instead of its messages; see [Call view](voice-calls.md#call-view) |
+| F6 | Show the open voice channel's call or go back to its messages |
+| `s` in the call view | [Share your screen](voice-calls.md#sharing-your-screen) in the call, or stop sharing |
 | Ctrl+J in a conversation | Enter or leave message navigation; it never sends |
 | ↑ / ↓ during message navigation | Select the previous / next message |
 | ← / → during message navigation | Select media within the message |

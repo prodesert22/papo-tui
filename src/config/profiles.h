@@ -23,7 +23,7 @@ typedef struct {
 } server_profile;
 
 /* Newest format of the configuration file: the one written, and the last one read. */
-#define PROFILE_FILE_VERSION 15
+#define PROFILE_FILE_VERSION 16
 /* How the last load found the configuration file. Only PROFILE_FILE_READY may be saved over. */
 typedef enum {
     PROFILE_FILE_READY,       /* Loaded, or absent until the first save. */
@@ -33,6 +33,12 @@ typedef enum {
     PROFILE_FILE_NO_DIRECTORY /* The private directory could not be opened. */
 } profile_file_state;
 
+/* How the screen was last shared from "Compartilhar tela": the frames' largest
+ * height (720 or 1080), their rate (5, 15 or 30 a second) and the pointer. */
+typedef struct {
+    int height, framerate;
+    bool cursor;
+} screen_share_config;
 /* Owns its directory descriptor. Contains public connection metadata only.
  * Mutations become visible in memory only after an atomic save succeeds. */
 typedef struct profile_config {
@@ -52,6 +58,7 @@ typedef struct profile_config {
     /* Pre-releases (alpha, beta, release candidates) are offered too. */
     bool update_prereleases;
     audio_config audio;
+    screen_share_config screen_share;
     /* Command keys that differ from the defaults (config/keymap.h). */
     keymap_overrides shortcuts;
     accessibility_config accessibility;
@@ -96,5 +103,7 @@ bool profiles_set_notifications(profile_config *config, bool desktop, bool previ
 bool profiles_set_sounds(profile_config *config, bool sounds);
 bool profiles_set_update_check(profile_config *config, bool automatic);
 bool profiles_set_update_prereleases(profile_config *config, bool accepted);
+/* False, with nothing saved, for a height, rate that the dialog does not offer. */
+bool profiles_set_screen_share(profile_config *config, int height, int framerate, bool cursor);
 
 #endif

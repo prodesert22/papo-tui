@@ -423,6 +423,94 @@ static void unified_test(media_cache *cache, bool retain_avatars)
            "true,\"avatars_retained\":%s}\n",
            retain_avatars ? "true" : "false");
 }
+/* Shared-screen thumbnails: pixels held in memory, ready at once, never fetched
+ * or decoded, kept past idle expiry and memory pressure, gone when dropped. */
+static void pixels_test(media_cache *cache)
+{
+    enum { WIDTH = 64, HEIGHT = 36 };
+    static unsigned char rgb[WIDTH * HEIGHT * 3];
+    for (size_t i = 0; i < sizeof(rgb); i += 3) {
+        rgb[i] = 200;
+        rgb[i + 1] = 40;
+        rgb[i + 2] = 10;
+    }
+    const char *name = "00000000-0000-4000-8000-000000000015";
+    assert(!media_cache_acquire_pixels(cache, "0123456789012345678901234567890123456789x", 1, rgb,
+                                       WIDTH, HEIGHT));
+    assert(!media_cache_acquire_pixels(cache, NULL, 1, rgb, WIDTH, HEIGHT));
+    assert(!media_cache_acquire_pixels(cache, name, 1, NULL, WIDTH, HEIGHT));
+    assert(!media_cache_acquire_pixels(cache, name, 1, rgb, 0, HEIGHT));
+    assert(!media_cache_acquire_pixels(cache, name, 1, rgb, WIDTH, -1));
+    media_cache_stats stats;
+    media_cache_get_stats(&stats);
+    assert(!stats.objects && !stats.memory);
+    media_resource *r = media_cache_acquire_pixels(cache, name, 7, rgb, WIDTH, HEIGHT);
+    assert(r && media_resource_object(r, false));
+    media_resource *same = media_cache_acquire_pixels(cache, name, 7, rgb, WIDTH, HEIGHT);
+    assert(same == r);
+    media_resource_release(same);
+    media_resource *next = media_cache_acquire_pixels(cache, name, 8, rgb, WIDTH, HEIGHT);
+    assert(next && next != r &&
+           media_resource_object(next, false) != media_resource_object(r, false));
+    media_cache_get_stats(&stats);
+    size_t pixel_memory = stats.memory;
+    assert(stats.objects == 2 && pixel_memory >= 2U * WIDTH * HEIGHT * 3U);
+    image_decode_request image = request(WIDTH);
+    image.height = HEIGHT;
+    bool ready = false;
+    for (int n = 0; n < 10000 && !ready; ++n) {
+        media_cache_begin(cache);
+        media_resource_use_image(r, false, false);
+        media_cache_poll(cache, now_ms());
+        ready = media_resource_image(r, false, image, now_ms()) != NULL;
+        bounds();
+        pause_tick();
+    }
+    assert(ready);
+    media_cache_get_stats(&stats);
+    assert(stats.encodes == 1 && !stats.decodes && !stats.requests && !stats.downloads);
+    /* Idle expiry keeps the pixels: there is nothing to fetch them from again. */
+    uint64_t later = now_ms() + 600000;
+    media_cache_begin(cache);
+    media_cache_begin(cache);
+    media_cache_poll(cache, later);
+    assert(media_resource_object(r, false) && media_resource_object(next, false));
+    /* Pressure takes the encoded picture but never the pixels. */
+    assert(!media_cache_reserve(MEDIA_CACHE_MEMORY));
+    bounds();
+    media_cache_get_stats(&stats);
+    assert(stats.memory == pixel_memory && stats.objects == 2);
+    assert(media_resource_object(r, false) && media_resource_object(next, false));
+    ready = false;
+    for (int n = 0; n < 10000 && !ready; ++n) {
+        media_cache_begin(cache);
+        media_resource_use_image(r, false, false);
+        media_cache_poll(cache, later);
+        ready = media_resource_image(r, false, image, later) != NULL;
+        bounds();
+        pause_tick();
+    }
+    assert(ready);
+    media_cache_get_stats(&stats);
+    assert(stats.encodes == 2 && !stats.decodes && !stats.requests);
+    /* Dropping forgets the picture: the next capture starts from new pixels. */
+    media_resource_drop(next);
+    media_resource_drop(r);
+    media_cache_begin(cache);
+    media_cache_begin(cache);
+    media_cache_poll(cache, later);
+    media_cache_get_stats(&stats);
+    assert(!stats.objects && !stats.memory);
+    r = media_cache_acquire_pixels(cache, name, 7, rgb, WIDTH, HEIGHT);
+    assert(r && media_resource_object(r, false));
+    media_cache_get_stats(&stats);
+    assert(stats.objects == 1 && !stats.requests);
+    media_resource_drop(r);
+    media_cache_get_stats(&stats);
+    assert(!stats.objects && !stats.memory);
+    puts("{\"pixels\":true,\"decodes\":0,\"requests\":0,\"encodes\":2,\"kept_under_pressure\":"
+         "true}");
+}
 int main(int argc, char **argv)
 {
     main_thread = pthread_self();
@@ -430,6 +518,12 @@ int main(int argc, char **argv)
     auth_client *a = login(argv[1]);
     media_cache *c = media_cache_create(a);
     assert(c);
+    if (!strcmp(argv[2], "pixels")) {
+        pixels_test(c);
+        media_cache_destroy(c);
+        auth_destroy(a);
+        goto finished;
+    }
     if (!strcmp(argv[2], "batch")) {
         batch_test(c);
         media_cache_destroy(c);

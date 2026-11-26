@@ -43,6 +43,8 @@ enum {
 /* Rows only for the audio player, on top of the shared player rows. */
 #define HELP_AUDIO (UINT64_C(1) << 33)
 #define HELP_SERVER_SETTINGS (UINT64_C(1) << 34)
+/* The call view of a voice channel: its tile grid and control bar. */
+#define HELP_CALL (UINT64_C(1) << 35)
 
 /* Owns its window and reusable Unicode layout. Borrows no screen/model data.
  * A zero-initialized instance is ready to use; destroy before curses shutdown. */

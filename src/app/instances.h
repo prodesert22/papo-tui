@@ -1,6 +1,7 @@
 #ifndef PAPO_INSTANCES_H
 #define PAPO_INSTANCES_H
 #include "net/auth/client.h"
+#include "net/voice/share.h"
 #define INSTANCE_LIMIT 64
 
 typedef struct send_editor send_editor;
@@ -8,6 +9,7 @@ typedef struct session_store session_store;
 typedef struct history history;
 typedef struct desktop_notifier desktop_notifier;
 typedef struct profile_config profile_config;
+typedef struct screen_capture_session screen_capture_session;
 typedef struct {
     auth_client *auth;
     void *media; /* Owned presentation cache; callbacks avoid a UI dependency. */
@@ -27,6 +29,9 @@ typedef struct {
     char name[129], url[2049];
     /* Set when the user clicks one of this server's desktop notifications. */
     char open_channel[37], open_message[37], open_time[65];
+    /* Voice channel of this server whose call is shown instead of its chat;
+     * kept here so the call view survives switching server tabs. */
+    char call_view[37];
 } instance_connection;
 typedef struct {
     instance_connection items[INSTANCE_LIMIT];
@@ -44,6 +49,12 @@ typedef struct {
     uint64_t visual_alerts;
     bool visual_mention;
     size_t poll_cursor;
+    /* Sharing the screen on a desktop with its own chooser: the question,
+     * then the capture it granted, which lasts as long as the share, whichever
+     * server's tab is shown; while asking, the share waiting for the answer. */
+    screen_capture_session *screen_capture;
+    bool screen_capture_asking;
+    voice_share_request screen_capture_request;
 } instance_connections;
 /* Owns attached clients, each with its own cookies/identity. Public labels and
  * sessions live only in memory. A pending login client is owned by its caller. */

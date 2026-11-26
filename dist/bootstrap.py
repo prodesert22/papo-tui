@@ -14,6 +14,7 @@ import time
 import urllib.request
 from voice_dependencies import (
     cmake_options as voice_cmake_options,
+    libvpx_options,
     meson_options as voice_meson_options,
 )
 
@@ -151,6 +152,31 @@ def ncurses_options(prefix, windows=False):
             "--with-terminfo-dirs=/etc/terminfo:/lib/terminfo:/usr/share/terminfo",
         ]
     return options
+
+
+def link_vpx_threads(prefix):
+    """Name libvpx's own libraries wherever it is linked.
+
+    The library is static, and its encoder and decoder use threads. Its vpx.pc lists them
+    under Libs.private, which pkg-config leaves out unless asked for a static link, so a
+    program linking it on Windows found no sem_init or pthread_create: there they come from
+    winpthreads, not from the C library.
+    """
+    path = prefix / "lib/pkgconfig/vpx.pc"
+    lines = path.read_text().splitlines()
+    private = next(
+        (
+            line[len("Libs.private:") :].split()
+            for line in lines
+            if line.startswith("Libs.private:")
+        ),
+        [],
+    )
+    for index, line in enumerate(lines):
+        if line.startswith("Libs:"):
+            missing = [flag for flag in private if flag not in line.split()]
+            lines[index] = " ".join([line, *missing])
+    path.write_text("\n".join(lines) + "\n")
 
 
 def relocate_ncurses_pc(prefix):
@@ -316,6 +342,15 @@ def build(entry, source, work, prefix, jobs, env):
         ]
         if name == "chafa":
             options += ["--without-imagemagick", "--without-librsvg"]
+        elif name == "libvpx":
+            options = libvpx_options(
+                unix_path(prefix),
+                windows=os.name == "nt",
+                arm64=os.environ.get("MSYSTEM") == "CLANGARM64",
+            )
+            if os.name == "nt":
+                # libvpx's configure would look for gcc; MSYS2 CLANG* provide clang.
+                env = dict(env, CC="clang", CXX="clang++", LD="clang", AR="llvm-ar")
         elif name == "ncurses":
             if os.name == "nt":
                 # Use the TUI's existing GLib width policy on Windows.
@@ -340,6 +375,8 @@ def build(entry, source, work, prefix, jobs, env):
         run("make", "install", cwd=binary)
         if name == "ncurses" and os.name == "nt":
             relocate_ncurses_pc(prefix)
+        if name == "libvpx":
+            link_vpx_threads(prefix)
     elif entry["buildsystem"] == "ffmpeg":
         binary.mkdir(exist_ok=True)
         options = [
@@ -524,6 +561,8 @@ def main():
                 shutil.copy2(candidate, licenses / candidate.name)
         if entry["name"] == "gst-plugins-bad":
             shutil.copy2(source / "ext/sctp/usrsctp/LICENSE.md", licenses / "usrsctp-LICENSE.md")
+        if entry["name"] == "libvpx":
+            shutil.copy2(source / "PATENTS", licenses / "PATENTS")
         stamp.write_text(json.dumps(identity, indent=2) + "\n")
     print(prefix)
 

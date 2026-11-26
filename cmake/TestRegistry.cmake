@@ -207,7 +207,7 @@ function(papo_finalize_tests)
                     PROPERTY ENVIRONMENT
                              "FONTCONFIG_FILE=${PROJECT_BINARY_DIR}/test-assets/fonts.conf")
             endif()
-            foreach(key IN ITEMS TIMEOUT WORKING_DIRECTORY ENVIRONMENT)
+            foreach(key IN ITEMS TIMEOUT WORKING_DIRECTORY ENVIRONMENT RESOURCE_LOCK)
                 get_property(value GLOBAL PROPERTY "PAPO_${name}_${key}")
                 if(value)
                     if(key STREQUAL "ENVIRONMENT")
