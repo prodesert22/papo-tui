@@ -110,6 +110,28 @@ json_t *history_user(const history *h, size_t i)
     return id && !json_object_get(h->unlisted, id) ? json_object_get(h->users, id) : NULL;
 }
 
+json_t *history_dm_participant(history *h, size_t index)
+{
+    json_t *channel = history_channel(h, h->selected);
+    if (index > 1 || !json_is_true(json_object_get(channel, "_dm")))
+        return NULL;
+    json_t *other = json_object_get(channel, "user");
+    const char *other_id = history_internal_str(other, "id"),
+               *id = index ? auth_user_id(h->auth) : other_id;
+    if (!history_uuid(id) || (index && other_id && !strcmp(id, other_id)))
+        return NULL;
+    json_t *u = json_object_get(h->users, id);
+    if (u)
+        return u;
+    const char *username = auth_username(h->auth);
+    json_t *summary = !index     ? json_incref(other)
+                      : username ? json_pack("{s:s,s:s}", "id", id, "username", username)
+                                 : NULL;
+    bool ok = summary && history_internal_cache_user(h, summary, false);
+    json_decref(summary);
+    return ok ? json_object_get(h->users, id) : NULL;
+}
+
 const char *history_users_notice(const history *h)
 {
     if (h->users_failed)

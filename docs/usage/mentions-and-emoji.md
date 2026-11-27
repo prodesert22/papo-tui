@@ -5,6 +5,9 @@
 Type `@` in the editor to choose a person to mention; confirm with Tab or Enter.
 After closing the chooser, Enter sends the message.
 
+In a direct message the chooser lists only the two people in the conversation:
+the other person and you.
+
 ## Emoji suggestions
 
 Type `:` to open emoji suggestions, then keep typing to filter Unicode and

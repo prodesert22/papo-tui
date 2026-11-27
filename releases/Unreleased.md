@@ -145,3 +145,4 @@
 - The terminal window title now starts with **●** when a connected server has unread news, following the same rule as the red dots of the server tabs and channel list: muted channels do not light it.
 - Pressing End while a message is selected (**Ctrl+J**) now also moves the selection to the newest message, instead of leaving it among the older messages you scrolled away from.
 - End no longer reloads the conversation when the newest messages are already loaded; it only fetches them when the history you are reading ends before them. Use **Ctrl+R** to reload the conversation.
+- In direct messages, the mention chooser (`@`) now lists only the two people in the conversation instead of every user on the server.
