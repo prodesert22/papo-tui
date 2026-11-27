@@ -375,7 +375,9 @@ bool voice_video_pad(voice_audio *a, GstPad *pad)
               * at the end. */
              "queue max-size-buffers=2048 max-size-bytes=0 max-size-time=0 ! "
              "rtpvp%ddepay name=depay ! vp%ddec ! videoconvertscale "
-             "add-borders=true ! capsfilter name=size ! appsink name=frames",
+             /* Lanczos: the two-tap default smears a screen's small text when
+              * the picture is not shown at the size it was sent. */
+             "add-borders=true method=lanczos ! capsfilter name=size ! appsink name=frames",
              codec, codec);
     GError *error = NULL;
     GstElement *branch = gst_parse_bin_from_description(description, true, &error);

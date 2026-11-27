@@ -176,6 +176,12 @@
 - **A live screen stops moving:** a menu, popup or dialog is open over it; the
   screen continues when it closes. On Sixel and iTerm2 terminals, live screens
   update a few times a second.
+- **A live screen is hard to read:** on Kitty terminals the picture has as
+  many pixels as its area, so enlarge the window or reduce the font size to
+  see more detail; the member's **Qualidade** (Quality) choice, 720p or 1080p,
+  is the most there is. On Sixel and iTerm2 terminals the picture is at most
+  640×360 and is enlarged. Right after you start watching, and while much of
+  the screen changes, the picture is softer for a few seconds.
 - **No notification or call sounds:** check **Sons** in Ctrl+S → Notificações
   for the server's account, **Sons neste aparelho** in Ctrl+D → Preferências,
   that the call output is not silenced next to ⚙, and the system's audio

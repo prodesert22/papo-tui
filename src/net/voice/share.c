@@ -201,6 +201,11 @@ static void failed(voice_audio *a, const char *reason)
     voice_worker_emit(a,
                       json_pack("{s:s,s:I}", "type", "share_error", "epoch", (json_int_t)a->epoch));
 }
+/* Keyframes are made when asked for: by the server for a viewer who arrives,
+ * by a viewer who lost a picture. One on a schedule is a whole picture every
+ * few seconds for nobody, after which the screen is blurred until the frames
+ * that follow sharpen it again. */
+#define KEYFRAME_FRAMES 3000
 static GstPadProbeReturn gate(GstPad *pad, GstPadProbeInfo *info, gpointer data)
 {
     (void)pad;
@@ -261,7 +266,7 @@ static bool make_branch(voice_audio *a, int codec, int width, int height, int fr
              "capsfilter caps=application/x-rtp,media=video,encoding-name=%s,payload=%d,"
              "clock-rate=90000",
              width, height, framerate, codec == 8 ? "vp8enc" : "vp9enc", MAX(300, framerate * 30),
-             bitrate, MAX(framerate * 4, 8), threads, codec == 9 ? " row-mt=true" : "",
+             bitrate, KEYFRAME_FRAMES, threads, codec == 9 ? " row-mt=true" : "",
              codec == 8 ? "rtpvp8pay" : "rtpvp9pay", codec == 8 ? 96 : 98, a->share_ssrc,
              codec == 8 ? "VP8" : "VP9", codec == 8 ? 96 : 98);
     GError *error = NULL;
@@ -315,7 +320,8 @@ static bool start(voice_audio *a, const voice_share_request *r, int codec)
               * times the frames that are sent on. */
              "%s ! queue max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
              "videorate drop-only=true ! video/x-raw,framerate=%d/1 ! "
-             "videoconvertscale add-borders=true ! "
+             /* Lanczos: a monitor larger than what is sent keeps its text. */
+             "videoconvertscale add-borders=true method=lanczos ! "
              "video/x-raw,format=I420,width=%d,height=%d,pixel-aspect-ratio=1/1 ! "
              "tee name=split "
              "split. ! queue max-size-buffers=2 max-size-bytes=0 max-size-time=0 "

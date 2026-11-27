@@ -83,5 +83,25 @@ int main(void)
     assert(call_grid_hit(&grid, 1, 7, 5, 20) == SIZE_MAX); /* Past the last tile. */
     assert(call_grid_hit(&grid, 0, 7, 10, 0) == SIZE_MAX); /* Below the visible rows. */
     assert(call_grid_hit(&grid, 0, 7, -1, 0) == SIZE_MAX);
+
+    /* A screen's frames: the area's own pixels while they fit the limit, so
+     * nothing is reduced only to be enlarged again; odd sizes included. */
+    int w, h;
+    call_grid_picture(1501, 799, 1920, 1080, &w, &h);
+    assert(w == 1501 && h == 799);
+    call_grid_picture(1920, 1080, 1920, 1080, &w, &h);
+    assert(w == 1920 && h == 1080);
+    /* Past the limit, the area's proportion inside it. */
+    call_grid_picture(3840, 1600, 1920, 1080, &w, &h);
+    assert(w == 1920 && h == 800);
+    call_grid_picture(1000, 2400, 1920, 1080, &w, &h);
+    assert(w == 450 && h == 1080);
+    call_grid_picture(1600, 900, 640, 360, &w, &h);
+    assert(w == 640 && h == 360);
+    /* Never nothing. */
+    call_grid_picture(0, -3, 640, 360, &w, &h);
+    assert(w == 1 && h == 1);
+    call_grid_picture(100000, 1, 640, 360, &w, &h);
+    assert(w == 640 && h == 1);
     return 0;
 }

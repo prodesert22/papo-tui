@@ -151,3 +151,20 @@ size_t call_grid_hit(const call_grid_layout *g, int first_row, size_t count, int
     size_t index = (size_t)(first_row + tile_row) * (size_t)g->columns + (size_t)tile_column;
     return index < count ? index : SIZE_MAX;
 }
+void call_grid_picture(int width, int height, int most_width, int most_height, int *picture_width,
+                       int *picture_height)
+{
+    width = width < 1 ? 1 : width;
+    height = height < 1 ? 1 : height;
+    most_width = most_width < 1 ? 1 : most_width;
+    most_height = most_height < 1 ? 1 : most_height;
+    if (width > most_width || height > most_height) {
+        double scale = (double)most_width / width;
+        if ((double)most_height / height < scale)
+            scale = (double)most_height / height;
+        width = (int)(width * scale);
+        height = (int)(height * scale);
+    }
+    *picture_width = width < 1 ? 1 : width;
+    *picture_height = height < 1 ? 1 : height;
+}

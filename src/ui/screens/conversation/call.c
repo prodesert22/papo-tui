@@ -1189,15 +1189,15 @@ static bool live_poll(view *ui, voice_client *call, uint64_t now)
 {
     bool changed = false;
     measure(ui);
-    /* Frames in the picture's proportion, at most 960×540 for Kitty, which
-     * scales cheaply, and 640×360 elsewhere. */
+    /* Kitty takes the picture compressed, so its frames are the area's own
+     * pixels, up to the largest screen that is sent: text stays readable.
+     * Sixel and iTerm2 write every pixel out as text and get fewer. */
     graphics_terminal terminal = graphics_terminal_get();
-    double width = (double)MAX(1, ui->call_live_columns) * MAX(1, terminal.cell_width),
-           height = (double)MAX(1, ui->call_live_rows) * MAX(1, terminal.cell_height);
     bool kitty = terminal.protocol == GRAPHICS_KITTY;
-    double scale = MIN(1.0, MIN((kitty ? 960.0 : 640.0) / width, (kitty ? 540.0 : 360.0) / height));
-    int frame_width = MAX(2, (int)(width * scale)) & ~1,
-        frame_height = MAX(2, (int)(height * scale)) & ~1;
+    int frame_width, frame_height;
+    call_grid_picture(MAX(1, ui->call_live_columns) * MAX(1, terminal.cell_width),
+                      MAX(1, ui->call_live_rows) * MAX(1, terminal.cell_height), kitty ? 1920 : 640,
+                      kitty ? 1080 : 360, &frame_width, &frame_height);
     if (frame_width != ui->call_live_width || frame_height != ui->call_live_height) {
         voice_watch_size(call, frame_width, frame_height);
         ui->call_live_width = frame_width;
