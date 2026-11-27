@@ -1,3 +1,4 @@
+#include "net/voice/codec.h"
 #include "net/voice/worker.h"
 #include <gst/app/gstappsink.h>
 #include <gst/rtp/gstrtpbuffer.h>
@@ -28,8 +29,9 @@
  * without end. FEEDBACK is the extension's place in the lines' caps. */
 #define FEEDBACK                                                                                   \
     ",extmap-3=(string)http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"
-/* H.264 is never decoded here, but an H.264 instance must find a common codec
- * or its answer, and the voice call with it, fails. */
+/* All the server's codecs are offered: it answers with the one it uses, and
+ * an instance that found none of its own would fail the answer, and the voice
+ * call with it. */
 #define VIDEO_CAPS(feedback)                                                                       \
     "application/x-rtp,media=video,encoding-name=VP8,payload=96,clock-rate=90000" feedback ";"     \
     "application/x-rtp,media=video,encoding-name=VP9,payload=98,clock-rate=90000" feedback ";"     \
@@ -78,10 +80,10 @@ static bool available(const char *factory)
 void voice_video_support(voice_audio *a)
 {
     bool common = available("videoconvertscale") && available("appsink");
-    bool vp8 = common && available("rtpvp8depay") && available("vp8dec");
-    bool vp9 = common && available("rtpvp9depay") && available("vp9dec");
-    voice_worker_emit(a,
-                      json_pack("{s:s,s:b,s:b}", "type", "video_support", "vp8", vp8, "vp9", vp9));
+    voice_worker_emit(a, json_pack("{s:s,s:b,s:b,s:b}", "type", "video_support", "vp8",
+                                   common && voice_chain_select(VOICE_VP8, false), "vp9",
+                                   common && voice_chain_select(VOICE_VP9, false), "h264",
+                                   common && voice_chain_select(VOICE_H264, false)));
 }
 static bool add_lines(GstElement *rtc, const char *description, unsigned count, bool nack)
 {
@@ -158,37 +160,6 @@ void voice_video_describe(voice_audio *a, const GstSDPMessage *sdp)
                                    (int)screen_audio));
 }
 
-/* Keyframe starts, read from the RTP payload descriptors (RFC 7741, VP9 draft). */
-static bool vp8_keyframe(const guint8 *p, guint size)
-{
-    if (size < 1)
-        return false;
-    guint at = 1;
-    bool start = p[0] & 0x10;
-    guint partition = p[0] & 0x07;
-    if (p[0] & 0x80) {
-        if (size < 2)
-            return false;
-        guint8 extension = p[1];
-        at = 2;
-        if (extension & 0x80) {
-            if (size <= at)
-                return false;
-            at += p[at] & 0x80 ? 2 : 1;
-        }
-        if (extension & 0x40)
-            ++at;
-        if (extension & 0x30)
-            ++at;
-    }
-    /* RFC 6386: the frame tag's lowest bit is 0 on a keyframe. */
-    return start && !partition && size > at && !(p[at] & 0x01);
-}
-static bool vp9_keyframe(const guint8 *p, guint size)
-{
-    /* Beginning of a frame (B) that does not predict from another (P). */
-    return size >= 1 && (p[0] & 0x08) && !(p[0] & 0x40);
-}
 /* Whether one RTP packet of the slot goes on to the decoder. */
 static bool admit(video_slot *s, GstBuffer *buffer)
 {
@@ -200,9 +171,7 @@ static bool admit(video_slot *s, GstBuffer *buffer)
     const guint8 *payload = gst_rtp_buffer_get_payload(&rtp);
     guint size = gst_rtp_buffer_get_payload_len(&rtp);
     g_mutex_lock(&s->gate_lock);
-    bool key = s->codec == 8   ? vp8_keyframe(payload, size)
-               : s->codec == 9 ? vp9_keyframe(payload, size)
-                               : false;
+    bool key = voice_codec_keyframe((voice_codec)s->codec, payload, size);
     bool pass = true;
     if (s->boundary) {
         gint32 delta = (gint32)(timestamp - s->last_timestamp);
@@ -336,9 +305,8 @@ bool voice_video_pad(voice_audio *a, GstPad *pad)
         caps && gst_caps_get_size(caps) ? gst_caps_get_structure(caps, 0) : NULL;
     const char *media = structure ? gst_structure_get_string(structure, "media") : NULL;
     const char *encoding = structure ? gst_structure_get_string(structure, "encoding-name") : NULL;
-    int codec = encoding && !g_ascii_strcasecmp(encoding, "VP8")   ? 8
-                : encoding && !g_ascii_strcasecmp(encoding, "VP9") ? 9
-                                                                   : 0;
+    voice_codec codec = voice_codec_named(encoding);
+    const voice_chain *chain = voice_chain_select(codec, false);
     bool video = media && !strcmp(media, "video");
     if (caps)
         gst_caps_unref(caps);
@@ -358,8 +326,8 @@ bool voice_video_pad(voice_audio *a, GstPad *pad)
     for (unsigned i = 0; slot == VOICE_VIDEO_SLOTS && i < VOICE_VIDEO_SLOTS; ++i)
         if (!a->video[i].branch)
             slot = i;
-    if (slot >= VOICE_VIDEO_SLOTS || a->video[slot].branch || !codec) {
-        if (!codec)
+    if (slot >= VOICE_VIDEO_SLOTS || a->video[slot].branch || !chain) {
+        if (!chain)
             voice_worker_emit(a, json_pack("{s:s}", "type", "video_unsupported"));
         if (!drain(a, pad))
             voice_worker_emit(a, json_pack("{s:s}", "type", "audio_error"));
@@ -373,22 +341,24 @@ bool voice_video_pad(voice_audio *a, GstPad *pad)
               * back for delay, and drops the first packets of the keyframe it
               * comes back with. What may be dropped is whole decoded frames,
               * at the end. */
-             "queue max-size-buffers=2048 max-size-bytes=0 max-size-time=0 ! "
-             "rtpvp%ddepay name=depay ! vp%ddec ! videoconvertscale "
+             "queue max-size-buffers=2048 max-size-bytes=0 max-size-time=0 ! %s ! "
+             "videoconvertscale "
              /* Lanczos: the two-tap default smears a screen's small text when
               * the picture is not shown at the size it was sent. */
              "add-borders=true method=lanczos n-threads=%d ! capsfilter name=size ! "
              "appsink name=frames",
-             codec, codec, CLAMP((int)g_get_num_processors(), 1, 4));
+             chain->launch, CLAMP((int)g_get_num_processors(), 1, 4));
     GError *error = NULL;
     GstElement *branch = gst_parse_bin_from_description(description, true, &error);
     if (error) {
+        voice_audio_diagnostic("screen decoder %s: %s", chain->name, error->message);
         g_error_free(error);
         if (branch)
             gst_object_unref(branch);
         drain(a, pad);
         return true;
     }
+    voice_audio_diagnostic("screen decoder for line %u: %s", slot, chain->name);
     GstElement *depay = gst_bin_get_by_name(GST_BIN(branch), "depay"),
                *size = gst_bin_get_by_name(GST_BIN(branch), "size"),
                *frames = gst_bin_get_by_name(GST_BIN(branch), "frames");
@@ -409,7 +379,7 @@ bool voice_video_pad(voice_audio *a, GstPad *pad)
     s->size = size;
     s->index = slot;
     g_mutex_lock(&s->gate_lock);
-    s->codec = codec;
+    s->codec = (int)codec;
     g_mutex_unlock(&s->gate_lock);
     apply_size(s);
     GstPad *input = gst_element_get_static_pad(branch, "sink");

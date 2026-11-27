@@ -4,10 +4,11 @@
  * peer decodes what arrives. Stopping offers the same line inactive, and
  * sharing again reuses that line and SSRC, as the server keeps a line's role
  * for the connection's life. A capture that cannot open its source fails the
- * share alone. */
+ * share alone. The first argument names the server's codec: VP8 without one. */
 #define GST_USE_UNSTABLE_API
 #include "net/voice/audio.h"
 #include "net/voice/worker.h"
+#include "voice_codecs.h"
 #include "voice_devices.h"
 #include "voice_peer.h"
 #include <gst/gst.h>
@@ -18,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 
+static const test_voice_codec *codec_tested;
 static gint decoded;
 static const char *string(const json_t *event, const char *key)
 {
@@ -33,8 +35,8 @@ static GstPadProbeReturn count(GstPad *pad, GstPadProbeInfo *info, gpointer data
     return GST_PAD_PROBE_OK;
 }
 static gint keyframes;
-/* Counts the packets that begin a VP8 keyframe (RFC 7741: start of the first
- * partition, and the frame tag's lowest bit clear). */
+static gint64 keyframe_last = -1; /* The RTP timestamp of the last one counted. */
+/* Counts the keyframes that arrive. */
 static GstPadProbeReturn keyframe_starts(GstPad *pad, GstPadProbeInfo *info, gpointer data)
 {
     (void)pad;
@@ -43,22 +45,10 @@ static GstPadProbeReturn keyframe_starts(GstPad *pad, GstPadProbeInfo *info, gpo
     GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
     if (!buffer || !gst_rtp_buffer_map(buffer, GST_MAP_READ, &rtp))
         return GST_PAD_PROBE_OK;
-    const guint8 *p = gst_rtp_buffer_get_payload(&rtp);
-    guint size = gst_rtp_buffer_get_payload_len(&rtp), at = 1;
-    if (size > 1) {
-        bool start = p[0] & 0x10, first = !(p[0] & 0x07);
-        if (p[0] & 0x80) {
-            guint8 extension = p[at++];
-            if (extension & 0x80)
-                at += at < size && (p[at] & 0x80) ? 2 : 1;
-            if (extension & 0x40)
-                ++at;
-            if (extension & 0x30)
-                ++at;
-        }
-        if (start && first && at < size && !(p[at] & 0x01))
-            g_atomic_int_inc(&keyframes);
-    }
+    if (test_voice_keyframe_new(codec_tested, gst_rtp_buffer_get_payload(&rtp),
+                                gst_rtp_buffer_get_payload_len(&rtp),
+                                gst_rtp_buffer_get_timestamp(&rtp), &keyframe_last))
+        g_atomic_int_inc(&keyframes);
     gst_rtp_buffer_unmap(&rtp);
     return GST_PAD_PROBE_OK;
 }
@@ -78,10 +68,11 @@ static void receive(GstElement *rtc, GstPad *pad, gpointer pipeline)
         return;
     }
     GError *error = NULL;
-    GstElement *branch = gst_parse_bin_from_description(
-        "queue ! rtpvp8depay ! vp8dec name=decoder ! fakesink sync=false async=false", true,
-        &error);
+    char *description =
+        g_strdup_printf("queue ! %s ! fakesink sync=false async=false", codec_tested->receive);
+    GstElement *branch = gst_parse_bin_from_description(description, true, &error);
     g_assert_no_error(error);
+    g_free(description);
     gst_bin_add(GST_BIN(pipeline), branch);
     GstElement *decoder = gst_bin_get_by_name(GST_BIN(branch), "decoder");
     GstPad *output = gst_element_get_static_pad(decoder, "src");
@@ -160,12 +151,14 @@ static json_t *pump(session *s, const char *wanted, gint64 timeout)
 typedef struct {
     char mid[32], direction[16];
     unsigned ssrc;
-    bool vp8;
+    bool codec; /* The line is in the codec tested. */
     guint lines;
 } screen_line;
 static screen_line screen_of(const char *text)
 {
     screen_line line = {0};
+    char name[32];
+    snprintf(name, sizeof(name), "%s/90000", codec_tested->name);
     GstSDPMessage *sdp = NULL;
     g_assert_cmpint(gst_sdp_message_new_from_text(text, &sdp), ==, GST_SDP_OK);
     line.lines = gst_sdp_message_medias_len(sdp);
@@ -177,8 +170,8 @@ static screen_line screen_of(const char *text)
             snprintf(line.mid, sizeof(line.mid), "%s", a->value);
         else if (!strcmp(a->key, "ssrc") && !line.ssrc)
             line.ssrc = (unsigned)g_ascii_strtoull(a->value, NULL, 10);
-        else if (!strcmp(a->key, "rtpmap") && strstr(a->value, "VP8/90000"))
-            line.vp8 = true;
+        else if (!strcmp(a->key, "rtpmap") && g_str_has_prefix(strchr(a->value, ' ') + 1, name))
+            line.codec = true;
         else if ((!a->value || !*a->value) &&
                  (!strcmp(a->key, "sendonly") || !strcmp(a->key, "inactive") ||
                   !strcmp(a->key, "recvonly") || !strcmp(a->key, "sendrecv")))
@@ -194,15 +187,16 @@ static bool decoded_past(gint frames, gint64 timeout)
         g_usleep(10000);
     return g_atomic_int_get(&decoded) > frames;
 }
-int main(void)
+int main(int argc, char **argv)
 {
+    codec_tested = test_voice_codec_of(argc, argv);
     test_voice_devices_register();
     voice_audio *audio = voice_audio_create();
     g_assert_nonnull(audio);
     audio_config config;
     audio_config_default(&config);
     g_assert(voice_audio_devices(audio));
-    bool devices = false, vp8 = false, test_source = false, x11 = false, gdi = false,
+    bool devices = false, encodes = false, test_source = false, x11 = false, gdi = false,
          reported = false;
     gint64 deadline = g_get_monotonic_time() + 8000000;
     while ((!devices || !reported) && g_get_monotonic_time() < deadline) {
@@ -212,7 +206,7 @@ int main(void)
             continue;
         }
         if (!strcmp(string(event, "type"), "share_support")) {
-            vp8 = json_is_true(json_object_get(event, "vp8"));
+            encodes = json_is_true(json_object_get(event, codec_tested->support));
             test_source = json_is_true(json_object_get(event, "test"));
             x11 = json_is_true(json_object_get(event, "x11"));
             gdi = json_is_true(json_object_get(event, "windows"));
@@ -224,8 +218,9 @@ int main(void)
         json_decref(event);
     }
     g_assert(devices && reported);
-    if (!vp8 || !test_source) {
-        puts("VP8 encoding or the test source is unavailable in this GStreamer: skipped.");
+    if (!encodes || !test_source) {
+        printf("%s encoding or the test source is unavailable in this GStreamer: skipped.\n",
+               codec_tested->name);
         voice_audio_destroy(audio);
         return 77;
     }
@@ -252,7 +247,8 @@ int main(void)
     g_assert_nonnull(event);
     json_decref(event);
 
-    /* Sharing offers one more line: video, send-only, VP8, its SSRC declared. */
+    /* Sharing offers one more line: video, send-only, in the server's codec,
+     * its SSRC declared. */
     voice_share_request request = {.kind = VOICE_SHARE_TEST,
                                    .width = 320,
                                    .height = 180,
@@ -261,13 +257,13 @@ int main(void)
                                    .framerate = 15};
     g_assert(!voice_audio_share_sending(audio));
     s.hold = true;
-    g_assert(voice_audio_share_start(audio, &request, "VP8"));
+    g_assert(voice_audio_share_start(audio, &request, codec_tested->name));
     event = pump(&s, "offer", 6000000);
     g_assert_nonnull(event);
     screen_line first = screen_of(string(event, "sdp"));
     g_assert_cmpuint(first.lines, ==, 2);
     g_assert_cmpstr(first.direction, ==, "sendonly");
-    g_assert(first.vp8);
+    g_assert(first.codec);
     g_assert_cmpuint(first.ssrc, !=, 0);
     /* Until the server answers that offer nothing of the screen is sent: a
      * stream the server has not been told of would be bound to no share.
@@ -351,7 +347,7 @@ int main(void)
     request.height = 360;
     request.max_width = 640;
     request.max_height = 360;
-    g_assert(voice_audio_share_start(audio, &request, "VP8"));
+    g_assert(voice_audio_share_start(audio, &request, codec_tested->name));
     event = pump(&s, "offer", 6000000);
     g_assert_nonnull(event);
     screen_line again = screen_of(string(event, "sdp"));
@@ -371,7 +367,7 @@ int main(void)
         voice_share_request broken = {
             .kind = VOICE_SHARE_X11, .max_width = 640, .max_height = 360, .framerate = 5};
         snprintf(broken.display, sizeof(broken.display), ":%d", 87);
-        g_assert(voice_audio_share_start(audio, &broken, "VP8"));
+        g_assert(voice_audio_share_start(audio, &broken, codec_tested->name));
         event = pump(&s, "share_error", 6000000);
         g_assert_nonnull(event);
         json_decref(event);
@@ -387,7 +383,7 @@ int main(void)
                                        .max_width = 640,
                                        .max_height = 360,
                                        .framerate = 5};
-        g_assert(voice_audio_share_start(audio, &desktop, "VP8"));
+        g_assert(voice_audio_share_start(audio, &desktop, codec_tested->name));
         voice_frame *captured = NULL;
         bool refused = false;
         deadline = g_get_monotonic_time() + 10000000;

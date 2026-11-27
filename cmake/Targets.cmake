@@ -78,8 +78,9 @@ target_link_libraries(
 # Voice calls need the GStreamer WebRTC stack. Platforms without it build the inert stub instead, so
 # the rest of the program stays available.
 if(PAPO_VOICE)
-    target_sources(papo_auth PRIVATE src/net/voice/audio.c src/net/voice/video.c
-                                     src/net/voice/share.c src/net/voice/client.c)
+    target_sources(
+        papo_auth PRIVATE src/net/voice/audio.c src/net/voice/codec.c src/net/voice/video.c
+                          src/net/voice/share.c src/net/voice/client.c)
     target_link_libraries(papo_auth PUBLIC PkgConfig::GSTREAMER)
 else()
     target_sources(papo_auth PRIVATE src/net/voice/stub.c)

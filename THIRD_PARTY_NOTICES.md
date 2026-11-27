@@ -28,6 +28,7 @@ taken from the emoji map published by Emzi0767; see data/emoji/README.md.
 | Opus | Voice encoding and decoding | BSD-3-Clause |
 | libsrtp | Secure RTP | BSD-3-Clause |
 | libvpx | VP8/VP9 video for screen sharing | BSD-3-Clause, with the WebM patent grant |
+| OpenH264 | H.264 video for screen sharing | BSD-2-Clause; see the note on H.264 patents below |
 | libX11 / libXext / libXfixes / libXdamage | X11 screen capture on Linux | MIT/X11 |
 | WebRTC Audio Processing | Echo cancellation and noise suppression | BSD-3-Clause, with upstream notices |
 | Abseil | WebRTC Audio Processing dependency | Apache-2.0 |
@@ -38,3 +39,11 @@ the corresponding sources, patches and build options alongside the binaries.
 Official recipes disable GPL/nonfree components in FFmpeg and libmpv; this
 selection also applies to transitive dependencies. System libraries remain
 under the distributor's configuration and license.
+
+OpenH264 is built from Cisco's source and bundled. Its copyright license is
+BSD-2-Clause, but H.264 is covered by patents: Cisco pays the patent royalties
+only for the OpenH264 binaries it distributes itself, and that cover does not
+extend to a build from source such as the one in these packages. Whoever
+distributes or uses a package with it is responsible for any license H.264
+requires where they are. A build without the `openh264` GStreamer plugin has no
+H.264 and still shares and shows screens in VP8 and VP9.

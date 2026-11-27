@@ -49,8 +49,9 @@ struct voice_client {
     uint64_t share_until, share_preview_due;
     char share_notice[192];
     /* From the worker: the coders present and the server's answer. */
-    bool encode_vp8, encode_vp9, capture_x11, capture_test, capture_portal, capture_windows;
-    bool decode_vp8, decode_vp9;
+    bool encode_vp8, encode_vp9, encode_h264;
+    bool capture_x11, capture_test, capture_portal, capture_windows;
+    bool decode_vp8, decode_vp9, decode_h264;
     char video_codec[16];
     unsigned video_slots;
     /* PAPO_VOICE_FAKE_MEDIA: the synthetic frame of the subscribed screen. */
@@ -945,7 +946,8 @@ bool voice_event(voice_client *v, const json_t *event)
             v->engine = true;
             v->state = VOICE_CONNECTED;
             v->deadline = 0;
-            v->decode_vp8 = v->decode_vp9 = v->encode_vp8 = v->encode_vp9 = true;
+            v->decode_vp8 = v->decode_vp9 = v->decode_h264 = true;
+            v->encode_vp8 = v->encode_vp9 = v->encode_h264 = true;
             snprintf(v->video_codec, sizeof(v->video_codec), "VP8");
             v->video_slots = VOICE_VIDEO_SLOTS;
             ++v->revision;
@@ -1146,6 +1148,7 @@ bool voice_poll(voice_client *v)
         } else if (!strcmp(type, "share_support")) {
             v->encode_vp8 = json_is_true(json_object_get(event, "vp8"));
             v->encode_vp9 = json_is_true(json_object_get(event, "vp9"));
+            v->encode_h264 = json_is_true(json_object_get(event, "h264"));
             v->capture_x11 = json_is_true(json_object_get(event, "x11"));
             v->capture_test = json_is_true(json_object_get(event, "test"));
             v->capture_portal = json_is_true(json_object_get(event, "portal"));
@@ -1154,6 +1157,7 @@ bool voice_poll(voice_client *v)
         } else if (!strcmp(type, "video_support")) {
             v->decode_vp8 = json_is_true(json_object_get(event, "vp8"));
             v->decode_vp9 = json_is_true(json_object_get(event, "vp9"));
+            v->decode_h264 = json_is_true(json_object_get(event, "h264"));
             ++v->revision;
         } else if ((uint64_t)json_integer_value(json_object_get(event, "epoch")) == v->epoch &&
                    v->engine) {
@@ -1326,11 +1330,18 @@ bool voice_screen_audio_supported(const voice_client *v)
 {
     return v && v->screen_audio_reported;
 }
+/* Whether this installation handles the codec the server answered with. */
+static bool codec_ready(const voice_client *v, bool encode)
+{
+    return !strcmp(v->video_codec, "VP8")    ? (encode ? v->encode_vp8 : v->decode_vp8)
+           : !strcmp(v->video_codec, "VP9")  ? (encode ? v->encode_vp9 : v->decode_vp9)
+           : !strcmp(v->video_codec, "H264") ? (encode ? v->encode_h264 : v->decode_h264)
+                                             : false;
+}
 bool voice_screens_viewable(const voice_client *v)
 {
     return v && v == active && v->state == VOICE_CONNECTED && v->video_slots &&
-           ((!strcmp(v->video_codec, "VP8") && v->decode_vp8) ||
-            (!strcmp(v->video_codec, "VP9") && v->decode_vp9));
+           codec_ready(v, false);
 }
 const char *voice_video_codec(const voice_client *v)
 {
@@ -1364,10 +1375,7 @@ const char *voice_share_blocked(const voice_client *v)
 {
     if (!v || v != active || v->state != VOICE_CONNECTED)
         return _("Entre na chamada para compartilhar a tela.");
-    if (!strcmp(v->video_codec, "H264"))
-        return _("Este servidor usa H.264 para telas, que o Papo TUI não envia.");
-    if (!((!strcmp(v->video_codec, "VP8") && v->encode_vp8) ||
-          (!strcmp(v->video_codec, "VP9") && v->encode_vp9)))
+    if (!codec_ready(v, true))
         return _("Esta instalação não tem o codificador de vídeo para compartilhar a tela.");
     return NULL;
 }

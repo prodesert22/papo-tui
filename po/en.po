@@ -3237,10 +3237,6 @@ msgstr "Invalid session state. Recovery turned off."
 msgid "Este build não oferece chaveiro. A sessão fica apenas nesta execução."
 msgstr "This build has no keyring. The session lasts only for this run."
 
-#: src/net/voice/client.c
-msgid "Este servidor usa H.264 para telas, que o Papo TUI não envia."
-msgstr "This server uses H.264 for screens, which Papo TUI does not send."
-
 #: src/ui/media/media.c
 msgid "Este terminal não oferece um protocolo gráfico compatível."
 msgstr "This terminal does not offer a compatible graphics protocol."

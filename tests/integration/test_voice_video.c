@@ -3,10 +3,12 @@
  * stream names the Papo server uses and forwards video only while a valve is
  * open, as the server forwards a slot only while it is subscribed. Changing a
  * slot's occupant keeps the SSRC and the sequence numbers and moves the RTP
- * timestamps, as the server's slot reuse does. */
+ * timestamps, as the server's slot reuse does. The first argument names the
+ * server's codec: VP8 without one. */
 #define GST_USE_UNSTABLE_API
 #include "net/voice/audio.h"
 #include "net/voice/worker.h"
+#include "voice_codecs.h"
 #include "voice_devices.h"
 #include "voice_peer.h"
 #include <gst/gst.h>
@@ -16,6 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 
+static const test_voice_codec *codec_tested;
 static const char *string(const json_t *event, const char *key)
 {
     const char *s = json_string_value(json_object_get(event, key));
@@ -60,6 +63,7 @@ static GstPadProbeReturn retime(GstPad *pad, GstPadProbeInfo *info, gpointer dat
 enum { RED_FORWARDING, RED_UNSUBSCRIBED, RED_AWAITS_KEYFRAME };
 static gint red_state, red_keyframes;
 static guint16 red_sequence;
+static gint64 red_keyframe = -1; /* The RTP timestamp of the last one counted. */
 static bool red_started;
 static gboolean relay_one(GstBuffer **buffer, guint index, gpointer data)
 {
@@ -70,20 +74,8 @@ static gboolean relay_one(GstBuffer **buffer, guint index, gpointer data)
     if (!gst_rtp_buffer_map(*buffer, GST_MAP_READWRITE, &rtp))
         return TRUE;
     const guint8 *p = gst_rtp_buffer_get_payload(&rtp);
-    guint size = gst_rtp_buffer_get_payload_len(&rtp), at = 1;
-    bool key = false;
-    if (size > 1 && (p[0] & 0x10) && !(p[0] & 0x07)) {
-        if (p[0] & 0x80) {
-            guint8 extension = p[at++];
-            if (extension & 0x80)
-                at += at < size && (p[at] & 0x80) ? 2 : 1;
-            if (extension & 0x40)
-                ++at;
-            if (extension & 0x30)
-                ++at;
-        }
-        key = at < size && !(p[at] & 0x01);
-    }
+    guint size = gst_rtp_buffer_get_payload_len(&rtp);
+    bool key = test_voice_keyframe_start(codec_tested, p, size);
     gint state = g_atomic_int_get(&red_state);
     if (state == RED_AWAITS_KEYFRAME && key)
         g_atomic_int_set(&red_state, state = RED_FORWARDING);
@@ -93,7 +85,8 @@ static gboolean relay_one(GstBuffer **buffer, guint index, gpointer data)
             red_sequence = gst_rtp_buffer_get_seq(&rtp);
         red_started = true;
         gst_rtp_buffer_set_seq(&rtp, red_sequence++);
-        if (key)
+        if (test_voice_keyframe_new(codec_tested, p, size, gst_rtp_buffer_get_timestamp(&rtp),
+                                    &red_keyframe))
             g_atomic_int_inc(&red_keyframes);
     }
     gst_rtp_buffer_unmap(&rtp);
@@ -169,52 +162,68 @@ static voice_frame *next_frame(voice_audio *audio, unsigned slot, uint64_t *seen
     return NULL;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    codec_tested = test_voice_codec_of(argc, argv);
     test_voice_devices_register();
     voice_audio *audio = voice_audio_create();
     g_assert_nonnull(audio);
     audio_config config;
     audio_config_default(&config);
     g_assert(voice_audio_devices(audio));
-    bool vp8 = false, devices = false;
+    bool decodes = false, reported = false, devices = false;
     gint64 deadline = g_get_monotonic_time() + 8000000;
-    while ((!devices || !vp8) && g_get_monotonic_time() < deadline) {
+    while ((!devices || !reported) && g_get_monotonic_time() < deadline) {
         json_t *event = voice_audio_pop(audio);
         if (!event) {
             g_usleep(1000);
             continue;
         }
-        if (!strcmp(string(event, "type"), "video_support"))
-            vp8 = json_is_true(json_object_get(event, "vp8"));
-        else if (!strcmp(string(event, "type"), "devices")) {
+        if (!strcmp(string(event, "type"), "video_support")) {
+            decodes = json_is_true(json_object_get(event, codec_tested->support));
+            reported = true;
+        } else if (!strcmp(string(event, "type"), "devices")) {
             test_voice_devices_select(&config, json_object_get(event, "devices"));
             devices = true;
         }
         json_decref(event);
     }
     g_assert(devices);
-    if (!vp8) {
-        puts("VP8 decoding is unavailable in this GStreamer: skipped.");
+    char *red = g_strdup_printf(codec_tested->send, "red-enc", 1001U, "red-pay"),
+         *blue = g_strdup_printf(codec_tested->send, "blue-enc", 2002U, "blue-pay");
+    GError *error = NULL;
+    GstElement *sender = gst_parse_bin_from_description(red, false, &error);
+    /* The server's side of the test needs the codec's encoder as well. */
+    if (!decodes || error) {
+        g_clear_error(&error);
+        printf("%s is not decoded or not encoded by this GStreamer: skipped.\n",
+               codec_tested->name);
+        if (sender)
+            gst_object_unref(sender);
+        g_free(red);
+        g_free(blue);
         voice_audio_destroy(audio);
         return 77;
     }
 
-    GError *error = NULL;
-    GstElement *peer = gst_parse_launch(
+    gst_object_unref(sender);
+    char *description = g_strdup_printf(
         "webrtcbin name=rtc bundle-policy=max-bundle "
         "videotestsrc is-live=true pattern=red name=red ! video/x-raw,width=320,height=240,"
-        "framerate=15/1 ! videoconvert ! vp8enc deadline=1 keyframe-max-dist=1000 name=red-enc ! "
-        "rtpvp8pay pt=96 ssrc=1001 name=red-pay ! valve drop=true name=red-valve ! "
+        "framerate=15/1 ! videoconvert ! %s ! valve drop=true name=red-valve ! "
         "capsfilter name=red-out "
-        "caps=application/x-rtp,media=video,encoding-name=VP8,payload=96,clock-rate=90000 "
+        "caps=application/x-rtp,media=video,encoding-name=%s,payload=%d,clock-rate=90000 "
         "videotestsrc is-live=true pattern=blue ! video/x-raw,width=320,height=240,"
-        "framerate=15/1 ! videoconvert ! vp8enc deadline=1 keyframe-max-dist=1000 name=blue-enc ! "
-        "rtpvp8pay pt=96 ssrc=2002 ! valve drop=true name=blue-valve ! "
+        "framerate=15/1 ! videoconvert ! %s ! valve drop=true name=blue-valve ! "
         "capsfilter name=blue-out "
-        "caps=application/x-rtp,media=video,encoding-name=VP8,payload=96,clock-rate=90000",
-        &error);
+        "caps=application/x-rtp,media=video,encoding-name=%s,payload=%d,clock-rate=90000",
+        red, codec_tested->name, codec_tested->payload, blue, codec_tested->name,
+        codec_tested->payload);
+    GstElement *peer = gst_parse_launch(description, &error);
     g_assert_no_error(error);
+    g_free(description);
+    g_free(red);
+    g_free(blue);
     GstElement *rtc = gst_bin_get_by_name(GST_BIN(peer), "rtc");
     GstElement *pay = gst_bin_get_by_name(GST_BIN(peer), "red-pay");
     GstPad *pay_src = gst_element_get_static_pad(pay, "src");
@@ -253,7 +262,7 @@ int main(void)
                 ;
             else if (!strcmp(type, "offer")) {
                 const char *sdp = string(event, "sdp");
-                /* Two receive-only video lines that also offer H.264. */
+                /* Two receive-only video lines that offer every codec. */
                 g_assert_nonnull(strstr(sdp, "VP8/90000"));
                 g_assert_nonnull(strstr(sdp, "VP9/90000"));
                 g_assert_nonnull(strstr(sdp, "H264/90000"));
@@ -295,7 +304,7 @@ int main(void)
         g_usleep(1000);
     }
     g_assert(connected);
-    g_assert_cmpstr(answered, ==, "VP8");
+    g_assert_cmpstr(answered, ==, codec_tested->name);
     g_assert_cmpint(slots, ==, 2);
 
     /* Watching: the slot's frames come at the default thumbnail size. */
@@ -418,7 +427,7 @@ int main(void)
                                    .max_height = 180,
                                    .framerate = 15,
                                    .fd = -1};
-    g_assert(voice_audio_share_start(audio, &request, "VP8"));
+    g_assert(voice_audio_share_start(audio, &request, codec_tested->name));
     bool offered_again = false;
     deadline = g_get_monotonic_time() + 6000000;
     while (!offered_again && g_get_monotonic_time() < deadline) {
@@ -439,7 +448,8 @@ int main(void)
     g_usleep(200000);
     g_assert_null(voice_audio_take_frame(audio, 0));
     g_assert_null(voice_audio_take_frame(audio, 1));
-    puts("Screen frames, sizes, slot occupant boundary and second slot verified.");
+    printf("%s: screen frames, sizes, slot occupant boundary and second slot verified.\n",
+           codec_tested->name);
 
     gst_element_set_state(peer, GST_STATE_NULL);
     g_signal_handlers_disconnect_by_data(rtc, ice);

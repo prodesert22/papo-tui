@@ -78,7 +78,9 @@ if(PAPO_BUNDLE_RUNTIME AND PAPO_VOICE)
         app
         videoconvertscale
         videorate
-        vpx)
+        vpx
+        openh264
+        videoparsersbad)
     if(WIN32)
         list(APPEND voice_plugins wasapi2 winscreencap)
     else()

@@ -152,7 +152,8 @@
   ZIP, keep the DLLs and the `papo-backends` folder alongside the program.
 - **A shared screen shows only Transmitindo a tela (Sharing the screen):** pictures of shared
   screens appear only in calls you are in, outside Ultralight, and only when the
-  server sends screens as VP8 or VP9; see
+  installation has the decoder for the server's video format, which the release
+  packages do; see
   [Shared screens](voice-calls.md#shared-screens). Press `r` in the call view to
   capture them again.
 - **I cannot share my screen:** `s` in the call view says why. Sharing needs a

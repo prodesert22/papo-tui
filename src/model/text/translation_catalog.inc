@@ -788,7 +788,6 @@ static const translation_entry translation_entries[] = {
     {"", "Esta versão não publica uma assinatura; nada foi baixado.", NULL, {"This version publishes no signature; nothing was downloaded.", NULL}},
     {"", "Estado de sessão inválido. Recuperação desativada.", NULL, {"Invalid session state. Recovery turned off.", NULL}},
     {"", "Este build não oferece chaveiro. A sessão fica apenas nesta execução.", NULL, {"This build has no keyring. The session lasts only for this run.", NULL}},
-    {"", "Este servidor usa H.264 para telas, que o Papo TUI não envia.", NULL, {"This server uses H.264 for screens, which Papo TUI does not send.", NULL}},
     {"", "Este terminal não oferece um protocolo gráfico compatível.", NULL, {"This terminal does not offer a compatible graphics protocol.", NULL}},
     {"", "Evento de tempo real inválido ignorado.", NULL, {"Invalid real-time event ignored.", NULL}},
     {"", "Evento de tempo real não suportado ignorado.", NULL, {"Unsupported real-time event ignored.", NULL}},

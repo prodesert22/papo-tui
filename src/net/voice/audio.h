@@ -29,8 +29,8 @@ bool voice_audio_start(voice_audio *audio, uint64_t epoch, const audio_config *c
  * before reaches the frames until a keyframe of another stream, or until the
  * sequence number first_seq when the server reports it (first_seq < 0 when
  * not). Later frames carry generation. */
-/* Starts sending the screen on a send-only video line in codec ("VP8" or
- * "VP9"): the capture runs apart from the call, so its failure ends only the
+/* Starts sending the screen on a send-only video line in codec ("VP8", "VP9"
+ * or "H264"): the capture runs apart from the call, so its failure ends only the
  * share ("share_error"). The worker then offers once the encoder has caps. */
 bool voice_audio_share_start(voice_audio *audio, const voice_share_request *request,
                              const char *codec);

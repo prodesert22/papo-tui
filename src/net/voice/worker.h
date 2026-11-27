@@ -41,7 +41,7 @@ typedef struct {
     GstPad *pad;
     gulong probe;
     voice_share_request share;
-    int codec; /* SHARE_START: 8 for VP8, 9 for VP9. */
+    int codec; /* SHARE_START: a voice_codec. */
 } audio_command;
 
 /* Role of an m-line, from the stream ID the server's description gives it. */
@@ -65,7 +65,7 @@ typedef struct {
     GMutex gate_lock;
     bool boundary, keyframe_wait, have_timestamp;
     guint32 last_timestamp;
-    int first_seq, codec; /* codec: 8 for VP8, 9 for VP9, 0 otherwise. */
+    int first_seq, codec; /* codec: a voice_codec, 0 without a decoder. */
     uint64_t pending_generation;
     /* Whose stream the line carries, and whose is awaited: the gate learns of
      * a new occupant when its packets come, not when it is asked for, since a

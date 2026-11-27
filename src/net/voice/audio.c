@@ -1,6 +1,7 @@
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include "net/voice/codec.h"
 #include "net/voice/worker.h"
 #include "platform/runtime.h"
 #include <glib/gstdio.h>
@@ -1155,7 +1156,7 @@ json_t *voice_audio_pop(voice_audio *a)
 }
 bool voice_audio_share_start(voice_audio *a, const voice_share_request *request, const char *codec)
 {
-    int kind = codec && !strcmp(codec, "VP8") ? 8 : codec && !strcmp(codec, "VP9") ? 9 : 0;
+    int kind = (int)voice_codec_named(codec);
     if (!a || !request || !kind)
         return false;
     audio_command *c = g_new0(audio_command, 1);

@@ -202,7 +202,7 @@ Papo TUI is written in C17 and builds on these libraries:
 | Network and data | libcurl (HTTPS and WebSocket), Jansson (JSON) |
 | Images and text drawing | Chafa, libsixel, PangoCairo, librsvg (SVG), Fontconfig, zlib, the Noto Color Emoji font |
 | Video and audio | FFmpeg, libmpv |
-| Voice calls and screen sharing | GStreamer WebRTC, libnice, Opus, libvpx, libsrtp, WebRTC Audio Processing |
+| Voice calls and screen sharing | GStreamer WebRTC, libnice, Opus, libvpx, OpenH264, libsrtp, WebRTC Audio Processing |
 | System integration | GLib, GModule and GIO; libsecret and libxcb, optional on Linux |
 
 **Running a release package** needs no separate setup of these libraries: the

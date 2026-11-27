@@ -90,6 +90,10 @@ def meson_options(name, *, windows=False):
             ]
         ),
         "gst-plugins-bad": [
+            # H.264 for screen sharing: OpenH264 on the processor, and the
+            # parser its packets go through.
+            "-Dopenh264=enabled",
+            "-Dvideoparsers=enabled",
             "-Dwebrtc=enabled",
             "-Dwebrtcdsp=enabled",
             "-Ddtls=enabled",

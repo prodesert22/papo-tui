@@ -136,6 +136,14 @@
       "archive": "libvpx-1.17.0.tar.gz"
     },
     {
+      "name": "openh264",
+      "version": "2.7.0",
+      "url": "https://github.com/cisco/openh264/archive/v2.7.0/openh264-2.7.0.tar.gz",
+      "sha256": "5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d",
+      "buildsystem": "meson",
+      "archive": "openh264-2.7.0.tar.gz"
+    },
+    {
       "name": "libsrtp",
       "version": "2.8.1",
       "url": "https://github.com/cisco/libsrtp/archive/v2.8.1/libsrtp-2.8.1.tar.gz",

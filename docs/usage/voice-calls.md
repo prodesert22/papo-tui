@@ -127,8 +127,8 @@ picture when:
 - the application mode is Ultralight, which shows no pictures, has no
   **[⟳ Miniaturas]** button and opens the member's profile instead of the live
   screen;
-- the server sends screens in a format Papo TUI cannot show (only VP8 and VP9
-  are supported) or the build lacks the video decoders.
+- the build lacks the decoder for the format the server sends screens in (VP8,
+  VP9 or H.264); the release packages have all three.
 
 When a member shares their screen with sound, the sound plays while you watch
 that screen live, mixed into the call audio, on servers that send it; the grid
@@ -185,8 +185,7 @@ libraries. On Wayland it needs a desktop portal that offers screen sharing
 (xdg-desktop-portal with the GNOME, KDE or wlroots backend) and GStreamer's
 PipeWire plugin installed on the system: `gst-plugin-pipewire` on Arch,
 `gstreamer1.0-pipewire` on Debian and Ubuntu, `pipewire-gstreamer` on Fedora.
-Sharing is not available on Termux, nor on servers that use H.264 for screens;
-`s` then says which of these applies.
+Sharing is not available on Termux; `s` then says which of these applies.
 
 ## Audio settings
 

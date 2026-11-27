@@ -5,6 +5,17 @@ if(PAPO_VOICE)
     target_link_libraries(voice-test PRIVATE papo_auth)
     target_compile_options(voice-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
     papo_add_test(NAME voice-state-unit COMMAND voice-test LABELS voice)
+    add_executable(voice-codec-test tests/unit/test_voice_codec.c)
+    target_link_libraries(voice-codec-test PRIVATE papo_auth)
+    target_compile_options(voice-codec-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    papo_add_test(
+        NAME
+        voice-codec-unit
+        COMMAND
+        voice-codec-test
+        LABELS
+        voice
+        media)
     add_executable(voice-audio-test tests/integration/test_voice_audio.c
                                     tests/support/voice_devices.c)
     target_include_directories(voice-audio-test PRIVATE tests/support)
@@ -33,6 +44,17 @@ if(PAPO_VOICE)
         voice
         media)
     papo_set_tests_properties(voice-video-integration PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+    papo_add_test(
+        NAME
+        voice-video-h264-integration
+        COMMAND
+        voice-video-test
+        H264
+        LABELS
+        voice
+        media)
+    papo_set_tests_properties(voice-video-h264-integration PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE
+                              77)
     add_executable(voice-screen-audio-test tests/integration/test_voice_screen_audio.c
                                            tests/support/voice_devices.c tests/support/voice_peer.c)
     target_include_directories(voice-screen-audio-test PRIVATE tests/support)
@@ -62,13 +84,26 @@ if(PAPO_VOICE)
         voice
         media)
     papo_set_tests_properties(voice-share-integration PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77)
+    papo_add_test(
+        NAME
+        voice-share-h264-integration
+        COMMAND
+        voice-share-test
+        H264
+        LABELS
+        voice
+        media)
+    papo_set_tests_properties(voice-share-h264-integration PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE
+                              77)
     # Each of these runs a WebRTC call in real time, with pauses that prove something stopped: side
     # by side on a runner's four CPUs they slow each other past their limits.
     papo_set_tests_properties(
         voice-audio-integration
         voice-video-integration
+        voice-video-h264-integration
         voice-screen-audio-integration
         voice-share-integration
+        voice-share-h264-integration
         PROPERTIES
         RESOURCE_LOCK
         voice-media)

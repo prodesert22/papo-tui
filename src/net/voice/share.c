@@ -5,6 +5,7 @@
  * failure stops only the capture. The encoder branch is made on the first
  * share and kept with its line and SSRC until the call ends: the server keeps
  * a line's role for the connection's life, and stopping sets it inactive. */
+#include "net/voice/codec.h"
 #include "net/voice/worker.h"
 #include <gst/app/gstappsink.h>
 #include <gst/app/gstappsrc.h>
@@ -59,12 +60,13 @@ void voice_share_support(voice_audio *a)
 #endif
     bool common = available("appsrc") && available("appsink") && available("tee") &&
                   available("videoconvertscale") && available("videorate");
-    bool vp8 = common && available("vp8enc") && available("rtpvp8pay");
-    bool vp9 = common && available("vp9enc") && available("rtpvp9pay");
-    voice_worker_emit(a, json_pack("{s:s,s:b,s:b,s:b,s:b,s:b,s:b}", "type", "share_support", "vp8",
-                                   vp8, "vp9", vp9, "x11", available("ximagesrc"), "test",
-                                   available("videotestsrc"), "portal", available("pipewiresrc"),
-                                   "windows", available("gdiscreencapsrc")));
+    voice_worker_emit(a,
+                      json_pack("{s:s,s:b,s:b,s:b,s:b,s:b,s:b,s:b}", "type", "share_support", "vp8",
+                                common && voice_chain_select(VOICE_VP8, true), "vp9",
+                                common && voice_chain_select(VOICE_VP9, true), "h264",
+                                common && voice_chain_select(VOICE_H264, true), "x11",
+                                available("ximagesrc"), "test", available("videotestsrc"), "portal",
+                                available("pipewiresrc"), "windows", available("gdiscreencapsrc")));
 }
 
 /* The frame keeps the captured area's shape inside the largest size. */
@@ -241,43 +243,44 @@ static bool make_branch(voice_audio *a, int codec, int width, int height, int fr
 {
     if (a->share_branch)
         return a->share_codec == codec;
+    const voice_chain *chain = voice_chain_select((voice_codec)codec, true);
+    if (!chain)
+        return false;
     if (!a->share_ssrc)
         a->share_ssrc = g_random_int() | 1U;
     /* About a tenth of a bit per pixel and frame, between 300 kbit/s and 4 Mbit/s. */
     double pixels = (double)width * height * framerate / 10;
     int bitrate = (int)CLAMP(pixels, 300000.0, 4000000.0);
-    int threads = CLAMP((int)g_get_num_processors(), 1, 4);
-    char description[1024];
+    int payload = voice_codec_payload(chain->codec);
+    char description[1536];
     snprintf(description, sizeof(description),
              "appsrc name=input is-live=true format=time do-timestamp=true min-latency=0 "
              "caps=video/x-raw,format=I420,width=%d,height=%d,pixel-aspect-ratio=1/1,"
              "framerate=%d/1 ! queue max-size-buffers=4 max-size-bytes=0 max-size-time=0 "
-             "leaky=downstream ! "
-             /* No frames held back: VP9 would keep twenty-five by default. */
-             "%s name=encoder deadline=1 cpu-used=8 lag-in-frames=0 end-usage=cbr "
-             /* A second of buffer, not the six of a file, and keyframes held to
-              * a few frames' worth: what goes over the target arrives in a
-              * burst, and a burst is what loses packets on the way. A screen
-              * too busy for the target loses frames instead of going over it. */
-             "buffer-size=1000 buffer-initial-size=500 buffer-optimal-size=600 "
-             "max-intra-bitrate=%d dropframe-threshold=30 "
-             "target-bitrate=%d keyframe-max-dist=%d threads=%d%s ! %s pt=%d ssrc=%u "
-             "picture-id-mode=15-bit mtu=1200 name=pay ! "
+             "leaky=downstream ! %s ! "
              "capsfilter caps=application/x-rtp,media=video,encoding-name=%s,payload=%d,"
              "clock-rate=90000",
-             width, height, framerate, codec == 8 ? "vp8enc" : "vp9enc", MAX(300, framerate * 30),
-             bitrate, KEYFRAME_FRAMES, threads, codec == 9 ? " row-mt=true" : "",
-             codec == 8 ? "rtpvp8pay" : "rtpvp9pay", codec == 8 ? 96 : 98, a->share_ssrc,
-             codec == 8 ? "VP8" : "VP9", codec == 8 ? 96 : 98);
+             width, height, framerate, chain->launch, voice_codec_name(chain->codec), payload);
     GError *error = NULL;
     GstElement *branch = gst_parse_bin_from_description(description, true, &error);
     if (error) {
-        voice_audio_diagnostic("screen encoder: %s", error->message);
+        voice_audio_diagnostic("screen encoder %s: %s", chain->name, error->message);
         g_error_free(error);
         if (branch)
             gst_object_unref(branch);
         return false;
     }
+    GstElement *encoder = gst_bin_get_by_name(GST_BIN(branch), "encoder"),
+               *pay = gst_bin_get_by_name(GST_BIN(branch), "pay");
+    voice_chain_configure(chain, encoder, bitrate, KEYFRAME_FRAMES,
+                          CLAMP((int)g_get_num_processors(), 1, 4), framerate);
+    if (pay)
+        g_object_set(pay, "pt", (guint)payload, "ssrc", a->share_ssrc, NULL);
+    if (encoder)
+        gst_object_unref(encoder);
+    if (pay)
+        gst_object_unref(pay);
+    voice_audio_diagnostic("screen encoder: %s, %d kbit/s", chain->name, bitrate / 1000);
     gst_bin_add(GST_BIN(a->pipeline), branch);
     if (!a->share_sink) {
         a->share_sink = gst_element_request_pad_simple(a->rtc, "sink_%u");
@@ -306,7 +309,7 @@ static bool make_branch(voice_audio *a, int codec, int width, int height, int fr
 }
 static bool start(voice_audio *a, const voice_share_request *r, int codec)
 {
-    if (!a->pipeline || !a->rtc || a->share_capture || (codec != 8 && codec != 9))
+    if (!a->pipeline || !a->rtc || a->share_capture)
         return false;
     int framerate = CLAMP(r->framerate, 1, 60), width, height;
     frame_size(r, &width, &height);
