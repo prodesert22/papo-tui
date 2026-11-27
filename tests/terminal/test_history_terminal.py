@@ -632,7 +632,8 @@ class HistoryTerminal(support.HistoryTerminal):
                 m["content"] = "á" * 8182 + "FIMDOREMOTO"
                 m["attachments"] = []
                 m["embeds"] = []
-                t.send("\x1bOF")
+                # End at the newest messages no longer reloads; Ctrl+R does.
+                t.send("\x12")
                 self.wait(t, "EMOTO")
                 self.assertIn("FIMDOR", "\n".join(t.screen.display))
             finally:

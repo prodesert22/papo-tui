@@ -409,6 +409,7 @@ void conversation_interactions_sync(view *ui)
         conversation_cancel_edit(ui);
         ui->navigating = ui->reaction_picker = false;
         ui->selection_pending = 0;
+        ui->select_latest = false;
         ui->selected_message[0] = 0;
         ui->centered_message[0] = 0;
         ui->hit_count = 0;
@@ -457,6 +458,12 @@ void conversation_interactions_sync(view *ui)
     }
     if (ui->reactors_open && history_recovering(ui->model))
         conversation_interactions_close(ui);
+    if (!ui->navigating)
+        ui->select_latest = false;
+    else if (ui->select_latest && !history_loading(ui->model) && conversation_entry_count(ui)) {
+        select_entry(ui, conversation_entry_count(ui) - 1);
+        ui->select_latest = false;
+    }
     if (*ui->selected_message && selected_index(ui) == SIZE_MAX &&
         pending_entry(ui) == SIZE_MAX) {
         conversation_interactions_close(ui);
@@ -920,6 +927,7 @@ bool conversation_interactions_key(view *ui, int type, uint32_t key)
     }
     size_t index = selected_index(ui), count = history_message_count(ui->model);
     if (type == KEY_CODE_YES && (key == KEY_UP || key == KEY_DOWN)) {
+        ui->select_latest = false;
         if (key == KEY_UP && index && index != SIZE_MAX)
             select_message(ui, index - 1);
         else if (key == KEY_DOWN && index + 1 < count)

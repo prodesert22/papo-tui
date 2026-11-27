@@ -143,3 +143,5 @@
 - Fixed a click being ignored when it reached the program together with the one before it, as on a slow or remote terminal or while the program was busy: in the settings windows, **Ir para conversa**, the notification, search and pin panels, the help and the media viewer, only the first of the two was acted on.
 - Fixed the notice of a quoted message that could not be opened, **Falha ao carregar mensagem original**, vanishing at once when the quote was clicked right after it appeared: the notice now stays until the next attempt.
 - The terminal window title now starts with **●** when a connected server has unread news, following the same rule as the red dots of the server tabs and channel list: muted channels do not light it.
+- Pressing End while a message is selected (**Ctrl+J**) now also moves the selection to the newest message, instead of leaving it among the older messages you scrolled away from.
+- End no longer reloads the conversation when the newest messages are already loaded; it only fetches them when the history you are reading ends before them. Use **Ctrl+R** to reload the conversation.

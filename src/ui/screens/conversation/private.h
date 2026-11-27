@@ -150,6 +150,8 @@ typedef struct {
     uint64_t action_generation;
     size_t selected_media;
     int return_focus, menu_selected, menu_x, menu_y, selection_pending;
+    /* End in message selection: select the newest entry once loading ends. */
+    bool select_latest;
     int reactor_first[2], reactor_cursor, reactor_user;
     WINDOW *context_window;
     message_hit hits[2048];

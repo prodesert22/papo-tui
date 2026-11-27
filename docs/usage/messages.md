@@ -3,7 +3,8 @@
 ## Select a message
 
 Press **Ctrl+J** to select a message with a highlighted border. Use ↑/↓ to move
-between messages; older or newer pages load as needed. Use ←/→ to select
+between messages; older or newer pages load as needed. End selects the newest
+message and shows it at the bottom of the history. Use ←/→ to select
 media within the message, then Enter to open it. The border shows the selected
 media number. Press Esc or Ctrl+J to return to your previous focus. Closing the
 media viewer returns to the selected message.
