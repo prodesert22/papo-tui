@@ -406,6 +406,17 @@ def quality():
         raise SystemExit("Failed: " + ", ".join(failed))
 
 
+def zero_counters(directory):
+    """Coverage starts from nothing, as it does in a checkout GitHub has just made.
+
+    A program adds its counts to the ones its build tree already holds, so a tree kept between
+    runs reports every run since it was made: lines no test reaches any more stay covered, and
+    after enough runs a busy loop passes the count the report takes for a compiler defect.
+    """
+    for counters in Path(directory).rglob("*.gcda"):
+        counters.unlink()
+
+
 def inside(args):
     """Executed in the container, as the job's unprivileged user."""
     if args.job == "quality":
@@ -421,6 +432,8 @@ def inside(args):
         command += ["--test-jobs", str(RUNNER_CPUS)]
     if args.stage == "build":
         raise SystemExit(subprocess.run(command + ["--build-only"]).returncode)
+    if variant == "coverage":
+        zero_counters(build / variant)
     command += ["--test-only", *args.extra]
     if args.full and variant != "release":
         command += ["--full-instrumentation"]

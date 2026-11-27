@@ -245,6 +245,21 @@ class ContainerCommand(unittest.TestCase):
         with patch.object(ci.os, "cpu_count", return_value=2):
             self.assertIsNone(ci.cpu_set(0))
 
+    def test_a_coverage_run_starts_from_no_counts(self):
+        """A build tree kept between runs would add each run's counts to the last one's."""
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory) / "coverage"
+            objects = tree / "CMakeFiles/papo.dir/src"
+            objects.mkdir(parents=True)
+            for name in ("main.c.gcda", "main.c.gcno", "main.c.o"):
+                (objects / name).write_bytes(b"x")
+            (tree / "top.gcda").write_bytes(b"x")
+            ci.zero_counters(tree)
+            kept = sorted(path.name for path in tree.rglob("*") if path.is_file())
+            self.assertEqual(kept, ["main.c.gcno", "main.c.o"])
+            # A tree that was never built has nothing to zero.
+            ci.zero_counters(Path(directory) / "absent")
+
     @unittest.skipUnless(shutil.which("git"), "git is required")
     def test_worktree_objects_are_mounted_read_only(self):
         with tempfile.TemporaryDirectory() as directory:
