@@ -376,9 +376,17 @@ class MessageMutations(unittest.TestCase):
                 # that still show it are written as one.
                 beside = hyperlink_runs(terminal.output[written:])
                 self.assertTrue(beside)
-                for row, column, _, address, text in beside:
-                    self.assertEqual(address, url)
-                    self.assertIn(text, url)
+                # A redraw writes its runs from the top down. One that came
+                # before the selection framed the message wrote the link a row
+                # higher than it ends up: the screen shows the last redraw.
+                shown = []
+                for run in beside:
+                    self.assertEqual(run[3], url)
+                    self.assertIn(run[4], url)
+                    if shown and run[:2] <= shown[-1][:2]:
+                        shown = []
+                    shown.append(run)
+                for row, column, _, address, text in shown:
                     self.assertEqual(
                         terminal.screen.display[row][column : column + len(text)], text
                     )
