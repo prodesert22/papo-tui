@@ -52,6 +52,7 @@ typedef struct {
     bool open, applied, ptt_capture;
     int section, selection, focus;
     app_mode draft;
+    bool hardware;            /* The draft of this device's hardware acceleration. */
     language_choice language; /* Draft of this device's interface language. */
     audio_config audio, original_audio;
     voice_client *voice; /* Borrowed; the instance model outlives the modal. */

@@ -38,6 +38,7 @@ add_library(
     src/net/rate_limit.c
     src/net/realtime/websocket.c
     src/config/app_mode.c
+    src/config/hardware_acceleration.c
     src/config/player_volume.c
     src/config/audio.c
     src/config/key_binding.c

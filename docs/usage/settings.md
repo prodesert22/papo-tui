@@ -10,7 +10,7 @@ its sections:
 | Section | What it holds |
 | --- | --- |
 | **Perfil** (Profile) | Your nickname, status, description, avatar and banner on this server; see [Edit your own profile](profile-and-account.md#edit-your-own-profile) |
-| **Aparência** (Appearance) | The [application mode](application-modes.md), the [interface language](#interface-language) and the [theme and history display](#theme-and-history-display) |
+| **Aparência** (Appearance) | The [application mode](application-modes.md), the [interface language](#interface-language), [hardware acceleration](#hardware-acceleration) and the [theme and history display](#theme-and-history-display) |
 | **Notificações** (Notifications) | How the account is notified; see [Account notifications](notifications.md#account-notifications) |
 | **Áudio** (Audio) | Devices, volumes, microphone test and push-to-talk; see [Voice calls and audio settings](voice-calls.md) |
 | **Acessibilidade** (Accessibility) | Contrast, colors, symbols and other [accessibility](accessibility.md) choices |
@@ -49,11 +49,29 @@ as they appear in Portuguese, followed by their meaning in English, which is
 also what the English interface shows. On Windows, the titles of the native
 file dialogs stay in Portuguese.
 
+## Hardware acceleration
+
+Press **Ctrl+S** and go to **Aparência** (Appearance). **Aceleração por
+hardware** (Hardware acceleration), below the interface language, lets the
+graphics card decode the videos you play, which leaves the processor free. It
+is checked when the program is first used.
+
+The card is used only for the video formats it and its driver support: on
+Linux through VA-API, on Windows through Direct3D 11. For any other video, and
+for every video while the box is unchecked, the processor decodes. The picture
+is the same either way. Uncheck the box if videos show a damaged picture, or
+the program closes when one starts, on your computer.
+
+Change it with ←/→, Space, Enter or a click, then select **Salvar e aplicar**
+(Save and apply). The choice belongs to this device and serves from the next
+video you open.
+
 ## Theme and history display
 
 Press **Ctrl+S** and go to **Aparência** (Appearance). Below the
-[application modes](application-modes.md) and the interface language, which
-belong to this device, are the account's settings:
+[application modes](application-modes.md), the interface language and
+[hardware acceleration](#hardware-acceleration), which belong to this device,
+are the account's settings:
 
 - **Tema** (Theme): **Escuro** (Dark), **Claro** (Light) or **Sistema**
   (System). System uses the light theme when the terminal reports a light
@@ -77,7 +95,8 @@ the terminal's own settings.
 
 ## Where this device's settings are saved
 
-The application mode, the interface language, the audio settings, the
+The application mode, the interface language,
+[hardware acceleration](#hardware-acceleration), the audio settings, the
 [shortcuts](shortcuts.md), the [accessibility](accessibility.md) choices,
 the switches of [this device](notifications.md#this-device), the player volume, the request limits and the saved server
 profiles belong to this computer. They are kept in one file, `config.json`:

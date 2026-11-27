@@ -496,6 +496,65 @@ class AppModes(unittest.TestCase):
             finally:
                 self.assertTrue(t.close())
 
+    def test_hardware_acceleration_is_on_until_unchecked_and_reaches_the_player(self):
+        # Light draws the video with characters, so the player opens without a
+        # graphics protocol; what it was asked to decode with is in its diagnostics.
+        self.seed("light")
+        log = Path(self.root.name, "video.log")
+        self.environment["PAPO_VIDEO_DIAGNOSTICS"] = str(log)
+
+        def asked():
+            if not log.exists():
+                return []
+            lines = log.read_text(encoding="utf-8").splitlines()
+            return [line.split()[-1] for line in lines if " open hwdec " in line]
+
+        def cover():
+            return any("▶" in line and "Fixture" not in line for line in t.screen.display)
+
+        def saved():
+            return json.loads(self.config.read_text(encoding="utf-8"))
+
+        with self.helper.serve(media.MediaTerminal.video, "video/mp4") as server:
+            t = self.open(server)
+            try:
+                self.helper.wait(t, "Fixture")
+                self.wait(t, cover)
+                t.send("rascunho do vídeo\x1b\ue00a\n")
+                self.helper.wait(t, "Reproduzindo")
+                self.wait(t, lambda: asked() == ["auto-copy"])
+                t.send("\x1b")
+                self.helper.wait(t, "rascunho do vídeo")
+                # Aparência opens on the mode in use: the language and then the
+                # switch follow the three modes.
+                t.send("\x13")
+                self.helper.wait(t, "Configurações")
+                t.send("\x1bOC\t" + "\x1bOB" * 3)
+                self.helper.wait(t, "[x] Aceleração por hardware")
+                # The selected item says what it does.
+                self.helper.wait(t, "Usa a placa de vídeo para decodificar vídeos")
+                t.send(" ")
+                self.helper.wait(t, "[ ] Aceleração por hardware")
+                self.assertNotIn("hardware_acceleration", saved())
+                t.send("\t\n")
+                self.wait(t, lambda: saved().get("hardware_acceleration") is False)
+                self.assertEqual(saved()["version"], 17)
+                self.wait(t, lambda: "Configurações" not in "\n".join(t.screen.display))
+                # The next video opened is the processor's.
+                self.wait(t, cover)
+                t.send("\x1b\ue00a\n")
+                self.helper.wait(t, "Reproduzindo")
+                self.wait(t, lambda: asked() == ["auto-copy", "no"])
+                t.send("\x1b")
+                # The choice is this device's: it is there when Settings open again.
+                self.wait(t, lambda: "Reproduzindo" not in "\n".join(t.screen.display))
+                t.send("\x13")
+                self.helper.wait(t, "Configurações")
+                t.send("\x1bOC\t" + "\x1bOB" * 3)
+                self.helper.wait(t, "[ ] Aceleração por hardware")
+            finally:
+                self.assertTrue(t.close())
+
     def test_message_actions_and_reply_drafts_survive_settings_and_mode_changes(self):
         for mode, destination in (
             ("normal", "light"),
@@ -1237,7 +1296,7 @@ class AppModes(unittest.TestCase):
                 self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["version"], 1)
                 t.resize(24, 80)
                 self.choose(t, "ultralight")
-                self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["version"], 16)
+                self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["version"], 17)
             finally:
                 self.assertTrue(t.close())
 

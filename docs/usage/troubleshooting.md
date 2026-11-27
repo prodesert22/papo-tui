@@ -141,6 +141,10 @@
 - **Video plays without sound:** press `m` to unmute, raise the volume in the
   player and check the system's audio output. If no audio device is available,
   playback can continue without sound.
+- **Video shows a damaged picture, or the program closes when a video starts:**
+  uncheck **Aceleração por hardware** in Ctrl+S → Aparência, so that the
+  processor decodes instead of the graphics card; see
+  [Hardware acceleration](settings.md#hardware-acceleration).
 - **Audio plays without sound:** the same checks apply; the status line shows
   **Sem dispositivo de áudio** (No audio device) when the system offers no
   output. If the player shows **Áudio inválido ou codec indisponível.** (Invalid

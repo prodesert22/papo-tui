@@ -557,6 +557,17 @@ microphone packet gate and, every 2 seconds, the RTP statistics:
 ICE credentials, DTLS fingerprints, candidate addresses and connection
 addresses are removed. Keep these files under `build/`.
 
+### Video player diagnostics
+
+To see whether the graphics card decodes a video, set `PAPO_VIDEO_DIAGNOSTICS`
+to a file path, for example
+`PAPO_VIDEO_DIAGNOSTICS=build/video.log ./build/papo-tui`. On Linux the file is
+created with mode 0600. Each video opened adds `open hwdec auto-copy`, or
+`open hwdec no` when **Aceleração por hardware** is unchecked, and libmpv's
+answer follows as `decoder hwdec-current <name>`: `no` for the processor,
+otherwise the interface in use, such as `vaapi-copy` or `d3d11va-copy`. Nothing
+about what is played is recorded.
+
 ### Notification sounds
 
 The notification and call sounds are synthesized by `tools/sound_assets.py` and

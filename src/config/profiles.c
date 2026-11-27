@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "config/profiles.h"
+#include "config/hardware_acceleration.h"
 #include "config/profiles_storage.h"
 #include "model/text/translation.h"
 #include "net/auth/client.h"
@@ -136,6 +137,7 @@ static bool decode(profile_config *config, json_t *root)
     audio_config_default(&config->audio);
     accessibility_default(&config->accessibility);
     config->screen_share = (screen_share_config){.height = 1080, .framerate = 15, .cursor = true};
+    config->hardware_acceleration = true;
     if (!json_is_object(root) || !json_is_integer(json_object_get(root, "version")))
         return false;
     json_int_t version = json_integer_value(json_object_get(root, "version"));
@@ -157,7 +159,8 @@ static bool decode(profile_config *config, json_t *root)
                                        : version <= 13 ? 15U
                                        : version == 14 ? 16U
                                        : version == 15 ? 17U
-                                                       : 18U) ||
+                                       : version == 16 ? 18U
+                                                       : 19U) ||
             !json_is_number(rate) || !json_is_integer(burst) || json_integer_value(burst) <= 0 ||
             json_integer_value(burst) > UINT_MAX ||
             !net_rate_parameters_valid(json_number_value(rate),
@@ -237,6 +240,12 @@ static bool decode(profile_config *config, json_t *root)
                                   .framerate = (int)json_integer_value(framerate),
                                   .cursor = json_is_true(cursor)};
     }
+    if (version >= 17) {
+        json_t *hardware = json_object_get(root, "hardware_acceleration");
+        if (!json_is_boolean(hardware))
+            return false;
+        config->hardware_acceleration = json_is_true(hardware);
+    }
     json_t *array = json_object_get(root, "profiles");
     json_t *selected = json_object_get(root, "selected_profile");
     if (!json_is_array(array) || json_array_size(array) > PROFILE_LIMIT)
@@ -277,6 +286,8 @@ bool profiles_reload(profile_config *config)
     audio_config_default(&config->audio);
     accessibility_default(&config->accessibility);
     config->screen_share = (screen_share_config){.height = 1080, .framerate = 15, .cursor = true};
+    config->hardware_acceleration = true;
+    hardware_acceleration_set(true);
     config->player_volume = PLAYER_VOLUME_DEFAULT;
     player_volume_set(PLAYER_VOLUME_DEFAULT);
     if (!profiles_storage_open(config)) {
@@ -316,6 +327,7 @@ bool profiles_reload(profile_config *config)
         audio_config_default(&config->audio);
         memset(&config->shortcuts, 0, sizeof(config->shortcuts));
         accessibility_default(&config->accessibility);
+        config->hardware_acceleration = true;
         config->player_volume = PLAYER_VOLUME_DEFAULT;
         player_volume_set(PLAYER_VOLUME_DEFAULT);
         if (newer) {
@@ -333,6 +345,7 @@ bool profiles_reload(profile_config *config)
     }
     config->writable = config->existed = true;
     player_volume_set(config->player_volume);
+    hardware_acceleration_set(config->hardware_acceleration);
     if (!net_rate_configure(config->requests_per_second, config->request_burst))
         return error(
             config,
@@ -387,7 +400,7 @@ static bool save_locked(profile_config *config)
     json_t *selection = *config->selected ? json_string(config->selected) : json_null();
     json_t *root =
         selection
-            ? json_pack("{s:i,s:O,s:O,s:f,s:I,s:b,s:b,s:b,s:s,s:s,s:b,s:i,s:b,s:b}", "version",
+            ? json_pack("{s:i,s:O,s:O,s:f,s:I,s:b,s:b,s:b,s:s,s:s,s:b,s:i,s:b,s:b,s:b}", "version",
                         PROFILE_FILE_VERSION, "profiles", array, "selected_profile", selection,
                         "requests_per_second", config->requests_per_second, "request_burst",
                         (json_int_t)config->request_burst, "desktop_notifications",
@@ -397,7 +410,8 @@ static bool save_locked(profile_config *config)
                         "language", language_choice_name(config->language), "members_by_status",
                         config->members_by_status, "player_volume",
                         (json_int_t)config->player_volume, "update_check", config->update_check,
-                        "update_prereleases", config->update_prereleases)
+                        "update_prereleases", config->update_prereleases, "hardware_acceleration",
+                        config->hardware_acceleration)
             : NULL;
     json_decref(selection);
     json_decref(array);
@@ -625,7 +639,8 @@ bool profiles_set_mode(profile_config *config, app_mode mode)
 }
 
 bool profiles_set_settings(profile_config *config, app_mode mode, language_choice language,
-                           const audio_config *audio, const keymap_overrides *shortcuts,
+                           bool hardware_acceleration, const audio_config *audio,
+                           const keymap_overrides *shortcuts,
                            const accessibility_config *accessibility)
 {
     if (mode < APP_MODE_NORMAL || mode > APP_MODE_ULTRALIGHT || language < LANGUAGE_SYSTEM ||
@@ -640,12 +655,16 @@ bool profiles_set_settings(profile_config *config, app_mode mode, language_choic
         return false;
     copy->mode = mode;
     copy->language = language;
+    copy->hardware_acceleration = hardware_acceleration;
     copy->audio = *audio;
     if (shortcuts)
         copy->shortcuts = *shortcuts;
     if (accessibility)
         copy->accessibility = *accessibility;
-    return commit(config, copy);
+    if (!commit(config, copy))
+        return false;
+    hardware_acceleration_set(hardware_acceleration);
+    return true;
 }
 
 bool profiles_set_shortcuts(profile_config *config, const keymap_overrides *shortcuts)

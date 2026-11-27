@@ -23,7 +23,7 @@ typedef struct {
 } server_profile;
 
 /* Newest format of the configuration file: the one written, and the last one read. */
-#define PROFILE_FILE_VERSION 16
+#define PROFILE_FILE_VERSION 17
 /* How the last load found the configuration file. Only PROFILE_FILE_READY may be saved over. */
 typedef enum {
     PROFILE_FILE_READY,       /* Loaded, or absent until the first save. */
@@ -59,6 +59,8 @@ typedef struct profile_config {
     bool update_prereleases;
     audio_config audio;
     screen_share_config screen_share;
+    /* The graphics card may decode video (config/hardware_acceleration.h). */
+    bool hardware_acceleration;
     /* Command keys that differ from the defaults (config/keymap.h). */
     keymap_overrides shortcuts;
     accessibility_config accessibility;
@@ -80,7 +82,8 @@ bool profiles_set_mode(profile_config *config, app_mode mode);
 /* Saves this device's settings in one write; shortcuts and accessibility may
  * be NULL to keep them. */
 bool profiles_set_settings(profile_config *config, app_mode mode, language_choice language,
-                           const audio_config *audio, const keymap_overrides *shortcuts,
+                           bool hardware_acceleration, const audio_config *audio,
+                           const keymap_overrides *shortcuts,
                            const accessibility_config *accessibility);
 /* Saves the command keys that differ from the defaults; ids this build does
  * not know are the caller's to keep (keymap_table_to_overrides). */

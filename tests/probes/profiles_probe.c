@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "config/hardware_acceleration.h"
 #include "config/profiles.h"
 #include "net/auth/client.h"
 #include "net/rate_limit.h"
@@ -135,7 +136,12 @@ int main(int argc, char **argv)
     } else if (strcmp(mode, "language") == 0 && argc == 3) {
         language_choice selected;
         ok = language_choice_parse(argv[2], &selected) &&
-             profiles_set_settings(config, config->mode, selected, &config->audio, NULL, NULL);
+             profiles_set_settings(config, config->mode, selected, config->hardware_acceleration,
+                                   &config->audio, NULL, NULL);
+    } else if (strcmp(mode, "hardware") == 0 && argc == 3) {
+        ok = (!strcmp(argv[2], "true") || !strcmp(argv[2], "false")) &&
+             profiles_set_settings(config, config->mode, config->language,
+                                   strcmp(argv[2], "true") == 0, &config->audio, NULL, NULL);
     } else if (strcmp(mode, "member-grouping") == 0 && argc == 3) {
         ok = (!strcmp(argv[2], "role") || !strcmp(argv[2], "status")) &&
              profiles_set_member_grouping(config, !strcmp(argv[2], "status"));
@@ -169,8 +175,8 @@ int main(int argc, char **argv)
         json_t *object = json_loads(argv[2], 0, &error);
         accessibility_config chosen;
         ok = accessibility_decode(&chosen, object, 13) &&
-             profiles_set_settings(config, config->mode, config->language, &config->audio, NULL,
-                                   &chosen);
+             profiles_set_settings(config, config->mode, config->language,
+                                   config->hardware_acceleration, &config->audio, NULL, &chosen);
         json_decref(object);
     } else if (strcmp(mode, "shortcuts") == 0 && argc == 3) {
         json_error_t error;
@@ -253,6 +259,11 @@ int main(int argc, char **argv)
         json_object_set_new(result, "update_check", json_boolean(config->update_check));
     if (result)
         json_object_set_new(result, "update_prereleases", json_boolean(config->update_prereleases));
+    /* The setting as saved and as the rest of the program reads it. */
+    if (result)
+        json_object_set_new(result, "hardware_acceleration",
+                            json_pack("{s:b,s:b}", "saved", config->hardware_acceleration,
+                                      "applied", hardware_acceleration_get()));
     if (result)
         json_object_set_new(result, "screen_share",
                             json_pack("{s:i,s:i,s:b}", "height", config->screen_share.height,

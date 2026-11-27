@@ -7191,6 +7191,10 @@ msgstr "A password change is already in progress."
 msgid "Unicode"
 msgstr "Unicode"
 
+#: src/ui/components/settings.c
+msgid "Usa a placa de vídeo para decodificar vídeos quando ela suporta o formato; sem suporte, ou desmarcada, o processador faz esse trabalho. Vale neste computador, a partir do próximo vídeo aberto."
+msgstr "Uses the graphics card to decode videos when it supports the format; without support, or unchecked, the processor does that work. Applies to this computer, from the next video opened."
+
 #: src/ui/components/help.c
 msgid "Usar o perfil e voltar ao login"
 msgstr "Use the profile and return to the login"
@@ -7494,6 +7498,10 @@ msgstr "[ ] Sounds on this device"
 #: src/ui/components/updates.c
 msgid "[%c] Aceitar versões beta"
 msgstr "[%c] Accept beta versions"
+
+#: src/ui/components/settings.c
+msgid "[%c] Aceleração por hardware"
+msgstr "[%c] Hardware acceleration"
 
 #: src/ui/screens/message_browser.c
 msgid "[%c] Contém link"

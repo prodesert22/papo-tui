@@ -3,6 +3,7 @@
 #endif
 #include "ui/media/media.h"
 #include "config/app_mode.h"
+#include "config/hardware_acceleration.h"
 #include "config/player_volume.h"
 #include "model/text/translation.h"
 #include "net/clock.h"
@@ -233,7 +234,7 @@ static void *worker(void *context)
                 current = next;
                 force_frame = true;
                 api = media_video_backend();
-                player = api ? api->open(current.path) : NULL;
+                player = api ? api->open(current.path, hardware_acceleration_get()) : NULL;
                 if (!player) {
                     graphics_image empty = {0};
                     publish(v, current.token, &empty, NULL,
