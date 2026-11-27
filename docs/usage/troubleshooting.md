@@ -176,6 +176,11 @@
 - **A live screen stops moving:** a menu, popup or dialog is open over it; the
   screen continues when it closes. On Sixel and iTerm2 terminals, live screens
   update a few times a second.
+- **A live screen moves in jumps:** you see the fewest of the pictures a
+  second the member chose in **Quadros por segundo** (Frames per second), what
+  their computer captures and encodes, and what your terminal draws: about 20
+  on Kitty, 8 on Chafa and 4 on Sixel and iTerm2. A desktop sends a new
+  picture only when something on the screen changes.
 - **A live screen is hard to read:** on Kitty terminals the picture has as
   many pixels as its area, so enlarge the window or reduce the font size to
   see more detail; the member's **Qualidade** (Quality) choice, 720p or 1080p,

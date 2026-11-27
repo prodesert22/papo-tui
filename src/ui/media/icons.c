@@ -551,7 +551,7 @@ bool icons_member_picture(icon_view *v, const char *id, bool banner, const char 
     return offer(v, resource, request, y, x, 0, 0, 0);
 }
 static bool picture_request(icon_view *v, media_resource *resource, int columns, int rows, int pair,
-                            image_decode_request *request)
+                            bool stretch, image_decode_request *request)
 {
     graphics_terminal terminal = graphics_terminal_get();
     if (!v || !resource || !terminal.supported || app_mode_get() == APP_MODE_ULTRALIGHT ||
@@ -563,24 +563,26 @@ static bool picture_request(icon_view *v, media_resource *resource, int columns,
                                       .center = true,
                                       .matte = true,
                                       .background = background(pair),
-                                      .max_side = 4096};
+                                      .max_side = 4096,
+                                      .stretch = stretch};
     return true;
 }
 bool icons_resource_picture(icon_view *v, media_resource *resource, const char *scope, int y, int x,
-                            int columns, int rows, int pair)
+                            int columns, int rows, int pair, bool stretch)
 {
     image_decode_request request;
-    if (!picture_request(v, resource, columns, rows, pair, &request))
+    if (!picture_request(v, resource, columns, rows, pair, stretch, &request))
         return false;
     /* The caller keeps its reference; the placement takes one for the frame. */
     media_resource_ref(resource);
     icons_scope(v, scope, 0);
     return offer(v, resource, request, y, x, 0, 0, 0);
 }
-bool icons_resource_prepare(icon_view *v, media_resource *resource, int columns, int rows, int pair)
+bool icons_resource_prepare(icon_view *v, media_resource *resource, int columns, int rows, int pair,
+                            bool stretch)
 {
     image_decode_request request;
-    if (!picture_request(v, resource, columns, rows, pair, &request))
+    if (!picture_request(v, resource, columns, rows, pair, stretch, &request))
         return false;
     uint64_t now = 0;
     net_now_ms(&now);

@@ -63,6 +63,18 @@ class Cache(unittest.TestCase):
             self.assertEqual(list(Path(directory).iterdir()), [path])
             self.assertTrue(all(not r[2] for r in server.requests if "/webhooks/" in r[1]))
 
+    def test_a_picture_the_terminal_enlarges_goes_as_it_is_with_the_cells_it_fills(self):
+        with HistoryMock(count=1) as server, tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [BINARY, server.url, "stretch"],
+                env=dict(os.environ, TMPDIR=directory),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(json.loads(result.stdout)["stretch"])
+
     def test_live_pictures_replaced_while_painted_leave_no_memory_behind(self):
         with HistoryMock(count=1) as server, tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(

@@ -497,6 +497,73 @@ static void pixels_test(media_cache *cache)
     puts("{\"pixels\":true,\"decodes\":0,\"requests\":0,\"encodes\":1,\"kept_under_pressure\":"
          "true}");
 }
+/* A picture the terminal enlarges: the raster goes as it is, with the cells
+ * of the area it fills, and a piece cut from it takes its share of both. */
+static const graphics_image *encoded(media_cache *cache, media_resource *r,
+                                     image_decode_request image)
+{
+    const graphics_image *out = NULL;
+    for (int n = 0; n < 10000 && !out; ++n) {
+        media_cache_begin(cache);
+        media_resource_use_image(r, false, false);
+        media_cache_poll(cache, now_ms());
+        out = media_resource_image(r, false, image, now_ms());
+        bounds();
+        if (!out)
+            pause_tick();
+    }
+    return out;
+}
+static void stretch_test(media_cache *cache)
+{
+    enum { WIDTH = 960, HEIGHT = 540 };
+    static unsigned char rgb[WIDTH * HEIGHT * 3];
+    for (size_t i = 0; i < sizeof(rgb); ++i)
+        rgb[i] = (unsigned char)(i * 7);
+    media_resource *r = media_cache_pixels(cache, rgb, WIDTH, HEIGHT);
+    assert(r);
+    /* An area of 240x68 cells of 8x16 pixels: twice the picture each way. */
+    image_decode_request area = request(1920);
+    area.height = 1088;
+    area.native = false;
+    area.center = area.matte = true;
+    area.stretch = true;
+    const graphics_image *whole = encoded(cache, r, area);
+    assert(whole && whole->width == WIDTH && whole->height == HEIGHT);
+    assert(whole->columns == 240 && whole->rows == 68);
+    /* Without it the same request is a picture of the area's own pixels. */
+    image_decode_request enlarged = area;
+    enlarged.stretch = false;
+    const graphics_image *large = encoded(cache, r, enlarged);
+    assert(large && large->width == 1920 && large->height == 1088);
+    assert(large->columns == 240 && large->rows == 68);
+    /* The right half below the first quarter: its share of raster and cells. */
+    image_decode_request piece = area;
+    piece.region = true;
+    piece.left = 120 * 8;
+    piece.top = 17 * 16;
+    const graphics_image *part = encoded(cache, r, piece);
+    assert(part && part->width == WIDTH / 2 && part->height == HEIGHT - HEIGHT / 4);
+    assert(part->columns == 120 && part->rows == 51);
+    /* An area of a 4K window is no more work: the raster is the same. */
+    image_decode_request huge = area;
+    huge.width = 3840;
+    huge.height = 2160;
+    const graphics_image *spread = encoded(cache, r, huge);
+    assert(spread && spread->width == WIDTH && spread->height == HEIGHT);
+    assert(spread->columns == 480 && spread->rows == 135);
+    /* Other terminals cannot enlarge: the flag changes nothing for them. */
+    image_decode_request sixel = area;
+    sixel.terminal.protocol = GRAPHICS_SIXEL;
+    const graphics_image *written = encoded(cache, r, sixel);
+    assert(written && written->width == 1920 && written->height == 1088);
+    media_cache_stats stats;
+    media_cache_get_stats(&stats);
+    printf("{\"stretch\":true,\"encodes\":%llu}\n", (unsigned long long)stats.encodes);
+    media_resource_release(r);
+    media_cache_get_stats(&stats);
+    assert(!stats.objects && !stats.memory);
+}
 /* A live screen: each picture replaces the last while that one is still
  * painted, so something other than the view holds it when it is dropped. It
  * must leave with that last holder: a few seconds of pictures are more than
@@ -563,6 +630,12 @@ int main(int argc, char **argv)
     assert(c);
     if (!strcmp(argv[2], "pixels")) {
         pixels_test(c);
+        media_cache_destroy(c);
+        auth_destroy(a);
+        goto finished;
+    }
+    if (!strcmp(argv[2], "stretch")) {
+        stretch_test(c);
         media_cache_destroy(c);
         auth_destroy(a);
         goto finished;

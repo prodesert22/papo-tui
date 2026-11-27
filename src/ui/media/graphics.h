@@ -96,6 +96,8 @@ void graphics_image_place_id(const graphics_image *image, uint32_t placement_id,
 void graphics_image_place(const graphics_image *image, int y, int x, int top, int bottom);
 /* Kitty scales the source raster to its display cell rectangle. */
 void graphics_image_place_scaled(const graphics_image *image, int y, int x);
+void graphics_image_place_scaled_id(const graphics_image *image, uint32_t placement_id, int y,
+                                    int x);
 /* Prepare after window composition, before doupdate; flush afterwards. */
 /* Stable occurrence ID allows one encoded image at multiple locations. */
 void graphics_frame_prepare(void);

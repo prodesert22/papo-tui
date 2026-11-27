@@ -108,10 +108,11 @@ come; Papo TUI keeps trying while the screen is open.
 | ↓ or Tab | Reach the buttons: **[▦ Grade]**, **[◀]** and **[▶]**, **[🎧 Áudio da tela]**, the microphone and audio buttons and **[Sair da chamada]** |
 
 Kitty terminals draw the screen with as many pixels as its area has, up to
-1920×1080, so small text stays readable in a large window, and show up to
-about 15 pictures a second. Sixel and iTerm2 terminals show a smaller picture,
-up to 640×360, enlarged to the area, about 4 times a second, and Chafa about
-8, because each picture is sent to the terminal again. While a menu, popup or dialog is open over it, the screen stops
+1920×1080, so small text stays readable, and enlarge it themselves in a
+window larger than that; they show up to about 20 pictures a second. Sixel and
+iTerm2 terminals show a smaller picture, up to 640×360, enlarged to the area,
+about 4 times a second, and Chafa about 8, because each picture is sent to the
+terminal again. While a menu, popup or dialog is open over it, the screen stops
 on its last picture, drawn around that panel, and continues when it closes.
 Going back to the grid, switching to the chat or leaving the call stops
 watching, and the last picture becomes the screen's thumbnail. When the member

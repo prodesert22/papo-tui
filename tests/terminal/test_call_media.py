@@ -307,6 +307,71 @@ class CallMedia(unittest.TestCase):
         t.read(1.2)
         self.assertEqual(self.live_changes(t, protocol), before, self.screen(t))
 
+    def test_a_live_screen_in_a_large_window_is_enlarged_by_the_terminal(self):
+        with RealtimeMock() as server:
+            helper = media.MediaTerminal()
+            helper.include_icons = True
+            # 330x150 cells of 8x16 pixels: an area larger than a 1080p frame.
+            t = self.open(helper, server, "kitty", size=(150, 330))
+            try:
+                self.settled(t, lambda: len(self.tracks(server)) >= 4)
+                t.send("\r")
+                self.wait(t, "1/2")
+                self.assert_updates(t, "kitty")
+                stream = t.stream
+
+                def live():
+                    """The placement of the live picture: the largest one on screen."""
+                    current = {}
+                    for header, position in zip(stream.placements, stream.placement_positions):
+                        current[(int(header[b"i"]), int(header[b"p"]))] = (header, *position)
+                    shown = [v for k, v in current.items() if k in stream.live_placements]
+                    return max(shown, key=lambda v: int(v[0][b"c"]) * int(v[0][b"r"]))
+
+                header, _, _ = live()
+                columns, rows = int(header[b"c"]), int(header[b"r"])
+                self.assertGreater(columns * 8, 1920)
+                raster = next(
+                    h for h, _ in reversed(stream.kitty_frames) if int(h[b"i"]) == int(header[b"i"])
+                )
+                width, height = int(raster[b"s"]), int(raster[b"v"])
+                # The frame goes as it is, no larger than what is sent in a
+                # call, and the terminal spreads all of it over the area.
+                self.assertLessEqual((width, height), (1920, 1080))
+                self.assertLessEqual(height, 1080)
+                self.assertLess(width * height, columns * 8 * rows * 16)
+                self.assertEqual((int(header[b"w"]), int(header[b"h"])), (width, height))
+                self.assertAlmostEqual(width / height, columns * 8 / (rows * 16), delta=0.02)
+                # A panel over it: the picture stops, cut around the panel in
+                # pieces that the terminal enlarges as well.
+                t.send("\x04")
+                self.wait(t, "Notificações")
+                self.settled(t, lambda: len(self.thumbnail_placements(t)) > 1)
+                self.settled(t, lambda: self.uncovered(t, self.thumbnail_placements(t)))
+                top, left, bottom, right = self.card(t, "Notificações")
+                pieces = self.thumbnail_placements(t)
+                for y, x, piece_rows, piece_columns in pieces:
+                    self.assertFalse(
+                        y <= bottom
+                        and y + piece_rows > top
+                        and x <= right
+                        and x + piece_columns > left,
+                        (pieces, (top, left, bottom, right)),
+                    )
+                # Together they are the area less what the panel covers.
+                covered = (bottom - top + 1) * (right - left + 1)
+                self.assertEqual(
+                    sum(r * c for _, _, r, c in pieces), columns * rows - covered, pieces
+                )
+                self.assert_frozen(t, "kitty")
+                t.send("\x1b")
+                self.settled(t, lambda: "Notificações" not in self.screen(t))
+                self.assert_updates(t, "kitty")
+            finally:
+                self.assertTrue(t.close())
+                helper.doCleanups()
+                helper.tearDown()
+
     def test_a_shared_screen_plays_live_switches_and_freezes_under_panels(self):
         for protocol in protocols("kitty", "sixel", "iterm2", "chafa", "light"):
             with self.subTest(protocol=protocol), RealtimeMock() as server:

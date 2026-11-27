@@ -217,6 +217,7 @@ add_executable(
     src/ui/media/media_backend.c
     src/ui/media/backend_module.c
     src/ui/media/graphics_encode.c
+    src/ui/media/kitty_encode.c
     src/ui/media/graphics_buffer.c
     src/ui/media/sixel_encode.c
     src/ui/media/image_decode.c
@@ -260,6 +261,7 @@ add_library(
     src/ui/media/media_service.c
     src/ui/media/media_wire.c
     src/ui/media/graphics_buffer.c
+    src/ui/media/kitty_encode.c
     src/ui/media/media_layout.c
     src/ui/media/message_time.c
     src/ui/media/emoji_image.c

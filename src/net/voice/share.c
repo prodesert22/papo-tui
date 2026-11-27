@@ -320,8 +320,11 @@ static bool start(voice_audio *a, const voice_share_request *r, int codec)
               * times the frames that are sent on. */
              "%s ! queue max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
              "videorate drop-only=true ! video/x-raw,framerate=%d/1 ! "
-             /* Lanczos: a monitor larger than what is sent keeps its text. */
-             "videoconvertscale add-borders=true method=lanczos ! "
+             /* Lanczos: a monitor larger than what is sent keeps its text. On
+              * several threads: one alone converts a 4K frame about thirty
+              * times a second with nothing else running, and fewer beside
+              * the encoder. */
+             "videoconvertscale add-borders=true method=lanczos n-threads=%d ! "
              "video/x-raw,format=I420,width=%d,height=%d,pixel-aspect-ratio=1/1 ! "
              "tee name=split "
              "split. ! queue max-size-buffers=2 max-size-bytes=0 max-size-time=0 "
@@ -331,7 +334,8 @@ static bool start(voice_audio *a, const voice_share_request *r, int codec)
              "leaky=downstream ! videorate drop-only=true max-rate=1 ! "
              "videoconvertscale add-borders=true ! video/x-raw,format=RGB,width=%d,height=%d ! "
              "appsink name=preview max-buffers=1 drop=true sync=false enable-last-sample=false",
-             input, framerate, width, height, PREVIEW_WIDTH, preview_height);
+             input, framerate, CLAMP((int)g_get_num_processors(), 1, 4), width, height,
+             PREVIEW_WIDTH, preview_height);
     if (!make_branch(a, codec, width, height, framerate))
         return false;
     GError *error = NULL;

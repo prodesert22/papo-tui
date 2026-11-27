@@ -377,8 +377,9 @@ bool voice_video_pad(voice_audio *a, GstPad *pad)
              "rtpvp%ddepay name=depay ! vp%ddec ! videoconvertscale "
              /* Lanczos: the two-tap default smears a screen's small text when
               * the picture is not shown at the size it was sent. */
-             "add-borders=true method=lanczos ! capsfilter name=size ! appsink name=frames",
-             codec, codec);
+             "add-borders=true method=lanczos n-threads=%d ! capsfilter name=size ! "
+             "appsink name=frames",
+             codec, codec, CLAMP((int)g_get_num_processors(), 1, 4));
     GError *error = NULL;
     GstElement *branch = gst_parse_bin_from_description(description, true, &error);
     if (error) {

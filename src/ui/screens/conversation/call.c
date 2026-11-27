@@ -218,6 +218,22 @@ static bool sharer(view *ui, const char *user)
     return *user && strcmp(user, self_id(ui)) &&
            voice_screen_sharing(history_voice(ui->model), open_channel(ui), user) == 1;
 }
+/* Whether the terminal may enlarge a picture over the screen's area: Kitty
+ * does it without the picture being sent at the area's size, which in a large
+ * window is several times a 1080p frame, each frame. Only a picture of the
+ * area's own proportion is given to it, as the frames asked for at this size
+ * are; one from before a resize is letterboxed here instead. */
+static bool stretches(const view *ui, media_resource *picture)
+{
+    graphics_terminal terminal = graphics_terminal_get();
+    int width = 0, height = 0;
+    if (terminal.protocol != GRAPHICS_KITTY ||
+        !media_resource_dimensions(picture, false, &width, &height) || width < 1 || height < 1)
+        return false;
+    long area_width = (long)MAX(1, ui->call_live_columns) * MAX(1, terminal.cell_width),
+         area_height = (long)MAX(1, ui->call_live_rows) * MAX(1, terminal.cell_height);
+    return labs(area_height * width / area_width - height) <= 2;
+}
 /* The pictures of a screen are the view's own, outside the media cache: the
  * one shown and the one being encoded to take its place. */
 static void live_drop(view *ui)
@@ -749,7 +765,8 @@ static void draw_tile(view *ui, size_t index, int y, int x, int background)
     if (shot && shot->image && app_mode_get() != APP_MODE_ULTRALIGHT) {
         snprintf(scope, sizeof(scope), "call-screen:%s", user);
         icons_resource_picture(ui->icons, shot->image, scope, getbegy(w) + y + 1,
-                               getbegx(w) + x + 1, picture_columns, picture_rows, background);
+                               getbegx(w) + x + 1, picture_columns, picture_rows, background,
+                               false);
     } else if (sharing) {
         /* Screens show as a label until thumbnails arrive. */
         const char *badge = icon(true, "💻", "💻", "▶", "▶", "[>]", "[>]");
@@ -827,7 +844,8 @@ static void draw_live(view *ui, int background, bool focused)
     if (ui->call_live_shown && app_mode_get() != APP_MODE_ULTRALIGHT) {
         icons_resource_picture(ui->icons, ui->call_live_shown, "call-live",
                                getbegy(w) + ui->call_live_top, getbegx(w) + 1,
-                               ui->call_live_columns, ui->call_live_rows, background);
+                               ui->call_live_columns, ui->call_live_rows, background,
+                               stretches(ui, ui->call_live_shown));
         return;
     }
     const char *text = state == VOICE_WATCH_FAILED
@@ -1177,7 +1195,7 @@ static uint64_t live_interval(void)
     /* Kitty moves pictures cheaply; Sixel and iTerm2 send every pixel again. */
     switch (graphics_terminal_get().protocol) {
     case GRAPHICS_KITTY:
-        return 66;
+        return 33;
     case GRAPHICS_CHAFA:
     case GRAPHICS_TEXT:
         return 125;
@@ -1217,7 +1235,7 @@ static bool live_poll(view *ui, voice_client *call, uint64_t now)
     /* Under a panel the shown frame stays: it is the one cut around the panel. */
     if (ui->call_live_next && !covered(ui) &&
         icons_resource_prepare(ui->icons, ui->call_live_next, ui->call_live_columns,
-                               ui->call_live_rows, pair)) {
+                               ui->call_live_rows, pair, stretches(ui, ui->call_live_next))) {
         media_resource_release(ui->call_live_shown);
         ui->call_live_shown = ui->call_live_next;
         ui->call_live_next = NULL;
@@ -1231,7 +1249,7 @@ static bool live_poll(view *ui, voice_client *call, uint64_t now)
             ui->call_live_due = now + live_interval();
             if (ui->call_live_next)
                 icons_resource_prepare(ui->icons, ui->call_live_next, ui->call_live_columns,
-                                       ui->call_live_rows, pair);
+                                       ui->call_live_rows, pair, stretches(ui, ui->call_live_next));
         }
         voice_frame_free(frame);
     }

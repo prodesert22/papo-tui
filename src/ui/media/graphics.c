@@ -486,8 +486,13 @@ void graphics_image_place_id(const graphics_image *image, uint32_t placement_id,
 }
 void graphics_image_place_scaled(const graphics_image *image, int y, int x)
 {
+    graphics_image_place_scaled_id(image, image ? image->id : 0, y, x);
+}
+void graphics_image_place_scaled_id(const graphics_image *image, uint32_t placement_id, int y,
+                                    int x)
+{
     if (image && image->protocol == GRAPHICS_KITTY)
-        place_image(image, image->id, y, x, 0, 0, true);
+        place_image(image, placement_id, y, x, 0, 0, true);
 }
 
 static bool same_cell(const cchar_t *a, const cchar_t *b)

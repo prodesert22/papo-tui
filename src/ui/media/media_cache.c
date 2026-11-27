@@ -6,6 +6,7 @@
 #include "net/clock.h"
 #include "platform/runtime.h"
 #include "ui/media/emoji_image.h"
+#include "ui/media/kitty_encode.h"
 #include "ui/media/media_backend.h"
 #include "ui/media/media_process.h"
 #include "ui/media/media_service.h"
@@ -228,6 +229,60 @@ static bool cancelled(void *context)
 {
     return atomic_load(&((task *)context)->cancelled);
 }
+/* A picture the terminal enlarges goes as the raster it is, so encoding it is
+ * compressing pixels the cache already holds: done here, on its own threads.
+ * A frame of a watched screen is megabytes that would otherwise cross to the
+ * media process and back several times a second. A region is its share of the
+ * raster, in the request's proportion. False for what only the media process
+ * encodes, such as a raster with transparency. */
+static bool encode_stretched(const image_decode_request *request, graphics_image *out)
+{
+    static atomic_uint_fast64_t next_revision = 1;
+    memset(out, 0, sizeof(*out));
+    const animation *a = request->animation;
+    int w = request->width, h = request->height;
+    int cell_w = request->terminal.cell_width, cell_h = request->terminal.cell_height;
+    int left = request->region ? request->left : 0, right = request->region ? request->right : 0,
+        top = request->region ? request->top : 0, bottom = request->region ? request->bottom : 0;
+    if (!a || request->frame >= a->count || a->rgba[request->frame] || w < 1 || h < 1 ||
+        cell_w < 1 || cell_h < 1 || left < 0 || right < 0 || top < 0 || bottom < 0 ||
+        left + right >= w || top + bottom >= h)
+        return false;
+    int x0 = (int)((int64_t)left * a->width / w), x1 = (int)((int64_t)(w - right) * a->width / w),
+        y0 = (int)((int64_t)top * a->height / h), y1 = (int)((int64_t)(h - bottom) * a->height / h);
+    x1 = x1 > x0 ? x1 : x0 + 1;
+    y1 = y1 > y0 ? y1 : y0 + 1;
+    if (x1 > a->width || y1 > a->height || !graphics_image_capacity(x1 - x0, y1 - y0))
+        return false;
+    int width = x1 - x0, height = y1 - y0;
+    const unsigned char *pixels = a->pixels[request->frame] + (size_t)y0 * a->width * 3U;
+    unsigned char *packed = NULL;
+    if (width != a->width) {
+        packed = malloc((size_t)width * height * 3U + IMAGE_PIXEL_PADDING);
+        if (!packed)
+            return false;
+        for (int row = 0; row < height; ++row)
+            memcpy(packed + (size_t)row * width * 3U,
+                   pixels + ((size_t)row * a->width + (size_t)x0) * 3U, (size_t)width * 3U);
+        pixels = packed;
+    }
+    out->protocol = GRAPHICS_KITTY;
+    out->id = request->image_id;
+    out->revision = atomic_fetch_add(&next_revision, 1);
+    out->width = width;
+    out->height = height;
+    out->cell_width = cell_w;
+    out->cell_height = cell_h;
+    out->columns = (w - left - right + cell_w - 1) / cell_w;
+    out->rows = (h - top - bottom + cell_h - 1) / cell_h;
+    out->source_width = a->source_width;
+    out->source_height = a->source_height;
+    bool ok = graphics_kitty_compress(pixels, 3, out);
+    free(packed);
+    if (!ok)
+        memset(out, 0, sizeof(*out));
+    return ok;
+}
 static bool hash_blob(task *t, blob *b)
 {
     FILE *f = fopen(b->path, "rb");
@@ -368,7 +423,11 @@ static void worker(gpointer data, gpointer unused)
         } else if (t->glyph) {
             t->ok = emoji_image_encode_request(t->glyph, &t->request, &t->image);
         } else {
-            t->ok = image_encode_frame(&t->request, &t->image);
+            /* What cannot be compressed here goes to the media process, which
+             * encodes it at the area's size: slower, and shown the same. */
+            t->ok = (t->request.stretch && t->request.terminal.protocol == GRAPHICS_KITTY &&
+                     encode_stretched(&t->request, &t->image)) ||
+                    image_encode_frame(&t->request, &t->image);
         }
     }
     atomic_fetch_sub(&workers, 1);
@@ -1325,7 +1384,8 @@ static bool equal_request(const image_decode_request *a, const image_decode_requ
            a->cover == b->cover && a->center == b->center && a->matte == b->matte &&
            a->background == b->background && a->first_frame == b->first_frame && a->top == b->top &&
            a->bottom == b->bottom && a->left == b->left && a->right == b->right &&
-           a->region == b->region && a->terminal.protocol == b->terminal.protocol &&
+           a->region == b->region && a->stretch == b->stretch &&
+           a->terminal.protocol == b->terminal.protocol &&
            a->terminal.cell_width == b->terminal.cell_width &&
            a->terminal.cell_height == b->terminal.cell_height;
 }
@@ -1503,11 +1563,19 @@ const graphics_image *media_resource_image(media_resource *r, bool author,
     }
     size_t frame = request.first_frame ? 0 : animation_frame_at(o->frames, o->epoch, now);
     if (!o->job && !enlarge && !v->job && !v->failed && (!v->image.data || frame != v->frame)) {
-        size_t workspace = (size_t)request.width * request.height * 7 + IMAGE_PIXEL_PADDING * 2;
+        /* The workers hold rasters of the size they encode: the area's for a
+         * picture fitted to it, the picture's own when the terminal enlarges
+         * it, which needs no scaled copy either. */
+        bool stretched =
+            request.stretch && request.terminal.protocol == GRAPHICS_KITTY && o->frames;
+        int raster_width = stretched ? o->frames->width : request.width,
+            raster_height = stretched ? o->frames->height : request.height;
+        size_t raster = (size_t)raster_width * raster_height;
+        size_t workspace = stretched ? IMAGE_PIXEL_PADDING : raster * 7 + IMAGE_PIXEL_PADDING * 2;
         if (request.terminal.protocol == GRAPHICS_KITTY)
-            workspace += (size_t)request.width * request.height * 3 + 64U * 1024U;
+            workspace += raster * 3 + 64U * 1024U;
         if (request.region && (request.left || request.right))
-            workspace += (size_t)request.width * request.height * 3 + IMAGE_PIXEL_PADDING;
+            workspace += raster * 3 + IMAGE_PIXEL_PADDING;
         if (request.play_badge) /* The marked copy of the canvas. */
             workspace += (size_t)request.width * request.height * 4 + IMAGE_PIXEL_PADDING;
         if (o->frames && request.cover) {
@@ -1520,7 +1588,7 @@ const graphics_image *media_resource_image(media_resource *r, bool author,
             workspace += (size_t)pixels * 4;
         }
         task *t =
-            task_new(r->cache, graphics_image_capacity(request.width, request.height) + workspace);
+            task_new(r->cache, graphics_image_capacity(raster_width, raster_height) + workspace);
         if (t) {
             t->kind = TASK_ENCODE;
             t->object = o;
@@ -1597,7 +1665,11 @@ void media_resource_place_image(media_resource *r, bool author, image_decode_req
         image->cell_width < 1 || image->cell_height < 1)
         return;
     media_cache *c = r->cache;
-    int rows = (image->height - top - bottom + image->cell_height - 1) / image->cell_height;
+    /* A stretched picture covers its cells whatever its pixels are. */
+    bool stretched = request.stretch && image->protocol == GRAPHICS_KITTY;
+    int rows = stretched
+                   ? image->rows
+                   : (image->height - top - bottom + image->cell_height - 1) / image->cell_height;
     int columns = image->columns;
     typedef struct {
         int x, y, width, height;
@@ -1632,7 +1704,32 @@ void media_resource_place_image(media_resource *r, bool author, image_decode_req
         memcpy(pieces, next, used * sizeof(*pieces));
     }
     if (!cropped) {
-        graphics_image_place_id(image, id, y, x, top, bottom);
+        if (stretched)
+            graphics_image_place_scaled_id(image, id, y, x);
+        else
+            graphics_image_place_id(image, id, y, x, top, bottom);
+        return;
+    }
+    if (stretched) {
+        /* Each piece is its share of the raster, stretched over its cells. */
+        request.width = columns * image->cell_width;
+        request.height = rows * image->cell_height;
+        request.native = request.preview = false;
+        request.region = true;
+        for (size_t i = 0; i < count; ++i) {
+            if (pieces[i].width < 1 || pieces[i].height < 1)
+                continue;
+            request.left = pieces[i].x * image->cell_width;
+            request.right = (columns - pieces[i].x - pieces[i].width) * image->cell_width;
+            request.top = pieces[i].y * image->cell_height;
+            request.bottom = (rows - pieces[i].y - pieces[i].height) * image->cell_height;
+            if (!fragments[i])
+                fragments[i] = graphics_image_next_id();
+            const graphics_image *part = media_resource_image(r, author, request, c->now);
+            if (part)
+                graphics_image_place_scaled_id(part, fragments[i], y + pieces[i].y,
+                                               x + pieces[i].x);
+        }
         return;
     }
     int base_top = top + image->crop_top;
