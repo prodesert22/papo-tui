@@ -19,7 +19,7 @@ the right of the name means the member's microphone is open; **🎤×** in red m
 the server reports that member muted. Light, Ultralight and text terminals use
 **●** and **●×** instead. No marker is shown until the server reports that
 member's microphone state, so a freshly listed member may stay without one
-until their first state update. A red **📺** to the left of the microphone
+until their first state update. A red **💻** to the left of the microphone
 marker means that member is sharing their screen in the call; Light, Ultralight
 and text terminals show **▶** instead. On narrow channel lists the screen marker
 is left out so the name and the microphone marker still fit. Recent servers
@@ -52,9 +52,11 @@ grid with a tile for each member in the call. Open it in any of these ways:
 The title then ends in **· Chamada** (Call). Members sharing their screen come
 first; the other tiles show the member's picture, or the first letter of the
 name when pictures are not available. Under each picture are the name, with
-**(você)** (you) on your own tile, and the microphone marker. Speaking members
-get a green border. When the call has more members than fit, the grid scrolls
-by rows and its bottom right corner shows the position, such as **1/3**.
+**(você)** (you) on your own tile, and the microphone marker. The selected tile
+has a thick border and its name row filled, both in the selection colours;
+speaking members get a green border. When the call has more members than fit,
+the grid scrolls by rows and its bottom right corner shows the position, such
+as **1/3**.
 
 | Control | Action |
 | --- | --- |
@@ -64,7 +66,7 @@ by rows and its bottom right corner shows the position, such as **1/3**.
 | Enter or Space on another tile, or right-click on any tile | Open the member's profile |
 | **[● Microfone]** / **[🎤 Microfone]** or `m` | Turn your microphone on or off |
 | **[♪ Áudio]** / **[🔊 Áudio]** or `a` | Turn the call audio on or off |
-| **[📺 Compartilhar]** (Share) / **[📺 Parar]** (Stop) or `s` | Share your screen in the call, or stop sharing; see [Sharing your screen](#sharing-your-screen) |
+| **[💻 Compartilhar]** (Share) / **[💻 Parar]** (Stop) or `s` | Share your screen in the call, or stop sharing; see [Sharing your screen](#sharing-your-screen) |
 | **[⟳ Miniaturas]** (Thumbnails) or `r` | Capture the shared screens again; see [Shared screens](#shared-screens) |
 | **[Sair da chamada]** (Leave call), **[Entrar na chamada]** (Join call) or `x` | Leave the call, or join it when you are not in it |
 | **[Chat]** in the bar or in the header, or **F6** | Go back to the channel's messages |
@@ -101,9 +103,9 @@ come; Papo TUI keeps trying while the screen is open.
 | Control | Action |
 | --- | --- |
 | ← / → or **[◀]** / **[▶]** | Watch the previous or next shared screen |
-| **[🔈 Áudio da tela]** (Screen audio) or `o` | Silence or play the screen's sound, when it has sound |
+| **[🎧 Áudio da tela]** (Screen audio) or `o` | Silence or play the screen's sound, when it has sound |
 | Esc, Enter, Space, right-click on the screen or **[▦ Grade]** (Grid) | Go back to the grid |
-| ↓ or Tab | Reach the buttons: **[▦ Grade]**, **[◀]** and **[▶]**, **[🔈 Áudio da tela]**, the microphone and audio buttons and **[Sair da chamada]** |
+| ↓ or Tab | Reach the buttons: **[▦ Grade]**, **[◀]** and **[▶]**, **[🎧 Áudio da tela]**, the microphone and audio buttons and **[Sair da chamada]** |
 
 Kitty terminals show up to about 15 pictures a second; Sixel and iTerm2
 terminals about 4, and Chafa about 8, because each picture is sent to the
@@ -127,7 +129,7 @@ picture when:
 
 When a member shares their screen with sound, the sound plays while you watch
 that screen live, mixed into the call audio, on servers that send it; the grid
-and its thumbnails are silent. **[🔈 Áudio da tela]** (Screen audio), or `o`,
+and its thumbnails are silent. **[🎧 Áudio da tela]** (Screen audio), or `o`,
 silences it and plays it again; the button shows only for screens with sound,
 and light and text terminals show it as **♫**. The choice lasts until you quit
 Papo TUI. Turning the call audio off silences the screen's sound too.
@@ -136,7 +138,7 @@ Papo TUI does not show cameras.
 
 ### Sharing your screen
 
-In a call you are in, **[📺 Compartilhar]** (Share) among the call's buttons, or
+In a call you are in, **[💻 Compartilhar]** (Share) among the call's buttons, or
 `s`, opens **Compartilhar tela** (Share screen). Light and text terminals show
 the button's mark as **▣**.
 
@@ -153,7 +155,7 @@ In a Wayland session the dialog has no list: it says **O sistema pergunta qual
 tela ou janela compartilhar depois de [Compartilhar].** (The system asks which
 screen or window to share after [Share]). Your desktop then shows its own
 question, where you pick a screen or a window; the button reads
-**[📺 Aguardando…]** (Waiting) meanwhile, and `s` cancels. The desktop asks
+**[💻 Aguardando…]** (Waiting) meanwhile, and `s` cancels. The desktop asks
 every time and usually shows its own sign that the screen is being shared;
 it stops capturing as soon as the share ends.
 
@@ -162,12 +164,12 @@ quality and more frames use more of your connection and processor; 1080p at 15
 frames per second is the default. Your choices are saved on this device for
 the next share.
 
-While the server takes your screen the button reads **[📺 Iniciando…]**
+While the server takes your screen the button reads **[💻 Iniciando…]**
 (Starting). Once others can watch it, **Você está compartilhando a tela.** (You
-are sharing your screen) appears, the button becomes **[📺 Parar]** (Stop), your
+are sharing your screen) appears, the button becomes **[💻 Parar]** (Stop), your
 tile moves to the front with a picture of what you share, renewed about once a
 second, and the footer shows **compartilhando a tela** for as long as the share
-lasts, also outside the call view. **[📺 Parar]** or `s` stops it; leaving the
+lasts, also outside the call view. **[💻 Parar]** or `s` stops it; leaving the
 call stops it too. Only the picture is sent: sounds from your computer are not.
 
 A share also ends by itself, with a notice saying why, when the capture stops

@@ -34,6 +34,7 @@ typedef struct {
     voice_offer_layout layout;
     unsigned slots, line;
     int first_seq, width, height;
+    unsigned publisher; /* WATCH: stands for who is subscribed; 0 for unknown. */
     bool flag;
     char *text, *type;
     json_t *ice;
@@ -66,7 +67,12 @@ typedef struct {
     guint32 last_timestamp;
     int first_seq, codec; /* codec: 8 for VP8, 9 for VP9, 0 otherwise. */
     uint64_t pending_generation;
-    gint generation; /* Atomic: the generation of frames now produced. */
+    /* Whose stream the line carries, and whose is awaited: the gate learns of
+     * a new occupant when its packets come, not when it is asked for, since a
+     * subscription may be refused or land on the other line. */
+    unsigned occupant, pending_occupant;
+    gint keyframe_asked; /* Atomic: voice_keyframe_due. */
+    gint generation;     /* Atomic: the generation of frames now produced. */
     int width, height;
     GMutex frame_lock;
     voice_frame *frame;
@@ -111,6 +117,14 @@ struct voice_audio {
     GstPad *share_sink; /* webrtcbin's sink pad for the line. */
     GstWebRTCRTPTransceiver *share_transceiver;
     guint32 share_ssrc;
+    /* Whether the encoded screen leaves for the server. It does only between
+     * the answer that takes the line and the next stop: a server that sees
+     * the stream before its offer, or after the line is given up, binds it
+     * to no share and announces none when the offer comes. */
+    gint share_gate;
+    bool share_wanted;
+    gint share_keyframe;        /* Atomic: voice_keyframe_due. */
+    gint share_keyframe_wanted; /* Atomic: a request is waiting for its turn. */
     int share_codec, share_width, share_height, share_framerate;
     GMutex preview_lock;
     voice_frame *preview;
@@ -132,12 +146,31 @@ void voice_video_command(voice_audio *audio, const audio_command *command);
 void voice_video_close(voice_audio *audio);
 
 /* share.c: called on the worker thread unless noted. */
+/* A keyframe is a whole picture, many times a frame's size. A viewer asks for
+ * one whenever its decoder misses something and the server whenever a viewer
+ * arrives; answered each time, a busy screen becomes keyframes back to back,
+ * which lose more packets and bring more requests. Both ends let one through
+ * each half second: the viewer drops the rest, since its decoder asks again,
+ * and the sharer answers them with one keyframe when the half second ends,
+ * since the server may have asked again because the first came too early for
+ * the viewer it was for. last holds when the last one passed. */
+#define VOICE_KEYFRAME_MS 500
+static inline bool voice_keyframe_due(gint *last)
+{
+    guint now = (guint)(g_get_monotonic_time() / 1000) | 1U;
+    guint before = (guint)g_atomic_int_get(last);
+    if (before && now - before < VOICE_KEYFRAME_MS)
+        return false;
+    g_atomic_int_set(last, (gint)now);
+    return true;
+}
 void voice_share_init(voice_audio *audio);  /* Any thread, before the worker. */
 void voice_share_clear(voice_audio *audio); /* Last reference. */
 void voice_share_support(voice_audio *audio);
 void voice_share_command(voice_audio *audio, const audio_command *command);
 void voice_share_poll(voice_audio *audio);
-void voice_share_close(voice_audio *audio); /* Before the call's pipeline stops. */
+void voice_share_answered(voice_audio *audio); /* A remote answer was applied. */
+void voice_share_close(voice_audio *audio);    /* Before the call's pipeline stops. */
 /* audio.c: the next offer waits for pad's caps, so it declares the SSRC. */
 void voice_worker_offer(voice_audio *audio, GstPad *pad);
 #endif

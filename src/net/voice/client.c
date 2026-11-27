@@ -812,8 +812,9 @@ static void watch_poll(voice_client *v, uint64_t now)
     if (*v->watch_server || !*v->watch_target || v->watch_state == VOICE_WATCH_FAILED ||
         !voice_screens_viewable(v) || voice_screen_sharing(v, v->channel, v->watch_target) != 1)
         return;
-    /* Everything the slots still carry from before is cut at this boundary. */
-    if (!voice_audio_watch(v->audio, ++v->watch_generation, -1) ||
+    /* Everything the slots still carry from another publisher is cut at this
+     * boundary; a slot that already carries this one goes on from where it was. */
+    if (!voice_audio_watch(v->audio, ++v->watch_generation, -1, v->watch_target) ||
         !watch_send(v, "track_subscribe", v->watch_target)) {
         watch_failed(v, now);
         return;

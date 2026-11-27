@@ -286,6 +286,47 @@ class VoiceConversation(unittest.TestCase):
                 server.ws_messages,
             )
 
+    def chosen_tile(self, t):
+        """Left column and label row of the only tile with a thick border."""
+        rows = self.history_rows(t)
+        self.assertEqual(self.screen(t).count("┏"), 1, self.screen(t))
+        top = next(y for y, line in enumerate(rows) if "┏" in line)
+        left, right = rows[top].index("┏"), rows[top].index("┓")
+        bottom = next(y for y in range(top + 1, len(rows)) if rows[y][left] == "┗")
+        self.assertEqual(rows[bottom][right], "┛", self.screen(t))
+        for y in range(top + 1, bottom):
+            self.assertEqual((rows[y][left], rows[y][right]), ("┃", "┃"), self.screen(t))
+        self.assertEqual(set(rows[top][left + 1 : right]), {"━"}, self.screen(t))
+        self.assertEqual(set(rows[bottom][left + 1 : right]), {"━"}, self.screen(t))
+        return left, rows[bottom - 1][left + 1 : right]
+
+    def test_the_selected_tile_stands_out_with_a_thick_border(self):
+        with VoiceRealtimeMock() as server:
+            t = self.login(server)
+            self.require_voice(t)
+            self.voice(t)
+            self.wait(t, "Tempo real conectado")
+            self.call_members(server)
+            self.click_text(t, "[Chamada]")
+            self.wait(t, "Foco: Chamada")
+            self.wait(t, "┏")
+            first = self.chosen_tile(t)
+            # → takes the thick border to the next member's tile.
+            t.send("\x1b[C")
+            deadline = time.monotonic() + 5
+            while self.chosen_tile(t)[0] == first[0] and time.monotonic() < deadline:
+                t.read(0.05)
+            second = self.chosen_tile(t)
+            self.assertGreater(second[0], first[0], self.screen(t))
+            # Outside the grid no tile is the chosen one.
+            t.send("\x1b[B")
+            self.wait(t, "Foco: Controles da chamada")
+            deadline = time.monotonic() + 5
+            while "┏" in self.screen(t) and time.monotonic() < deadline:
+                t.read(0.05)
+            self.assertNotIn("┏", self.screen(t))
+            self.assertNotIn("┃", self.screen(t))
+
     def test_call_you_joined_opens_again_with_its_controls(self):
         with VoiceRealtimeMock() as server:
             t = self.login(server)

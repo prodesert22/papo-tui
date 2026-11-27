@@ -21,13 +21,20 @@
 #define SAME_STREAM_BEFORE (2 * 90000)
 #define SAME_STREAM_AFTER (5 * 90000)
 
-static const char *const video_caps =
-    "application/x-rtp,media=video,encoding-name=VP8,payload=96,clock-rate=90000;"
-    "application/x-rtp,media=video,encoding-name=VP9,payload=98,clock-rate=90000;"
-    /* Never decoded here, but an H.264 instance must find a common codec or
-     * its answer, and the voice call with it, fails. */
-    "application/x-rtp,media=video,encoding-name=H264,payload=102,clock-rate=90000,"
-    "packetization-mode=(string)1,profile-level-id=(string)42e01f";
+/* The server paces what it forwards by an estimate of each viewer's
+ * bandwidth, made from the viewer's reports on the packets' transport-wide
+ * numbers. Without the extension it gets no reports, and a screen with much
+ * movement comes with gaps: the picture breaks up and keyframes are asked for
+ * without end. FEEDBACK is the extension's place in the lines' caps. */
+#define FEEDBACK                                                                                   \
+    ",extmap-3=(string)http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01"
+/* H.264 is never decoded here, but an H.264 instance must find a common codec
+ * or its answer, and the voice call with it, fails. */
+#define VIDEO_CAPS(feedback)                                                                       \
+    "application/x-rtp,media=video,encoding-name=VP8,payload=96,clock-rate=90000" feedback ";"     \
+    "application/x-rtp,media=video,encoding-name=VP9,payload=98,clock-rate=90000" feedback ";"     \
+    "application/x-rtp,media=video,encoding-name=H264,payload=102,clock-rate=90000,"               \
+    "packetization-mode=(string)1,profile-level-id=(string)42e01f"
 static const char *const opus_caps =
     "application/x-rtp,media=audio,payload=(int)111,encoding-name=OPUS,clock-rate=48000,"
     "encoding-params=(string)2";
@@ -101,7 +108,8 @@ static bool add_lines(GstElement *rtc, const char *description, unsigned count, 
 bool voice_video_transceivers(voice_audio *a)
 {
     return add_lines(a->rtc, opus_caps, a->layout.screen_audio, false) &&
-           add_lines(a->rtc, video_caps, a->layout.video, true);
+           add_lines(a->rtc, available("rtphdrexttwcc") ? VIDEO_CAPS(FEEDBACK) : VIDEO_CAPS(""),
+                     a->layout.video, true);
 }
 
 /* "papo-video papo-video-1": the stream names the role, the track's number
@@ -206,6 +214,7 @@ static bool admit(video_slot *s, GstBuffer *buffer)
         else {
             s->boundary = false;
             s->keyframe_wait = true;
+            s->occupant = s->pending_occupant;
         }
     }
     s->last_timestamp = timestamp;
@@ -240,6 +249,15 @@ static GstPadProbeReturn gate(GstPad *pad, GstPadProbeInfo *info, gpointer data)
         return gst_buffer_list_length(list) ? GST_PAD_PROBE_OK : GST_PAD_PROBE_DROP;
     }
     return admit(data, GST_PAD_PROBE_INFO_BUFFER(info)) ? GST_PAD_PROBE_OK : GST_PAD_PROBE_DROP;
+}
+/* The depayloader asks for a keyframe at every gap it sees. */
+static GstPadProbeReturn ask(GstPad *pad, GstPadProbeInfo *info, gpointer data)
+{
+    (void)pad;
+    video_slot *s = data;
+    if (!gst_video_event_is_force_key_unit(GST_PAD_PROBE_INFO_EVENT(info)))
+        return GST_PAD_PROBE_OK;
+    return voice_keyframe_due(&s->keyframe_asked) ? GST_PAD_PROBE_OK : GST_PAD_PROBE_DROP;
 }
 static GstFlowReturn new_sample(GstAppSink *sink, gpointer data)
 {
@@ -350,8 +368,13 @@ bool voice_video_pad(voice_audio *a, GstPad *pad)
     video_slot *s = &a->video[slot];
     char description[512];
     snprintf(description, sizeof(description),
-             "queue max-size-buffers=0 max-size-bytes=0 max-size-time=200000000 "
-             "leaky=downstream ! rtpvp%ddepay name=depay ! vp%ddec ! videoconvertscale "
+             /* Packets wait for the decoder here and none is thrown away: a
+              * queue that leaks by time takes the pause before a stream comes
+              * back for delay, and drops the first packets of the keyframe it
+              * comes back with. What may be dropped is whole decoded frames,
+              * at the end. */
+             "queue max-size-buffers=2048 max-size-bytes=0 max-size-time=0 ! "
+             "rtpvp%ddepay name=depay ! vp%ddec ! videoconvertscale "
              "add-borders=true ! capsfilter name=size ! appsink name=frames",
              codec, codec);
     GError *error = NULL;
@@ -390,9 +413,11 @@ bool voice_video_pad(voice_audio *a, GstPad *pad)
     bool linked = input && gst_pad_link(pad, input) == GST_PAD_LINK_OK;
     if (input)
         gst_object_unref(input);
-    if (linked)
+    if (linked) {
         gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_BUFFER_LIST, gate, s,
                           NULL);
+        gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_EVENT_UPSTREAM, ask, s, NULL);
+    }
     if (s->pad)
         gst_object_unref(s->pad);
     s->pad = gst_object_ref(pad);
@@ -440,8 +465,12 @@ void voice_video_command(voice_audio *a, const audio_command *c)
         for (unsigned i = 0; i < VOICE_VIDEO_SLOTS; ++i) {
             video_slot *s = &a->video[i];
             g_mutex_lock(&s->gate_lock);
-            s->boundary = true;
-            s->keyframe_wait = false;
+            /* The line's own occupant again continues its timestamps: taking
+             * them for an earlier occupant's would cut its stream for good. */
+            bool same = c->publisher && c->publisher == s->occupant;
+            s->boundary = !same;
+            s->keyframe_wait = same;
+            s->pending_occupant = c->publisher;
             s->first_seq = c->first_seq;
             s->pending_generation = c->epoch;
             g_mutex_unlock(&s->gate_lock);
@@ -464,6 +493,7 @@ void voice_video_close(voice_audio *a)
         s->pad = NULL;
         g_mutex_lock(&s->gate_lock);
         s->boundary = s->keyframe_wait = s->have_timestamp = false;
+        s->occupant = s->pending_occupant = 0;
         s->first_seq = -1;
         s->codec = 0;
         g_mutex_unlock(&s->gate_lock);

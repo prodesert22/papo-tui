@@ -252,7 +252,7 @@ typedef struct {
      * frame is painted until the next one is encoded; both are owned here. */
     char call_expanded[37];
     media_resource *call_live_shown, *call_live_next;
-    uint64_t call_live_revision, call_live_due, call_live_retry;
+    uint64_t call_live_due, call_live_retry;
     int call_live_top, call_live_rows, call_live_columns;
     /* The frame size last asked of the call, and the state last painted. */
     int call_live_width, call_live_height, call_live_state;

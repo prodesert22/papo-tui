@@ -104,10 +104,9 @@ static bool source(const voice_share_request *r, int framerate, char *out, size_
          * the last one twice a second lets a new viewer's keyframe be made. */
         if (r->fd < 0)
             return false;
-        snprintf(out, size,
-                 "pipewiresrc fd=%d path=%u do-timestamp=true keepalive-time=500 ! "
-                 "video/x-raw,max-framerate=%d/1",
-                 r->fd, r->node, framerate);
+        (void)framerate; /* Desktops send at a varying rate; videorate sets ours. */
+        snprintf(out, size, "pipewiresrc fd=%d path=%u do-timestamp=true keepalive-time=500", r->fd,
+                 r->node);
         return true;
     }
     if (r->kind == VOICE_SHARE_WINDOWS) {
@@ -195,11 +194,44 @@ static void stop_capture(voice_audio *a)
 static void failed(voice_audio *a, const char *reason)
 {
     voice_audio_diagnostic("screen share failed: %s", reason);
+    g_atomic_int_set(&a->share_gate, false);
+    g_atomic_int_set(&a->share_keyframe_wanted, false);
+    a->share_wanted = false;
     stop_capture(a);
     voice_worker_emit(a,
                       json_pack("{s:s,s:I}", "type", "share_error", "epoch", (json_int_t)a->epoch));
 }
-/* The encoder branch, once per call: appsrc ! queue ! encoder ! payloader. */
+static GstPadProbeReturn gate(GstPad *pad, GstPadProbeInfo *info, gpointer data)
+{
+    (void)pad;
+    (void)info;
+    voice_audio *a = data;
+    return g_atomic_int_get(&a->share_gate) ? GST_PAD_PROBE_OK : GST_PAD_PROBE_DROP;
+}
+/* Requests for a keyframe, from the server and through it from every viewer. */
+static GstPadProbeReturn asked(GstPad *pad, GstPadProbeInfo *info, gpointer data)
+{
+    (void)pad;
+    voice_audio *a = data;
+    if (!gst_video_event_is_force_key_unit(GST_PAD_PROBE_INFO_EVENT(info)))
+        return GST_PAD_PROBE_OK;
+    if (voice_keyframe_due(&a->share_keyframe))
+        return GST_PAD_PROBE_OK;
+    g_atomic_int_set(&a->share_keyframe_wanted, true);
+    return GST_PAD_PROBE_DROP;
+}
+static void keyframe(voice_audio *a)
+{
+    GstElement *encoder = gst_bin_get_by_name(GST_BIN(a->share_branch), "encoder");
+    if (!encoder)
+        return;
+    gst_element_send_event(
+        encoder, gst_video_event_new_upstream_force_key_unit(GST_CLOCK_TIME_NONE, TRUE, 0));
+    gst_object_unref(encoder);
+}
+/* The encoder branch, once per call: appsrc ! queue ! encoder ! payloader.
+ * Its packets are dropped at the end, the caps going on for the offer, until
+ * the server has answered the offer that takes the line. */
 static bool make_branch(voice_audio *a, int codec, int width, int height, int framerate)
 {
     if (a->share_branch)
@@ -216,12 +248,20 @@ static bool make_branch(voice_audio *a, int codec, int width, int height, int fr
              "caps=video/x-raw,format=I420,width=%d,height=%d,pixel-aspect-ratio=1/1,"
              "framerate=%d/1 ! queue max-size-buffers=4 max-size-bytes=0 max-size-time=0 "
              "leaky=downstream ! "
-             "%s deadline=1 cpu-used=8 end-usage=cbr target-bitrate=%d keyframe-max-dist=%d "
-             "threads=%d%s ! %s pt=%d ssrc=%u picture-id-mode=15-bit mtu=1200 name=pay ! "
+             /* No frames held back: VP9 would keep twenty-five by default. */
+             "%s name=encoder deadline=1 cpu-used=8 lag-in-frames=0 end-usage=cbr "
+             /* A second of buffer, not the six of a file, and keyframes held to
+              * a few frames' worth: what goes over the target arrives in a
+              * burst, and a burst is what loses packets on the way. A screen
+              * too busy for the target loses frames instead of going over it. */
+             "buffer-size=1000 buffer-initial-size=500 buffer-optimal-size=600 "
+             "max-intra-bitrate=%d dropframe-threshold=30 "
+             "target-bitrate=%d keyframe-max-dist=%d threads=%d%s ! %s pt=%d ssrc=%u "
+             "picture-id-mode=15-bit mtu=1200 name=pay ! "
              "capsfilter caps=application/x-rtp,media=video,encoding-name=%s,payload=%d,"
              "clock-rate=90000",
-             width, height, framerate, codec == 8 ? "vp8enc" : "vp9enc", bitrate,
-             MAX(framerate * 4, 8), threads, codec == 9 ? " row-mt=true" : "",
+             width, height, framerate, codec == 8 ? "vp8enc" : "vp9enc", MAX(300, framerate * 30),
+             bitrate, MAX(framerate * 4, 8), threads, codec == 9 ? " row-mt=true" : "",
              codec == 8 ? "rtpvp8pay" : "rtpvp9pay", codec == 8 ? 96 : 98, a->share_ssrc,
              codec == 8 ? "VP8" : "VP9", codec == 8 ? 96 : 98);
     GError *error = NULL;
@@ -240,6 +280,12 @@ static bool make_branch(voice_audio *a, int codec, int width, int height, int fr
             g_object_get(a->share_sink, "transceiver", &a->share_transceiver, NULL);
     }
     GstPad *output = gst_element_get_static_pad(branch, "src");
+    g_atomic_int_set(&a->share_gate, false);
+    if (output) {
+        gst_pad_add_probe(output, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_BUFFER_LIST, gate,
+                          a, NULL);
+        gst_pad_add_probe(output, GST_PAD_PROBE_TYPE_EVENT_UPSTREAM, asked, a, NULL);
+    }
     bool linked = a->share_sink && a->share_transceiver && output &&
                   gst_pad_link(output, a->share_sink) == GST_PAD_LINK_OK;
     if (output)
@@ -265,9 +311,12 @@ static bool start(voice_audio *a, const voice_share_request *r, int codec)
     int preview_height = MAX(2, PREVIEW_WIDTH * height / width) & ~1;
     char description[2048];
     snprintf(description, sizeof(description),
+             /* The rate is cut before the conversion: a desktop may send four
+              * times the frames that are sent on. */
              "%s ! queue max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream ! "
-             "videoconvertscale add-borders=true ! videorate drop-only=true ! "
-             "video/x-raw,format=I420,width=%d,height=%d,pixel-aspect-ratio=1/1,framerate=%d/1 ! "
+             "videorate drop-only=true ! video/x-raw,framerate=%d/1 ! "
+             "videoconvertscale add-borders=true ! "
+             "video/x-raw,format=I420,width=%d,height=%d,pixel-aspect-ratio=1/1 ! "
              "tee name=split "
              "split. ! queue max-size-buffers=2 max-size-bytes=0 max-size-time=0 "
              "leaky=downstream ! appsink name=out max-buffers=2 drop=true sync=false "
@@ -276,7 +325,7 @@ static bool start(voice_audio *a, const voice_share_request *r, int codec)
              "leaky=downstream ! videorate drop-only=true max-rate=1 ! "
              "videoconvertscale add-borders=true ! video/x-raw,format=RGB,width=%d,height=%d ! "
              "appsink name=preview max-buffers=1 drop=true sync=false enable-last-sample=false",
-             input, width, height, framerate, PREVIEW_WIDTH, preview_height);
+             input, framerate, width, height, PREVIEW_WIDTH, preview_height);
     if (!make_branch(a, codec, width, height, framerate))
         return false;
     GError *error = NULL;
@@ -314,6 +363,7 @@ static bool start(voice_audio *a, const voice_share_request *r, int codec)
     a->share_width = width;
     a->share_height = height;
     a->share_framerate = framerate;
+    a->share_wanted = true;
     g_object_set(a->share_transceiver, "direction", GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY,
                  NULL);
     GstElement *pay = gst_bin_get_by_name(GST_BIN(a->share_branch), "pay");
@@ -332,7 +382,11 @@ void voice_share_command(voice_audio *a, const audio_command *c)
             failed(a, "could not start");
         return;
     }
-    /* SHARE_STOP: the line stays, inactive, for the next share. */
+    /* SHARE_STOP: the line stays, inactive, for the next share. Nothing more
+     * is sent on it from here, before the server hears of it. */
+    g_atomic_int_set(&a->share_gate, false);
+    g_atomic_int_set(&a->share_keyframe_wanted, false);
+    a->share_wanted = false;
     stop_capture(a);
     g_mutex_lock(&a->preview_lock);
     voice_frame *old = a->preview;
@@ -345,10 +399,35 @@ void voice_share_command(voice_audio *a, const audio_command *c)
         voice_worker_offer(a, NULL);
     }
 }
+void voice_share_answered(voice_audio *a)
+{
+    if (!a->share_wanted || !a->share_transceiver || !a->share_branch ||
+        g_atomic_int_get(&a->share_gate))
+        return;
+    GstWebRTCRTPTransceiverDirection current = GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_NONE;
+    g_object_get(a->share_transceiver, "current-direction", &current, NULL);
+    /* An answer to an offer from before the share leaves the line as it was. */
+    if (current != GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY &&
+        current != GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDRECV)
+        return;
+    g_atomic_int_set(&a->share_gate, true);
+    voice_audio_diagnostic("screen share: sending");
+    /* What was encoded meanwhile was dropped: viewers start at a keyframe,
+     * which counts as this half second's. */
+    g_atomic_int_set(&a->share_keyframe, (gint)((guint)(g_get_monotonic_time() / 1000) | 1U));
+    g_atomic_int_set(&a->share_keyframe_wanted, false);
+    keyframe(a);
+}
 void voice_share_poll(voice_audio *a)
 {
     if (!a->share_capture)
         return;
+    /* The requests put off are answered together when their turn comes. */
+    if (a->share_branch && g_atomic_int_get(&a->share_keyframe_wanted) &&
+        voice_keyframe_due(&a->share_keyframe)) {
+        g_atomic_int_set(&a->share_keyframe_wanted, false);
+        keyframe(a);
+    }
     GstBus *bus = gst_element_get_bus(a->share_capture);
     GstMessage *message;
     bool broken = false;
@@ -369,6 +448,9 @@ void voice_share_poll(voice_audio *a)
 }
 void voice_share_close(voice_audio *a)
 {
+    g_atomic_int_set(&a->share_gate, false);
+    g_atomic_int_set(&a->share_keyframe_wanted, false);
+    a->share_wanted = false;
     stop_capture(a);
     /* The branch belongs to the call's pipeline and ends with it. */
     a->share_branch = NULL;

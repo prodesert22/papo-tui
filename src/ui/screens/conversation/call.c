@@ -170,7 +170,7 @@ static call_thumbnail *thumbnail(view *ui, const char *user)
 }
 static void forget_thumbnail(view *ui, size_t index)
 {
-    media_resource_drop(ui->call_thumbnails[index].image);
+    media_resource_release(ui->call_thumbnails[index].image);
     ui->call_thumbnails[index] = ui->call_thumbnails[--ui->call_thumbnail_count];
 }
 static void keep_frame(view *ui, const voice_frame *frame, uint64_t now)
@@ -184,13 +184,12 @@ static void keep_frame(view *ui, const voice_frame *frame, uint64_t now)
         snprintf(t->user, sizeof(t->user), "%s", frame->publisher);
     }
     media_resource *image =
-        media_cache_acquire_pixels(media_view_cache(ui->media), frame->publisher, now, frame->rgb,
-                                   frame->width, frame->height);
+        media_cache_pixels(media_view_cache(ui->media), frame->rgb, frame->width, frame->height);
     if (!image) {
         t->failed = now;
         return;
     }
-    media_resource_drop(t->image);
+    media_resource_release(t->image);
     t->image = image;
     t->taken = now;
     t->failed = 0;
@@ -219,22 +218,12 @@ static bool sharer(view *ui, const char *user)
     return *user && strcmp(user, self_id(ui)) &&
            voice_screen_sharing(history_voice(ui->model), open_channel(ui), user) == 1;
 }
-/* The waiting frame is not painted, so a visible lease keeps its encoding
- * wanted across the cache's frames; it is given back when it is shown or goes. */
-static void live_pending(view *ui, media_resource *frame)
-{
-    if (ui->call_live_next)
-        media_resource_hold(ui->call_live_next, false);
-    ui->call_live_next = frame;
-    if (frame)
-        media_resource_hold(frame, true);
-}
+/* The pictures of a screen are the view's own, outside the media cache: the
+ * one shown and the one being encoded to take its place. */
 static void live_drop(view *ui)
 {
-    media_resource *next = ui->call_live_next;
-    live_pending(ui, NULL);
-    media_resource_drop(next);
-    media_resource_drop(ui->call_live_shown);
+    media_resource_release(ui->call_live_next);
+    media_resource_release(ui->call_live_shown);
     ui->call_live_next = ui->call_live_shown = NULL;
 }
 static bool expand(view *ui, const char *user)
@@ -277,7 +266,7 @@ static void collapse(view *ui)
     if (ui->call_live_shown && t) {
         uint64_t now = 0;
         net_now_ms(&now);
-        media_resource_drop(t->image);
+        media_resource_release(t->image);
         t->image = ui->call_live_shown;
         t->taken = now;
         t->failed = 0;
@@ -342,6 +331,9 @@ static void measure(view *ui)
         call_grid_scroll(&ui->call_grid, ui->call_first_row, ui->call_count, ui->call_cursor);
 }
 
+/* Terminals set a colour emoji on the cell's bottom edge, so one whose drawing
+ * is a block at the foot of its picture (a television, a quiet speaker) reads
+ * as fallen below the text beside it: the marks here fill their picture. */
 static const char *icon(bool on, const char *emoji, const char *off_emoji, const char *simple,
                         const char *off_simple, const char *text, const char *off_text)
 {
@@ -395,7 +387,7 @@ static void button_label(view *ui, call_button button, bool compact, char *out, 
         return;
     case CALL_SHARE: {
         voice_share_state state = voice_share_status(call);
-        const char *mark = icon(true, "📺", "📺", "▣", "▣", "Tela", "Tela");
+        const char *mark = icon(true, "💻", "💻", "▣", "▣", "Tela", "Tela");
         const char *text = ui->connections->screen_capture_asking ? _("Aguardando…")
                            : state == VOICE_SHARE_IDLE            ? _("Compartilhar")
                            : state == VOICE_SHARE_STARTING        ? _("Iniciando…")
@@ -409,7 +401,7 @@ static void button_label(view *ui, call_button button, bool compact, char *out, 
     }
     case CALL_SCREEN_AUDIO: {
         bool on = voice_screen_audio_enabled();
-        const char *mark = icon(on, "🔈", "🔇", "♫", "♫×", "S", "S x");
+        const char *mark = icon(on, "🎧", "🔇", "♫", "♫×", "S", "S x");
         if (compact)
             snprintf(out, size, "[%s]", mark);
         else
@@ -697,8 +689,25 @@ static void draw_initial(WINDOW *w, int y, int x, int width, int rows, const cha
         text_label(w, y + (rows - 1) / 2, x + MAX(0, width - columns) / 2, columns, initial);
     }
 }
-static void draw_box(WINDOW *w, int y, int x, int height, int width)
+/* heavy: thick lines, for the chosen tile. */
+static void draw_box(WINDOW *w, int y, int x, int height, int width, bool heavy)
 {
+    if (heavy) {
+        char line[3 * 256 + 1] = "";
+        for (int i = 0; i < MIN(width - 2, 256); ++i)
+            memcpy(line + 3 * i, "━", 4);
+        text_label(w, y, x, 1, "┏");
+        text_label(w, y, x + 1, width - 2, line);
+        text_label(w, y, x + width - 1, 1, "┓");
+        for (int row = 1; row < height - 1; ++row) {
+            text_label(w, y + row, x, 1, "┃");
+            text_label(w, y + row, x + width - 1, 1, "┃");
+        }
+        text_label(w, y + height - 1, x, 1, "┗");
+        text_label(w, y + height - 1, x + 1, width - 2, line);
+        text_label(w, y + height - 1, x + width - 1, 1, "┛");
+        return;
+    }
     mvwaddch(w, y, x, ACS_ULCORNER);
     mvwhline(w, y, x + 1, ACS_HLINE, width - 2);
     mvwaddch(w, y, x + width - 1, ACS_URCORNER);
@@ -721,11 +730,18 @@ static void draw_tile(view *ui, size_t index, int y, int x, int background)
     wattrset(w, COLOR_PAIR(background));
     for (int row = 1; row < g->tile_height - 1; ++row)
         mvwhline(w, y + row, x + 1, ' ', g->tile_width - 2);
-    /* Focus outranks speaking: the selection must stay visible while people talk. */
-    wattrset(w, selected   ? COLOR_PAIR(THEME_FOCUS_BORDER) | A_BOLD
+    /* Focus outranks speaking: the selection must stay visible while people
+     * talk. The chosen tile has a thick border in the selection's colours, and
+     * its label row filled with them; consoles without thick lines and text
+     * symbols keep the thin ones. */
+    attr_t chosen = COLOR_PAIR(THEME_PANEL_ACTIVE) | A_BOLD | (theme_colors() ? 0 : A_REVERSE);
+    wattrset(w, selected   ? chosen
                 : speaking ? COLOR_PAIR(theme_status_pair(0x100ff00, background)) | A_BOLD
                            : COLOR_PAIR(THEME_BORDER));
-    draw_box(w, y, x, g->tile_height, g->tile_width);
+    draw_box(w, y, x, g->tile_height, g->tile_width, selected && !theme_text_symbols());
+    int label_background = selected ? THEME_PANEL_ACTIVE : background;
+    if (selected)
+        mvwhline(w, y + g->tile_height - 2, x + 1, ' ', g->tile_width - 2);
     const char *name = history_author(ui->model, user);
     int picture_rows = g->tile_height - 3, picture_columns = g->tile_width - 2;
     call_thumbnail *shot = sharing ? thumbnail(ui, user) : NULL;
@@ -736,7 +752,7 @@ static void draw_tile(view *ui, size_t index, int y, int x, int background)
                                getbegx(w) + x + 1, picture_columns, picture_rows, background);
     } else if (sharing) {
         /* Screens show as a label until thumbnails arrive. */
-        const char *badge = icon(true, "📺", "📺", "▶", "▶", "[>]", "[>]");
+        const char *badge = icon(true, "💻", "💻", "▶", "▶", "[>]", "[>]");
         char text[128];
         snprintf(text, sizeof(text), "%s %s", badge, _("Transmitindo a tela"));
         if (text_label(NULL, 0, 0, 128, text) > picture_columns)
@@ -767,16 +783,18 @@ static void draw_tile(view *ui, size_t index, int y, int x, int background)
         int columns = text_label(NULL, 0, 0, 16, microphone);
         if (columns < picture_columns - 3) {
             right -= columns + 1;
-            wattrset(w, COLOR_PAIR(theme_member_pair(muted ? 0x1ff7b72 : 0x1a0a4af, background)) |
-                            (muted ? A_BOLD : 0));
+            wattrset(
+                w, COLOR_PAIR(theme_member_pair(muted ? 0x1ff7b72 : 0x1a0a4af, label_background)) |
+                       (muted ? A_BOLD : 0) | (selected && !theme_colors() ? A_REVERSE : 0));
             text_label(w, label_y, right + 2, columns, microphone);
         }
     }
     char label[600];
     bool self = !strcmp(user, self_id(ui));
     snprintf(label, sizeof(label), "%s%s", name, self ? _(" (você)") : "");
-    wattrset(w, COLOR_PAIR(theme_status_pair(speaking ? 0x100ff00 : 0x1ffffff, background)) |
-                    (speaking || selected ? A_BOLD : 0));
+    wattrset(w, COLOR_PAIR(theme_status_pair(speaking ? 0x100ff00 : 0x1ffffff, label_background)) |
+                    (speaking || selected ? A_BOLD : 0) |
+                    (selected && !theme_colors() ? A_REVERSE : 0));
     text_label(w, label_y, x + 1, MAX(1, right - x), label);
 }
 static void draw_live(view *ui, int background, bool focused)
@@ -798,7 +816,7 @@ static void draw_live(view *ui, int background, bool focused)
         snprintf(status, sizeof(status), "%zu/%zu", at + 1, count);
     int status_columns = text_label(NULL, 0, 0, MAX(0, width / 2), status);
     char label[600];
-    snprintf(label, sizeof(label), "%s %s", icon(true, "📺", "📺", "▶", "▶", "[>]", "[>]"),
+    snprintf(label, sizeof(label), "%s %s", icon(true, "💻", "💻", "▶", "▶", "[>]", "[>]"),
              history_author(ui->model, ui->call_expanded));
     wattrset(w, COLOR_PAIR(theme_member_pair(0x1ed4245, background)) | A_BOLD);
     text_label(w, ui->history_top, 1, MAX(1, width - 3 - status_columns), label);
@@ -1200,24 +1218,16 @@ static bool live_poll(view *ui, voice_client *call, uint64_t now)
     if (ui->call_live_next && !covered(ui) &&
         icons_resource_prepare(ui->icons, ui->call_live_next, ui->call_live_columns,
                                ui->call_live_rows, pair)) {
-        media_resource_drop(ui->call_live_shown);
+        media_resource_release(ui->call_live_shown);
         ui->call_live_shown = ui->call_live_next;
-        live_pending(ui, NULL);
+        ui->call_live_next = NULL;
         changed = true;
     }
     if (!ui->call_live_next && !covered(ui) && now >= ui->call_live_due) {
         voice_frame *frame = voice_watch_take(call);
         if (frame && !strcmp(frame->publisher, ui->call_expanded)) {
-            /* "live-" and the identifier without dashes, within a cache name. */
-            char name[41] = "live-";
-            size_t used = 5;
-            for (const char *c = frame->publisher; *c && used + 1 < sizeof(name); ++c)
-                if (*c != '-')
-                    name[used++] = *c;
-            name[used] = 0;
-            live_pending(ui, media_cache_acquire_pixels(media_view_cache(ui->media), name,
-                                                        ++ui->call_live_revision, frame->rgb,
-                                                        frame->width, frame->height));
+            ui->call_live_next = media_cache_pixels(media_view_cache(ui->media), frame->rgb,
+                                                    frame->width, frame->height);
             ui->call_live_due = now + live_interval();
             if (ui->call_live_next)
                 icons_resource_prepare(ui->icons, ui->call_live_next, ui->call_live_columns,

@@ -417,7 +417,7 @@ static bool make_room(size_t memory, size_t files)
                         oldest = v;
                         owner = o;
                     }
-                if (!object_busy(o) && o->frames && !o->memory) {
+                if (!object_busy(o) && o->frames) {
                     if (!o->pinned && (!decoded || o->used < decoded->used))
                         decoded = o;
                     if (o->frames->count > 1 && atomic_load(&o->frames->references) == 1 &&
@@ -891,27 +891,22 @@ media_resource *media_cache_acquire_unicode(media_cache *c, const char *text)
 {
     return acquire_source(c, SOURCE_UNICODE, text, 0);
 }
-media_resource *media_cache_acquire_pixels(media_cache *c, const char *name, uint64_t revision,
-                                           const unsigned char *rgb, int width, int height)
+media_resource *media_cache_pixels(media_cache *c, const unsigned char *rgb, int width, int height)
 {
-    /* "pixels:", 40 characters and 20 digits fit an object's 72-byte name. */
-    if (!c || !name || strlen(name) > 40 || !rgb || width < 1 || height < 1 ||
-        !graphics_image_capacity(width, height))
+    if (!c || !rgb || width < 1 || height < 1 || !graphics_image_capacity(width, height))
         return NULL;
-    char key[72];
-    snprintf(key, sizeof(key), "pixels:%.40s:%llu", name, (unsigned long long)revision);
-    media_resource *r =
-        acquire(c, key, AUTH_MEDIA_ATTACHMENT, "", revision, false, SOURCE_MEMORY, NULL);
-    if (!r || r->objects[0])
-        return r;
     size_t bytes = image_frame_bytes(width, height);
-    animation *a = make_room(bytes + sizeof(animation), 0) ? calloc(1, sizeof(*a)) : NULL;
-    unsigned char *pixels = a ? calloc(1, bytes) : NULL;
-    image_object *o = pixels ? calloc(1, sizeof(*o)) : NULL;
-    if (!o) {
+    if (!make_room(bytes + sizeof(animation), 0))
+        return NULL;
+    media_resource *r = calloc(1, sizeof(*r));
+    animation *a = calloc(1, sizeof(*a));
+    unsigned char *pixels = calloc(1, bytes);
+    image_object *o = calloc(1, sizeof(*o));
+    if (!r || !a || !pixels || !o) {
+        free(o);
         free(pixels);
         free(a);
-        media_resource_drop(r);
+        free(r);
         return NULL;
     }
     /* The padding stays zeroed for the scalers' wide reads. */
@@ -923,33 +918,20 @@ media_resource *media_cache_acquire_pixels(media_cache *c, const char *name, uin
     a->width = a->source_width = width;
     a->height = a->source_height = height;
     o->cache = c;
-    snprintf(o->hash, sizeof(o->hash), "%s", key);
     o->frames = a;
-    o->memory = o->keep_cached = true;
+    o->memory = true;
     shared.stats.memory += bytes + sizeof(animation);
     ++shared.stats.objects;
-    object_ref(o); /* The objects table's. */
-    g_hash_table_insert(c->objects, o->hash, o);
+    /* Neither is put in the cache's tables: nothing finds, expires or evicts
+     * them, and both go with the resource's last reference. */
     object_ref(o);
+    r->cache = c;
+    r->kind = AUTH_MEDIA_ATTACHMENT;
+    r->source_type = SOURCE_MEMORY;
     r->objects[0] = o;
-    r->keep_cached = true;
     r->state = RESOURCE_READY;
+    r->refs = 1;
     return r;
-}
-void media_resource_drop(media_resource *r)
-{
-    if (!r)
-        return;
-    if (r->source_type == SOURCE_MEMORY) {
-        media_cache *c = r->cache;
-        image_object *o = r->objects[0];
-        if (o && g_hash_table_lookup(c->objects, o->hash) == o)
-            g_hash_table_remove(c->objects, o->hash);
-        /* Only the table and this caller hold it: nothing shows it now. */
-        if (r->refs == 2 && g_hash_table_lookup(c->resources, r->key) == r)
-            g_hash_table_remove(c->resources, r->key);
-    }
-    media_resource_release(r);
 }
 void media_resource_hold(media_resource *r, bool visible)
 {

@@ -727,7 +727,7 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
                      * first to go when the rail is too narrow for both. */
                     if (voice_screen_sharing(call, channel, participant) == 1 &&
                         ui->side >= (microphone ? 20 : 14)) {
-                        sharing = theme_text_symbols() || simple ? "[▶]" : "[📺]";
+                        sharing = theme_text_symbols() || simple ? "[▶]" : "[💻]";
                         sharing_width = text_label(NULL, 0, 0, 32, sharing);
                     }
                     int background = focused ? THEME_FOCUS_AREA : THEME_PANEL;

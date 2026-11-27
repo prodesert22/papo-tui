@@ -6,6 +6,7 @@
  * timestamps, as the server's slot reuse does. */
 #define GST_USE_UNSTABLE_API
 #include "net/voice/audio.h"
+#include "net/voice/worker.h"
 #include "voice_devices.h"
 #include "voice_peer.h"
 #include <gst/gst.h>
@@ -51,6 +52,73 @@ static GstPadProbeReturn retime(GstPad *pad, GstPadProbeInfo *info, gpointer dat
         retime_one(&buffer, 0, GUINT_TO_POINTER(offset));
         GST_PAD_PROBE_INFO_DATA(info) = buffer;
     }
+    return GST_PAD_PROBE_OK;
+}
+/* What the server does to the red sender's packets on their way to a slot:
+ * while nobody is subscribed none goes; a new subscription starts at a
+ * keyframe; and the slot's sequence numbers run on across the silence. */
+enum { RED_FORWARDING, RED_UNSUBSCRIBED, RED_AWAITS_KEYFRAME };
+static gint red_state, red_keyframes;
+static guint16 red_sequence;
+static bool red_started;
+static gboolean relay_one(GstBuffer **buffer, guint index, gpointer data)
+{
+    (void)index;
+    (void)data;
+    *buffer = gst_buffer_make_writable(*buffer);
+    GstRTPBuffer rtp = GST_RTP_BUFFER_INIT;
+    if (!gst_rtp_buffer_map(*buffer, GST_MAP_READWRITE, &rtp))
+        return TRUE;
+    const guint8 *p = gst_rtp_buffer_get_payload(&rtp);
+    guint size = gst_rtp_buffer_get_payload_len(&rtp), at = 1;
+    bool key = false;
+    if (size > 1 && (p[0] & 0x10) && !(p[0] & 0x07)) {
+        if (p[0] & 0x80) {
+            guint8 extension = p[at++];
+            if (extension & 0x80)
+                at += at < size && (p[at] & 0x80) ? 2 : 1;
+            if (extension & 0x40)
+                ++at;
+            if (extension & 0x30)
+                ++at;
+        }
+        key = at < size && !(p[at] & 0x01);
+    }
+    gint state = g_atomic_int_get(&red_state);
+    if (state == RED_AWAITS_KEYFRAME && key)
+        g_atomic_int_set(&red_state, state = RED_FORWARDING);
+    bool forwarded = state == RED_FORWARDING;
+    if (forwarded) {
+        if (!red_started)
+            red_sequence = gst_rtp_buffer_get_seq(&rtp);
+        red_started = true;
+        gst_rtp_buffer_set_seq(&rtp, red_sequence++);
+        if (key)
+            g_atomic_int_inc(&red_keyframes);
+    }
+    gst_rtp_buffer_unmap(&rtp);
+    if (!forwarded) {
+        gst_buffer_unref(*buffer);
+        *buffer = NULL; /* Removes it from the list. */
+    }
+    return TRUE;
+}
+static GstPadProbeReturn relay(GstPad *pad, GstPadProbeInfo *info, gpointer data)
+{
+    (void)pad;
+    (void)data;
+    if (info->type & GST_PAD_PROBE_TYPE_BUFFER_LIST) {
+        GstBufferList *list = gst_buffer_list_make_writable(GST_PAD_PROBE_INFO_BUFFER_LIST(info));
+        GST_PAD_PROBE_INFO_DATA(info) = list;
+        gst_buffer_list_foreach(list, relay_one, NULL);
+        return gst_buffer_list_length(list) ? GST_PAD_PROBE_OK : GST_PAD_PROBE_DROP;
+    }
+    GstBuffer *buffer = gst_buffer_ref(GST_PAD_PROBE_INFO_BUFFER(info));
+    relay_one(&buffer, 0, NULL);
+    if (!buffer)
+        return GST_PAD_PROBE_DROP;
+    gst_buffer_unref(GST_PAD_PROBE_INFO_BUFFER(info));
+    GST_PAD_PROBE_INFO_DATA(info) = buffer;
     return GST_PAD_PROBE_OK;
 }
 static void keyframe(GstElement *pipeline, const char *encoder)
@@ -154,6 +222,12 @@ int main(void)
                       NULL, NULL);
     gst_object_unref(pay_src);
     gst_object_unref(pay);
+    GstElement *red_valve = gst_bin_get_by_name(GST_BIN(peer), "red-valve");
+    GstPad *red_sent = gst_element_get_static_pad(red_valve, "src");
+    gst_pad_add_probe(red_sent, GST_PAD_PROBE_TYPE_BUFFER | GST_PAD_PROBE_TYPE_BUFFER_LIST, relay,
+                      NULL, NULL);
+    gst_object_unref(red_sent);
+    gst_object_unref(red_valve);
     GAsyncQueue *ice = g_async_queue_new();
     g_signal_connect(rtc, "on-ice-candidate", G_CALLBACK(voice_peer_ice), ice);
     g_signal_connect(rtc, "pad-added", G_CALLBACK(voice_peer_drain), peer);
@@ -183,6 +257,9 @@ int main(void)
                 g_assert_nonnull(strstr(sdp, "VP8/90000"));
                 g_assert_nonnull(strstr(sdp, "VP9/90000"));
                 g_assert_nonnull(strstr(sdp, "H264/90000"));
+                /* The server estimates a viewer's bandwidth from its reports
+                 * on transport-wide numbers, which need the extension. */
+                g_assert_nonnull(strstr(sdp, "transport-wide-cc-extensions-01"));
                 /* Video lines 1 and 2 follow the microphone. */
                 static const voice_peer_sender senders[] = {{"red-out", 1, 1001},
                                                             {"blue-out", 2, 2002}};
@@ -223,7 +300,7 @@ int main(void)
 
     /* Watching: the slot's frames come at the default thumbnail size. */
     uint64_t seen[2] = {0, 0};
-    g_assert(voice_audio_watch(audio, 1, -1));
+    g_assert(voice_audio_watch(audio, 1, -1, "red"));
     g_usleep(50000);
     forward(peer, "red-valve", true);
     keyframe(peer, "red-enc");
@@ -249,9 +326,54 @@ int main(void)
     g_assert_cmpint(frame->height, ==, 90);
     voice_frame_free(frame);
 
+    /* The same publisher subscribed again, as a thumbnail followed by the
+     * live screen: its stream goes on from its own timestamps and, as the
+     * server sends it, from the slot's next sequence number, starting at a
+     * keyframe. That keyframe is shown: its first packet is not taken for one
+     * given up as lost while nothing came. */
+    g_atomic_int_set(&red_state, RED_UNSUBSCRIBED);
+    g_usleep(1500000); /* Longer than a jitter buffer waits for a packet. */
+    g_assert(voice_audio_watch(audio, 2, -1, "red"));
+    g_usleep(50000);
+    gint keyframes_sent = g_atomic_int_get(&red_keyframes);
+    g_atomic_int_set(&red_state, RED_AWAITS_KEYFRAME);
+    keyframe(peer, "red-enc");
+    frame = NULL;
+    deadline = g_get_monotonic_time() + 6000000;
+    while (g_get_monotonic_time() < deadline && (!frame || frame->generation != 2)) {
+        voice_frame_free(frame);
+        frame = next_frame(audio, 0, &seen[0], 1000000);
+    }
+    g_assert_nonnull(frame);
+    g_assert_cmpuint(frame->generation, ==, 2);
+    g_assert_cmpint(colour(frame), ==, 'r');
+    voice_frame_free(frame);
+    g_assert_cmpint(g_atomic_int_get(&red_keyframes) - keyframes_sent, ==, 1);
+
+    /* A subscription to someone else that the server refuses brings nothing:
+     * the line keeps its occupant, who is shown again when asked for. */
+    forward(peer, "red-valve", false);
+    g_usleep(300000);
+    g_assert(voice_audio_watch(audio, 3, -1, "refused"));
+    g_usleep(100000);
+    g_assert(voice_audio_watch(audio, 4, -1, "red"));
+    g_usleep(50000);
+    forward(peer, "red-valve", true);
+    keyframe(peer, "red-enc");
+    frame = NULL;
+    deadline = g_get_monotonic_time() + 6000000;
+    while (g_get_monotonic_time() < deadline && (!frame || frame->generation != 4)) {
+        voice_frame_free(frame);
+        frame = next_frame(audio, 0, &seen[0], 1000000);
+    }
+    g_assert_nonnull(frame);
+    g_assert_cmpuint(frame->generation, ==, 4);
+    g_assert_cmpint(colour(frame), ==, 'r');
+    voice_frame_free(frame);
+
     /* A new occupant is expected: the previous one's packets, which continue
      * its timestamps, never reach the frames. */
-    g_assert(voice_audio_watch(audio, 2, -1));
+    g_assert(voice_audio_watch(audio, 5, -1, "other"));
     g_usleep(100000);
     voice_frame_free(voice_audio_take_frame(audio, 0));
     seen[0] = voice_audio_frame_revision(audio, 0);
@@ -265,11 +387,18 @@ int main(void)
     keyframe(peer, "red-enc");
     frame = next_frame(audio, 0, &seen[0], 6000000);
     g_assert_nonnull(frame);
-    g_assert_cmpuint(frame->generation, ==, 2);
+    g_assert_cmpuint(frame->generation, ==, 5);
     g_assert_cmpint(colour(frame), ==, 'b');
     voice_frame_free(frame);
 
-    /* The second line is the server's second slot. */
+    /* The second line is the server's second slot. It was silent since the
+     * call began: as in a call a few seconds old, its source has timed out
+     * before its first picture, which is what the RTP session reports here. */
+    GstElement *session = gst_bin_get_by_name(GST_BIN(audio->rtc), "rtpbin");
+    g_assert_nonnull(session);
+    g_signal_emit_by_name(session, "on-sender-timeout", 0U, 2002U);
+    g_signal_emit_by_name(session, "on-timeout", 0U, 2002U);
+    gst_object_unref(session);
     forward(peer, "red-valve", false);
     forward(peer, "blue-valve", true);
     keyframe(peer, "blue-enc");
@@ -278,6 +407,32 @@ int main(void)
     g_assert_cmpuint(frame->slot, ==, 1);
     g_assert_cmpint(colour(frame), ==, 'b');
     voice_frame_free(frame);
+
+    /* That stream is still on its own line: the next offer, which describes
+     * every line from what it carries, is made. On the microphone's line the
+     * picture would make it fail, and with it sharing after watching. */
+    voice_share_request request = {.kind = VOICE_SHARE_TEST,
+                                   .width = 320,
+                                   .height = 180,
+                                   .max_width = 320,
+                                   .max_height = 180,
+                                   .framerate = 15,
+                                   .fd = -1};
+    g_assert(voice_audio_share_start(audio, &request, "VP8"));
+    bool offered_again = false;
+    deadline = g_get_monotonic_time() + 6000000;
+    while (!offered_again && g_get_monotonic_time() < deadline) {
+        json_t *event;
+        while ((event = voice_audio_pop(audio))) {
+            g_assert_cmpstr(string(event, "type"), !=, "audio_error");
+            g_assert_cmpstr(string(event, "type"), !=, "share_error");
+            if (!strcmp(string(event, "type"), "offer"))
+                offered_again = strstr(string(event, "sdp"), "a=sendonly") != NULL;
+            json_decref(event);
+        }
+        g_usleep(1000);
+    }
+    g_assert(offered_again);
 
     /* Stopping the call drops the frames it left. */
     voice_audio_stop(audio);

@@ -170,7 +170,7 @@
   **A captura da tela parou.** (The screen capture stopped) is a failure on
   your computer; the other notices come from the server.
 - **A shared screen plays no sound:** the member must share it with sound, and
-  the server must send screen sound; then **[🔈 Áudio da tela]** shows while you
+  the server must send screen sound; then **[🎧 Áudio da tela]** shows while you
   watch it live. Check that the button is not crossed out (`o` turns it on) and
   that the call audio is on.
 - **A live screen stops moving:** a menu, popup or dialog is open over it; the

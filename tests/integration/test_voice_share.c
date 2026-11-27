@@ -7,10 +7,13 @@
  * share alone. */
 #define GST_USE_UNSTABLE_API
 #include "net/voice/audio.h"
+#include "net/voice/worker.h"
 #include "voice_devices.h"
 #include "voice_peer.h"
 #include <gst/gst.h>
+#include <gst/rtp/gstrtpbuffer.h>
 #include <gst/sdp/sdp.h>
+#include <gst/video/video.h>
 #include <gst/webrtc/webrtc.h>
 #include <stdio.h>
 #include <string.h>
@@ -27,6 +30,36 @@ static GstPadProbeReturn count(GstPad *pad, GstPadProbeInfo *info, gpointer data
     (void)info;
     (void)data;
     g_atomic_int_inc(&decoded);
+    return GST_PAD_PROBE_OK;
+}
+static gint keyframes;
+/* Counts the packets that begin a VP8 keyframe (RFC 7741: start of the first
+ * partition, and the frame tag's lowest bit clear). */
+static GstPadProbeReturn keyframe_starts(GstPad *pad, GstPadProbeInfo *info, gpointer data)
+{
+    (void)pad;
+    (void)data;
+    GstRTPBuffer rtp = GST_RTP_BUFFER_INIT;
+    GstBuffer *buffer = GST_PAD_PROBE_INFO_BUFFER(info);
+    if (!buffer || !gst_rtp_buffer_map(buffer, GST_MAP_READ, &rtp))
+        return GST_PAD_PROBE_OK;
+    const guint8 *p = gst_rtp_buffer_get_payload(&rtp);
+    guint size = gst_rtp_buffer_get_payload_len(&rtp), at = 1;
+    if (size > 1) {
+        bool start = p[0] & 0x10, first = !(p[0] & 0x07);
+        if (p[0] & 0x80) {
+            guint8 extension = p[at++];
+            if (extension & 0x80)
+                at += at < size && (p[at] & 0x80) ? 2 : 1;
+            if (extension & 0x40)
+                ++at;
+            if (extension & 0x30)
+                ++at;
+        }
+        if (start && first && at < size && !(p[at] & 0x01))
+            g_atomic_int_inc(&keyframes);
+    }
+    gst_rtp_buffer_unmap(&rtp);
     return GST_PAD_PROBE_OK;
 }
 /* The shared screen is decoded; anything else the client sends is drained. */
@@ -55,6 +88,7 @@ static void receive(GstElement *rtc, GstPad *pad, gpointer pipeline)
     gst_pad_add_probe(output, GST_PAD_PROBE_TYPE_BUFFER, count, NULL, NULL);
     gst_object_unref(output);
     gst_object_unref(decoder);
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER, keyframe_starts, NULL, NULL);
     GstPad *sink = gst_element_get_static_pad(branch, "sink");
     g_assert_cmpint(gst_pad_link(pad, sink), ==, GST_PAD_LINK_OK);
     gst_object_unref(sink);
@@ -66,6 +100,7 @@ typedef struct {
     GAsyncQueue *ice;
     json_t *early;
     bool connected, answered_once;
+    bool hold; /* The next offer is returned without its answer. */
 } session;
 static const char *const msids[] = {"papo-audio papo-audio-0", ""};
 /* Pumps events until an offer is answered or an event of type wanted comes;
@@ -82,8 +117,11 @@ static json_t *pump(session *s, const char *wanted, gint64 timeout)
             if (!strcmp(type, "share_error") && wanted && !strcmp(wanted, "share_error"))
                 found = json_incref(event);
             else if (!strcmp(type, "offer")) {
-                voice_peer_answer(s->peer, s->rtc, s->audio, string(event, "sdp"), NULL, 0, msids,
-                                  2);
+                if (s->hold)
+                    s->hold = false;
+                else
+                    voice_peer_answer(s->peer, s->rtc, s->audio, string(event, "sdp"), NULL, 0,
+                                      msids, 2);
                 if (wanted && !strcmp(wanted, "offer"))
                     found = json_pack("{s:s}", "sdp", string(event, "sdp"));
                 s->answered_once = true;
@@ -221,16 +259,65 @@ int main(void)
                                    .max_width = 320,
                                    .max_height = 180,
                                    .framerate = 15};
+    g_assert(!voice_audio_share_sending(audio));
+    s.hold = true;
     g_assert(voice_audio_share_start(audio, &request, "VP8"));
     event = pump(&s, "offer", 6000000);
     g_assert_nonnull(event);
     screen_line first = screen_of(string(event, "sdp"));
-    json_decref(event);
     g_assert_cmpuint(first.lines, ==, 2);
     g_assert_cmpstr(first.direction, ==, "sendonly");
     g_assert(first.vp8);
     g_assert_cmpuint(first.ssrc, !=, 0);
+    /* Until the server answers that offer nothing of the screen is sent: a
+     * stream the server has not been told of would be bound to no share.
+     * Negative temporal assertion: the capture runs, as its preview shows. */
+    voice_frame *early = NULL;
+    gint64 deadline_early = g_get_monotonic_time() + 4000000;
+    while (!early && g_get_monotonic_time() < deadline_early) {
+        g_usleep(20000);
+        early = voice_audio_take_preview(audio);
+    }
+    g_assert_nonnull(early);
+    voice_frame_free(early);
+    g_assert(!voice_audio_share_sending(audio));
+    voice_peer_answer(s.peer, s.rtc, s.audio, string(event, "sdp"), NULL, 0, msids, 2);
+    s.answered_once = true;
+    json_decref(event);
+    gint64 sending = g_get_monotonic_time() + 4000000;
+    while (!voice_audio_share_sending(audio) && g_get_monotonic_time() < sending)
+        json_decref(pump(&s, "none", 20000));
+    g_assert(voice_audio_share_sending(audio));
     g_assert(decoded_past(5, 6000000));
+    /* Viewers and the server ask for keyframes freely, and each is a whole
+     * picture. Requests reach the encoder's branch as they do from the RTP
+     * session: up from the connection's pad for the line. Two a tenth of a
+     * second apart bring one keyframe at once and one when half a second has
+     * passed: the second is put off, not lost, for a server asks again when
+     * the first keyframe came too early for the viewer it was for. */
+    g_usleep(600000);
+    gint before = g_atomic_int_get(&keyframes);
+    gst_pad_push_event(audio->share_sink,
+                       gst_video_event_new_upstream_force_key_unit(GST_CLOCK_TIME_NONE, TRUE, 1));
+    g_usleep(100000);
+    gst_pad_push_event(audio->share_sink,
+                       gst_video_event_new_upstream_force_key_unit(GST_CLOCK_TIME_NONE, TRUE, 2));
+    g_usleep(250000);
+    g_assert_cmpint(g_atomic_int_get(&keyframes) - before, ==, 1);
+    g_usleep(650000);
+    g_assert_cmpint(g_atomic_int_get(&keyframes) - before, ==, 2);
+    /* Forty in two seconds, a flood, bring one each half second: answered one
+     * by one they would crowd everything else out. */
+    before = g_atomic_int_get(&keyframes);
+    for (guint i = 0; i < 40; ++i) {
+        gst_pad_push_event(audio->share_sink, gst_video_event_new_upstream_force_key_unit(
+                                                  GST_CLOCK_TIME_NONE, TRUE, 3 + i));
+        g_usleep(50000);
+    }
+    g_usleep(700000);
+    gint answered = g_atomic_int_get(&keyframes) - before;
+    g_assert_cmpint(answered, >=, 4);
+    g_assert_cmpint(answered, <=, 6);
     /* A preview a second, at the preview's width and the frames' shape. */
     voice_frame *shown = NULL;
     deadline = g_get_monotonic_time() + 4000000;
@@ -247,6 +334,7 @@ int main(void)
     g_assert(voice_audio_share_stop(audio));
     event = pump(&s, "offer", 6000000);
     g_assert_nonnull(event);
+    g_assert(!voice_audio_share_sending(audio));
     screen_line stopped = screen_of(string(event, "sdp"));
     json_decref(event);
     g_assert_cmpuint(stopped.lines, ==, 2);

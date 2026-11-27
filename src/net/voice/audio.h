@@ -40,10 +40,20 @@ bool voice_audio_share_stop(voice_audio *audio);
  * caller, or NULL; the revision changes with each one. */
 voice_frame *voice_audio_take_preview(voice_audio *audio);
 unsigned voice_audio_preview_revision(voice_audio *audio);
+/* Whether the shared screen is leaving for the server: from the answer to the
+ * offer that takes its line until the share stops. */
+bool voice_audio_share_sending(voice_audio *audio);
 /* Silences or restores every received screen-share audio stream; the call's
  * own output switch still applies on top. */
 bool voice_audio_screen_mute(voice_audio *audio, bool muted);
-bool voice_audio_watch(voice_audio *audio, uint64_t generation, int first_seq);
+/* A subscription to publisher is about to fill a video slot: frames carry
+ * generation once its first keyframe arrives. What the slot still delivers of
+ * an earlier occupant is told apart by first_seq (the server's first sequence
+ * number, -1 when it gives none) or by its RTP timestamps, which a new
+ * publisher does not continue. A slot that already carries publisher's stream
+ * goes on with its timeline: only the wait for a keyframe applies. */
+bool voice_audio_watch(voice_audio *audio, uint64_t generation, int first_seq,
+                       const char *publisher);
 /* Pixel size frames of slot are scaled to, letterboxed; 0 x 0 keeps 320x180. */
 bool voice_audio_frame_size(voice_audio *audio, unsigned slot, int width, int height);
 /* Counts frames decoded in slot; any thread may read it. */

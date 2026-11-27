@@ -63,6 +63,22 @@ class Cache(unittest.TestCase):
             self.assertEqual(list(Path(directory).iterdir()), [path])
             self.assertTrue(all(not r[2] for r in server.requests if "/webhooks/" in r[1]))
 
+    def test_live_pictures_replaced_while_painted_leave_no_memory_behind(self):
+        with HistoryMock(count=1) as server, tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [BINARY, server.url, "live"],
+                env=dict(os.environ, TMPDIR=directory),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            report = json.loads(result.stdout)
+            self.assertTrue(report["live"])
+            # Three hundred 960x540 pictures are 466 MB; a few live at a time.
+            self.assertLess(report["peak_megabytes"], 64)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
     def test_screen_pixels_are_ready_at_once_and_kept_until_dropped(self):
         with HistoryMock(count=1) as server, tempfile.TemporaryDirectory() as directory:
             result = subprocess.run(

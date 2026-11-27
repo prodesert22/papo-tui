@@ -386,6 +386,50 @@ void voice_worker_offer(voice_audio *a, GstPad *pad)
     a->offer_waiting = true;
     offer_when_ready(a);
 }
+/* webrtcbin forgets which line a received SSRC belongs to when that source
+ * times out or says goodbye, and gives a stream it cannot place to the first
+ * line. A slot of the server is silent until someone is heard or watched, so
+ * within seconds of joining every slot is forgotten: a screen watched later
+ * lands on the microphone's line, and the next offer, which describes each
+ * line from its pads, fails on it. The server keeps its lines and their SSRCs
+ * for as long as the connection lasts, so nothing is to be forgotten here. */
+/* The server keeps a slot's sequence numbers running on across its silences:
+ * a stream that comes back starts at the very number expected next. A jitter
+ * buffer that guesses when that packet was due, from the pace of the ones
+ * before, gives it up for lost during the silence and throws it away when it
+ * comes. It is the first packet of the keyframe a screen comes back with, so
+ * the picture would wait for another keyframe. A gap seen when a later packet
+ * arrives is still asked for again. */
+static void patient(GstElement *rtp, GstElement *buffer, guint session, guint ssrc, gpointer data)
+{
+    (void)rtp;
+    (void)session;
+    (void)ssrc;
+    (void)data;
+    if (g_object_class_find_property(G_OBJECT_GET_CLASS(buffer), "rtx-next-seqnum"))
+        g_object_set(buffer, "rtx-next-seqnum", FALSE, NULL);
+}
+static void keep_lines(GstElement *rtc)
+{
+    static const char *const forgetting[] = {"on-sender-timeout", "on-timeout", "on-bye-ssrc",
+                                             "on-bye-timeout"};
+    GstElement *rtp = gst_bin_get_by_name(GST_BIN(rtc), "rtpbin");
+    if (!rtp) {
+        diagnostic("received lines: no rtpbin to keep them");
+        return;
+    }
+    guint kept = 0;
+    for (size_t i = 0; i < G_N_ELEMENTS(forgetting); ++i) {
+        guint id = g_signal_lookup(forgetting[i], G_OBJECT_TYPE(rtp));
+        if (id)
+            kept += g_signal_handlers_disconnect_matched(
+                rtp, G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_DATA, id, 0, NULL, NULL, rtc);
+    }
+    diagnostic("received lines: kept past %u of %u timeouts", kept,
+               (guint)G_N_ELEMENTS(forgetting));
+    g_signal_connect(rtp, "new-jitterbuffer", G_CALLBACK(patient), NULL);
+    gst_object_unref(rtp);
+}
 static void close_pipeline(voice_audio *a)
 {
     /* The capture feeds this pipeline: it stops first. */
@@ -635,6 +679,7 @@ static bool start_pipeline(voice_audio *a, const audio_command *c)
         if (!a->rtc)
             return false;
         gst_object_unref(a->rtc);
+        keep_lines(a->rtc);
         if (!configure_ice(a, c->ice))
             return false;
         guint64 *epoch = g_new(guint64, 1);
@@ -926,6 +971,8 @@ static gpointer worker(gpointer data)
                     gst_promise_unref(promise);
                     if (!failed)
                         voice_video_describe(a, remote->sdp);
+                    if (!failed && !offer)
+                        voice_share_answered(a);
                     gst_webrtc_session_description_free(remote);
                     if (failed) {
                         diagnostic("remote description rejected");
@@ -1139,6 +1186,10 @@ unsigned voice_audio_preview_revision(voice_audio *a)
 {
     return a ? (unsigned)g_atomic_int_get(&a->preview_revision) : 0;
 }
+bool voice_audio_share_sending(voice_audio *a)
+{
+    return a && g_atomic_int_get(&a->share_gate);
+}
 bool voice_audio_screen_mute(voice_audio *a, bool muted)
 {
     if (!a)
@@ -1148,14 +1199,16 @@ bool voice_audio_screen_mute(voice_audio *a, bool muted)
     c->flag = muted;
     return submit(a, c);
 }
-bool voice_audio_watch(voice_audio *a, uint64_t generation, int first_seq)
+bool voice_audio_watch(voice_audio *a, uint64_t generation, int first_seq, const char *publisher)
 {
     if (!a || first_seq > 65535)
         return false;
+    unsigned name = publisher && *publisher ? g_str_hash(publisher) : 0;
     audio_command *c = g_new0(audio_command, 1);
     c->kind = WATCH;
     c->epoch = generation;
     c->first_seq = first_seq;
+    c->publisher = publisher && *publisher && !name ? 1 : name;
     return submit(a, c);
 }
 bool voice_audio_frame_size(voice_audio *a, unsigned slot, int width, int height)
