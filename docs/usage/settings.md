@@ -53,18 +53,31 @@ file dialogs stay in Portuguese.
 
 Press **Ctrl+S** and go to **Aparência** (Appearance). **Aceleração por
 hardware** (Hardware acceleration), below the interface language, lets the
-graphics card decode the videos you play, which leaves the processor free. It
+graphics card do the heavy work on video, which leaves the processor free. It
 is checked when the program is first used.
 
-The card is used only for the video formats it and its driver support: on
-Linux through VA-API, on Windows through Direct3D 11. For any other video, and
-for every video while the box is unchecked, the processor decodes. The picture
-is the same either way. Uncheck the box if videos show a damaged picture, or
-the program closes when one starts, on your computer.
+- **Videos you play:** the card decodes them, on Linux through VA-API and on
+  Windows through Direct3D 11.
+- **Screens in [voice calls](voice-calls.md#shared-screens), on Linux:** the
+  card decodes the screens you watch and prepares the one you share, through
+  VA-API. What it does depends on the video format the server uses for
+  screens: with H.264 it decodes, and sizes and encodes your screen; with VP9
+  it decodes; with VP8 and VP9 it sizes the picture of your screen and the
+  processor encodes it. This needs GStreamer's VA-API plugin (`va`) and the
+  card's VA-API driver.
 
-Change it with ←/→, Space, Enter or a click, then select **Salvar e aplicar**
-(Save and apply). The choice belongs to this device and serves from the next
-video you open.
+The card is used only for what it and its driver support. For anything else,
+and for everything while the box is unchecked, the processor does the work,
+and the picture is the same either way. When the card fails at a screen in the
+middle of a call, the processor takes over and the call goes on: a screen you
+watch stops for a second or two, and a share that had already begun ends with
+a notice and uses the processor when you share again. The card is tried again
+after the program restarts, or after the box is unchecked and checked again.
+
+Uncheck the box if videos or screens show a damaged picture, or the program
+closes when one starts, on your computer. Change it with ←/→, Space, Enter or
+a click, then select **Salvar e aplicar** (Save and apply). The choice belongs
+to this device and serves from the next video or screen.
 
 ## Theme and history display
 

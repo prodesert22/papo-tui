@@ -92,58 +92,164 @@ static gint64 number(GstElement *element, const char *property)
     g_value_unset(&wide);
     return result;
 }
-/* Each installed chain parses into elements with the names the worker looks
- * for, and its encoder takes the numbers under whatever names it has. */
+/* The most a numeric property takes, to see a number held to it. */
+static gint64 most(GstElement *element, const char *property)
+{
+    GParamSpec *spec = g_object_class_find_property(G_OBJECT_GET_CLASS(element), property);
+    g_assert_nonnull(spec);
+    return G_IS_PARAM_SPEC_UINT(spec)  ? (gint64)G_PARAM_SPEC_UINT(spec)->maximum
+           : G_IS_PARAM_SPEC_INT(spec) ? (gint64)G_PARAM_SPEC_INT(spec)->maximum
+                                       : G_MAXINT64;
+}
+/* Each chain installed parses into elements with the names the worker looks
+ * for, and its encoder takes the numbers under whatever names, units and
+ * ranges it has. The card's chains are checked where this machine has them. */
 static unsigned chains(void)
 {
-    static const voice_codec all[] = {VOICE_VP8, VOICE_VP9, VOICE_H264};
+    static const voice_codec all[] = {VOICE_VP8, VOICE_VP9, VOICE_H264, VOICE_CODEC_NONE};
+    static const voice_stage stages[] = {VOICE_DECODE, VOICE_ENCODE, VOICE_SCALE};
+    static const char *const named[] = {"depay", "encoder", "scale"};
     unsigned found = 0;
     for (size_t i = 0; i < G_N_ELEMENTS(all); ++i)
-        for (int encode = 0; encode < 2; ++encode) {
-            const voice_chain *chain = voice_chain_select(all[i], encode);
-            if (!chain) {
-                printf("%s %s: not in this GStreamer, skipped.\n", voice_codec_name(all[i]),
-                       encode ? "encoding" : "decoding");
-                continue;
+        for (size_t k = 0; k < G_N_ELEMENTS(stages); ++k)
+            for (int hardware = 0; hardware < 2; ++hardware) {
+                const voice_chain *chain = voice_chain_select(all[i], stages[k], hardware);
+                /* Sizing serves every codec and belongs to none. */
+                if ((all[i] == VOICE_CODEC_NONE) != (stages[k] == VOICE_SCALE)) {
+                    g_assert_null(chain);
+                    continue;
+                }
+                if (!chain) {
+                    printf("%s stage %d: not in this GStreamer, skipped.\n",
+                           voice_codec_name(all[i]), (int)stages[k]);
+                    continue;
+                }
+                /* Without the card allowed, only the processor's. */
+                g_assert(hardware || !chain->hardware);
+                if (hardware && !chain->hardware)
+                    continue; /* Seen already as the processor's. */
+                ++found;
+                g_assert_cmpint(chain->codec, ==, all[i]);
+                g_assert_cmpint(chain->stage, ==, stages[k]);
+                g_assert_nonnull(chain->name);
+                GError *error = NULL;
+                GstElement *bin = gst_parse_bin_from_description(chain->launch, true, &error);
+                g_assert_no_error(error);
+                g_assert_nonnull(bin);
+                gst_object_ref_sink(bin);
+                GstElement *element = gst_bin_get_by_name(GST_BIN(bin), named[k]);
+                g_assert_nonnull(element);
+                if (stages[k] == VOICE_DECODE) {
+                    g_assert_null(chain->bitrate);
+                    g_assert_null(chain->raw);
+                } else if (stages[k] == VOICE_SCALE) {
+                    voice_chain_configure(chain, element, 0, 0, 3, 30);
+                    if (chain->threads)
+                        g_assert_cmpint(number(element, chain->threads), ==, 3);
+                } else {
+                    GstElement *pay = gst_bin_get_by_name(GST_BIN(bin), "pay");
+                    g_assert_nonnull(pay);
+                    gst_object_unref(pay);
+                    g_assert_nonnull(chain->raw);
+                    g_assert_cmpuint(chain->unit, >, 0);
+                    /* A keyframe interval past what the encoder takes is held
+                     * to it instead of being refused. */
+                    voice_chain_configure(chain, element, 1500000, 3000, 3, 30);
+                    g_assert_cmpint(number(element, chain->bitrate), ==, 1500000 / chain->unit);
+                    g_assert_cmpint(number(element, chain->interval), ==,
+                                    MIN(3000, most(element, chain->interval)));
+                    char **threads = g_strsplit(chain->threads ? chain->threads : "", " ", -1);
+                    for (char **name = threads; *name; ++name)
+                        g_assert_cmpint(number(element, *name), ==, 3);
+                    g_strfreev(threads);
+                    /* Keyframes held to thirty frames' worth of bits, in percent. */
+                    if (chain->burst)
+                        g_assert_cmpint(number(element, chain->burst), ==, 900);
+                }
+                gst_object_unref(element);
+                gst_object_unref(bin);
             }
-            ++found;
-            g_assert_cmpint(chain->codec, ==, all[i]);
-            g_assert_cmpint(chain->encode, ==, encode);
-            g_assert_nonnull(chain->name);
-            GError *error = NULL;
-            GstElement *bin = gst_parse_bin_from_description(chain->launch, true, &error);
-            g_assert_no_error(error);
-            g_assert_nonnull(bin);
-            gst_object_ref_sink(bin);
-            if (!encode) {
-                GstElement *depay = gst_bin_get_by_name(GST_BIN(bin), "depay");
-                g_assert_nonnull(depay);
-                gst_object_unref(depay);
-                g_assert_null(chain->bitrate);
-            } else {
-                GstElement *encoder = gst_bin_get_by_name(GST_BIN(bin), "encoder"),
-                           *pay = gst_bin_get_by_name(GST_BIN(bin), "pay");
-                g_assert_nonnull(encoder);
-                g_assert_nonnull(pay);
-                voice_chain_configure(chain, encoder, 1500000, 3000, 3, 30);
-                g_assert_cmpint(number(encoder, chain->bitrate), ==, 1500000);
-                g_assert_cmpint(number(encoder, chain->interval), ==, 3000);
-                char **threads = g_strsplit(chain->threads, " ", -1);
-                for (char **name = threads; *name; ++name)
-                    g_assert_cmpint(number(encoder, *name), ==, 3);
-                g_strfreev(threads);
-                /* Keyframes held to thirty frames' worth of bits, in percent. */
-                if (chain->burst)
-                    g_assert_cmpint(number(encoder, chain->burst), ==, 900);
-                gst_object_unref(encoder);
-                gst_object_unref(pay);
-            }
-            gst_object_unref(bin);
-        }
     voice_chain_configure(NULL, NULL, 1, 1, 1, 1);
-    g_assert_null(voice_chain_select(VOICE_CODEC_NONE, false));
-    g_assert_null(voice_chain_select(VOICE_CODEC_NONE, true));
     return found;
+}
+/* A chain that failed is passed over until the failures are forgotten, which
+ * turning the setting on again does. */
+static void failures(void)
+{
+    /* The processor's chains are the last there are: none is set aside. */
+    const voice_chain *software = voice_chain_select(VOICE_VP8, VOICE_ENCODE, false);
+    if (software) {
+        voice_chain_failed(software);
+        g_assert(voice_chain_select(VOICE_VP8, VOICE_ENCODE, false) == software);
+    }
+    voice_chain_failed(NULL);
+    static const voice_chain stranger = {
+        .codec = VOICE_VP8, .stage = VOICE_DECODE, .hardware = true};
+    voice_chain_failed(&stranger);
+    const voice_chain *card = voice_chain_select(VOICE_H264, VOICE_ENCODE, true);
+    if (!card || !card->hardware) {
+        puts("No card encodes H.264 here: a card's failures are tested with the stand-ins.");
+        return;
+    }
+    const voice_chain *sizing = voice_chain_select(VOICE_CODEC_NONE, VOICE_SCALE, true);
+    voice_chain_failed(card);
+    const voice_chain *next = voice_chain_select(VOICE_H264, VOICE_ENCODE, true);
+    g_assert(next != card);
+    g_assert(!next || !next->hardware);
+    /* Another stage's chains are untouched. */
+    g_assert(voice_chain_select(VOICE_CODEC_NONE, VOICE_SCALE, true) == sizing);
+    /* The setting staying on, or going off, forgets nothing. */
+    voice_chains_setting(true);
+    g_assert(voice_chain_select(VOICE_H264, VOICE_ENCODE, true) == next);
+    voice_chains_setting(false);
+    g_assert(voice_chain_select(VOICE_H264, VOICE_ENCODE, true) == next);
+    /* Turned on again, the card gets another chance. */
+    voice_chains_setting(true);
+    g_assert(voice_chain_select(VOICE_H264, VOICE_ENCODE, true) == card);
+    voice_chain_failed(card);
+    voice_chains_reset();
+    g_assert(voice_chain_select(VOICE_H264, VOICE_ENCODE, true) == card);
+}
+/* The allowance of an encoder that skips no frames, at 800 kbit/s: 100 000
+ * bytes a second, a second's worth at most in hand, frames kept out while
+ * more than half a second is owed. Time is given, in microseconds. */
+static void budget(void)
+{
+    voice_budget b;
+    voice_budget_init(&b);
+    /* Not started, or started for an encoder that holds its own rate. */
+    g_assert(voice_budget_admit(&b, 0));
+    voice_budget_spent(&b, 10000000, 0);
+    g_assert(voice_budget_admit(&b, 0));
+    voice_budget_start(&b, 0, 0);
+    voice_budget_spent(&b, 10000000, 0);
+    g_assert(voice_budget_admit(&b, 1));
+    voice_budget_start(&b, -5, 0);
+    g_assert(voice_budget_admit(&b, 1));
+
+    voice_budget_start(&b, 800000, 1000000);
+    /* A second's worth is in hand for the first keyframe. */
+    voice_budget_spent(&b, 100000, 1000000);
+    g_assert(voice_budget_admit(&b, 1000000));
+    /* Half a second owed is the limit: one byte more keeps frames out. */
+    voice_budget_spent(&b, 49999, 1000000);
+    g_assert(voice_budget_admit(&b, 1000000));
+    voice_budget_spent(&b, 1, 1000000);
+    g_assert(!voice_budget_admit(&b, 1000000));
+    /* Ten milliseconds bring a thousand bytes back. */
+    g_assert(voice_budget_admit(&b, 1010000));
+    /* A clock that steps back fills nothing and is taken as now. */
+    voice_budget_spent(&b, 2000, 900000);
+    g_assert(!voice_budget_admit(&b, 900000));
+    g_assert(voice_budget_admit(&b, 920000));
+    /* However long nothing is sent, no more than a second's worth is kept. */
+    const gint64 later = 920000 + 3600 * (gint64)G_USEC_PER_SEC;
+    g_assert(voice_budget_admit(&b, later));
+    voice_budget_spent(&b, 149999, later);
+    g_assert(voice_budget_admit(&b, later));
+    voice_budget_spent(&b, 1, later);
+    g_assert(!voice_budget_admit(&b, later));
+    voice_budget_clear(&b);
 }
 int main(void)
 {
@@ -151,12 +257,16 @@ int main(void)
     vp8();
     vp9();
     h264();
+    budget();
     GError *error = NULL;
     if (!gst_init_check(NULL, NULL, &error)) {
         g_clear_error(&error);
         puts("Codec names and keyframe starts verified; GStreamer did not start, chains skipped.");
         return 0;
     }
-    printf("Codec names, keyframe starts and %u chains verified.\n", chains());
+    unsigned verified = chains();
+    failures();
+    printf("Codec names, keyframe starts, %u chains, failures and the budget verified.\n",
+           verified);
     return 0;
 }

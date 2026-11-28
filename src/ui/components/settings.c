@@ -866,9 +866,10 @@ static const char *appearance_description(app_settings *s)
                  "sistema, ou PAPO_LANGUAGE (pt ou en) quando definida. Mensagens e nomes "
                  "continuam como foram escritos.");
     if (s->selection == ITEM_HARDWARE)
-        return _("Usa a placa de vídeo para decodificar vídeos quando ela suporta o formato; sem "
-                 "suporte, ou desmarcada, o processador faz esse trabalho. Vale neste computador, "
-                 "a partir do próximo vídeo aberto.");
+        return _(
+            "Usa a placa de vídeo para decodificar vídeos e para as telas compartilhadas nas "
+            "chamadas, quando ela suporta o formato; sem suporte, ou desmarcada, o processador "
+            "faz esse trabalho. Vale neste computador, a partir do próximo vídeo ou tela.");
     /* Account items are saved on the server and follow the active tab. */
     if (s->selection == ITEM_THEME)
         return _("Cores da tela. Sistema usa o tema claro quando o fundo do terminal é claro. "

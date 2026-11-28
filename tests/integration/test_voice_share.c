@@ -362,6 +362,24 @@ int main(int argc, char **argv)
     g_assert_nonnull(event);
     json_decref(event);
 
+    /* The same screen at the same size keeps its encoder, whose stream is
+     * declared already: its offer is made at once and still says it sends. */
+    frames = g_atomic_int_get(&decoded);
+    g_assert(voice_audio_share_start(audio, &request, codec_tested->name));
+    event = pump(&s, "offer", 6000000);
+    g_assert_nonnull(event);
+    screen_line kept = screen_of(string(event, "sdp"));
+    json_decref(event);
+    g_assert_cmpuint(kept.lines, ==, 2);
+    g_assert_cmpstr(kept.mid, ==, first.mid);
+    g_assert_cmpstr(kept.direction, ==, "sendonly");
+    g_assert_cmpuint(kept.ssrc, ==, first.ssrc);
+    g_assert(decoded_past(frames + 5, 6000000));
+    g_assert(voice_audio_share_stop(audio));
+    event = pump(&s, "offer", 6000000);
+    g_assert_nonnull(event);
+    json_decref(event);
+
     /* A display that cannot open fails the share; the call goes on. */
     if (x11) {
         voice_share_request broken = {

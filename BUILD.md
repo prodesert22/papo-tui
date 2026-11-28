@@ -67,7 +67,10 @@ webrtc, webrtcdsp, autodetect, app, videoconvertscale, videorate, vpx, openh264
 and videoparsersbad, plus ALSA, PulseAudio and ximagesrc on Linux or WASAPI2 and
 winscreencap on Windows. A build against the system's GStreamer shares and shows
 screens in each format whose plugin is installed: vpx for VP8 and VP9, openh264
-and videoparsersbad for H.264.
+and videoparsersbad for H.264. On Linux it uses the graphics card for screens
+when the `va` plugin is installed too (`gst-plugin-va` on Arch; part of
+`gstreamer1.0-plugins-bad` on Debian and Ubuntu and of
+`gstreamer1-plugins-bad-free` on Fedora).
 Linux hosts need the X11, Xext, Xfixes and Xdamage development packages for
 ximagesrc. Bundled packages install these beside the media helpers. The audio
 worker starts lazily when devices or voice are used; Ultralight still supports
@@ -553,6 +556,11 @@ microphone packet gate and, every 2 seconds, the RTP statistics:
 - outbound packets sent;
 - the server's receiver reports for your audio;
 - inbound packets for each audio slot.
+
+It also names what each screen is decoded and encoded with, the graphics
+card's elements or the processor's: `screen decoder for line 0: vah264dec`,
+`screen encoder: vah264enc, sized by vapostproc, 4000 kbit/s`, and a line for
+each one that failed and gave its place to the next.
 
 ICE credentials, DTLS fingerprints, candidate addresses and connection
 addresses are removed. Keep these files under `build/`.

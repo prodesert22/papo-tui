@@ -16,6 +16,20 @@ if(PAPO_VOICE)
         LABELS
         voice
         media)
+    add_executable(voice-standins-test tests/unit/test_voice_standins.c
+                                       tests/support/voice_standins.c)
+    target_include_directories(voice-standins-test PRIVATE tests/support)
+    target_link_libraries(voice-standins-test PRIVATE papo_auth)
+    target_compile_options(voice-standins-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    papo_add_test(
+        NAME
+        voice-standins-unit
+        COMMAND
+        voice-standins-test
+        LABELS
+        voice
+        media)
+    papo_set_tests_properties(voice-standins-unit PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(voice-audio-test tests/integration/test_voice_audio.c
                                     tests/support/voice_devices.c)
     target_include_directories(voice-audio-test PRIVATE tests/support)
@@ -55,6 +69,72 @@ if(PAPO_VOICE)
         media)
     papo_set_tests_properties(voice-video-h264-integration PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE
                               77)
+    add_executable(
+        voice-hardware-receive-test
+        tests/integration/test_voice_hardware_receive.c tests/support/voice_devices.c
+        tests/support/voice_peer.c tests/support/voice_standins.c)
+    target_include_directories(voice-hardware-receive-test PRIVATE tests/support)
+    target_link_libraries(voice-hardware-receive-test PRIVATE papo_auth)
+    target_compile_options(voice-hardware-receive-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic
+                                                               -Werror)
+    papo_add_test(
+        NAME
+        voice-hardware-receive-card
+        COMMAND
+        voice-hardware-receive-test
+        card
+        LABELS
+        voice
+        media)
+    papo_add_test(
+        NAME
+        voice-hardware-receive-off
+        COMMAND
+        voice-hardware-receive-test
+        off
+        LABELS
+        voice
+        media)
+    papo_add_test(
+        NAME
+        voice-hardware-receive-breaks
+        COMMAND
+        voice-hardware-receive-test
+        breaks
+        LABELS
+        voice
+        media)
+    papo_add_test(
+        NAME
+        voice-hardware-receive-silent
+        COMMAND
+        voice-hardware-receive-test
+        silent
+        LABELS
+        voice
+        media)
+    papo_add_test(
+        NAME
+        voice-hardware-receive-refuses
+        COMMAND
+        voice-hardware-receive-test
+        refuses
+        LABELS
+        voice
+        media)
+    papo_set_tests_properties(
+        voice-hardware-receive-card
+        voice-hardware-receive-off
+        voice-hardware-receive-breaks
+        voice-hardware-receive-silent
+        voice-hardware-receive-refuses
+        PROPERTIES
+        TIMEOUT
+        40
+        SKIP_RETURN_CODE
+        77
+        RESOURCE_LOCK
+        voice-media)
     add_executable(voice-screen-audio-test tests/integration/test_voice_screen_audio.c
                                            tests/support/voice_devices.c tests/support/voice_peer.c)
     target_include_directories(voice-screen-audio-test PRIVATE tests/support)
@@ -95,6 +175,43 @@ if(PAPO_VOICE)
         media)
     papo_set_tests_properties(voice-share-h264-integration PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE
                               77)
+    add_executable(
+        voice-hardware-share-test
+        tests/integration/test_voice_hardware_share.c tests/support/voice_devices.c
+        tests/support/voice_peer.c tests/support/voice_standins.c)
+    target_include_directories(voice-hardware-share-test PRIVATE tests/support)
+    target_link_libraries(voice-hardware-share-test PRIVATE papo_auth)
+    target_compile_options(voice-hardware-share-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic
+                                                             -Werror)
+    # Each scenario is a whole call in a process of its own.
+    foreach(
+        scenario
+        card
+        ratio
+        off
+        refuses
+        silent
+        breaks
+        sizing)
+        papo_add_test(
+            NAME
+            voice-hardware-share-${scenario}
+            COMMAND
+            voice-hardware-share-test
+            ${scenario}
+            LABELS
+            voice
+            media)
+        papo_set_tests_properties(
+            voice-hardware-share-${scenario}
+            PROPERTIES
+            TIMEOUT
+            40
+            SKIP_RETURN_CODE
+            77
+            RESOURCE_LOCK
+            voice-media)
+    endforeach()
     # Each of these runs a WebRTC call in real time, with pauses that prove something stopped: side
     # by side on a runner's four CPUs they slow each other past their limits.
     papo_set_tests_properties(

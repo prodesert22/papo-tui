@@ -849,8 +849,8 @@ static void bus_events(voice_audio *a)
     GstMessage *message;
     bool failed = false;
     while ((message = gst_bus_pop(bus))) {
-        /* A screen's decoder failing only takes that screen away. */
-        if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR && !voice_video_error(a, message))
+        /* The screen's encoder failing only ends the share. */
+        if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR && !voice_share_error(a, message))
             failed = true;
         if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_ELEMENT) {
             const GstStructure *s = gst_message_get_structure(message);
@@ -1002,6 +1002,7 @@ static gpointer worker(gpointer data)
         send_description(a);
         bus_events(a);
         voice_share_poll(a);
+        voice_video_poll(a);
     }
     close_pipeline(a);
     if (a->devices) {

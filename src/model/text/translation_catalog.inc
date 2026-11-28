@@ -1774,7 +1774,7 @@ static const translation_entry translation_entries[] = {
     {"", "Um arquivo não pôde ser preparado. Verifique o acesso e selecione novamente.", NULL, {"A file could not be prepared. Check access and select it again.", NULL}},
     {"", "Uma troca de senha já está em andamento.", NULL, {"A password change is already in progress.", NULL}},
     {"", "Unicode", NULL, {"Unicode", NULL}},
-    {"", "Usa a placa de vídeo para decodificar vídeos quando ela suporta o formato; sem suporte, ou desmarcada, o processador faz esse trabalho. Vale neste computador, a partir do próximo vídeo aberto.", NULL, {"Uses the graphics card to decode videos when it supports the format; without support, or unchecked, the processor does that work. Applies to this computer, from the next video opened.", NULL}},
+    {"", "Usa a placa de vídeo para decodificar vídeos e para as telas compartilhadas nas chamadas, quando ela suporta o formato; sem suporte, ou desmarcada, o processador faz esse trabalho. Vale neste computador, a partir do próximo vídeo ou tela.", NULL, {"Uses the graphics card to decode videos and for the screens shared in calls, when it supports the format; without support, or unchecked, the processor does that work. Applies to this computer, from the next video or screen.", NULL}},
     {"", "Usar o perfil e voltar ao login", NULL, {"Use the profile and return to the login", NULL}},
     {"", "Use 8+ caracteres, uma letra maiúscula e um símbolo.", NULL, {"Use 8+ characters, an uppercase letter and a symbol.", NULL}},
     {"", "Use Ctrl ou Alt com letras, números, espaço e símbolos.", NULL, {"Use Ctrl or Alt with letters, digits, space and symbols.", NULL}},

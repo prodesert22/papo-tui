@@ -107,22 +107,81 @@ bool voice_codec_keyframe(voice_codec codec, const guint8 *payload, guint size)
 #define VPX                                                                                        \
     "name=encoder deadline=1 cpu-used=8 lag-in-frames=0 end-usage=cbr buffer-size=1000 "           \
     "buffer-initial-size=500 buffer-optimal-size=600 dropframe-threshold=30"
+#define H264_PAY "rtph264pay name=pay aggregate-mode=zero-latency config-interval=-1 mtu=1200"
+/* The card's rows come first within a stage. They are the ones proven on a
+ * card: VA-API with H.264 both ways, VP9 decoded, and its sizing. */
 static const voice_chain chains[] = {
-    {VOICE_VP8, false, "vp8dec", "rtpvp8depay vp8dec", "rtpvp8depay name=depay ! vp8dec", NULL,
-     NULL, NULL, NULL},
-    {VOICE_VP9, false, "vp9dec", "rtpvp9depay vp9dec", "rtpvp9depay name=depay ! vp9dec", NULL,
-     NULL, NULL, NULL},
     /* The parser puts the depayloader's units together as whole pictures,
-     * which is what the decoder takes. */
-    {VOICE_H264, false, "openh264dec", "rtph264depay h264parse openh264dec",
-     "rtph264depay name=depay ! h264parse ! openh264dec", NULL, NULL, NULL, NULL},
-    {VOICE_VP8, true, "vp8enc", "vp8enc rtpvp8pay",
-     "vp8enc " VPX " ! rtpvp8pay name=pay picture-id-mode=15-bit mtu=1200", "target-bitrate",
-     "keyframe-max-dist", "threads", "max-intra-bitrate"},
+     * which is what these decoders take. */
+    {.codec = VOICE_H264,
+     .stage = VOICE_DECODE,
+     .hardware = true,
+     .name = "vah264dec",
+     .needs = "rtph264depay h264parse vah264dec",
+     .launch = "rtph264depay name=depay ! h264parse ! vah264dec"},
+    {.codec = VOICE_VP9,
+     .stage = VOICE_DECODE,
+     .hardware = true,
+     .name = "vavp9dec",
+     .needs = "rtpvp9depay vp9parse vavp9dec",
+     .launch = "rtpvp9depay name=depay ! vp9parse ! vavp9dec"},
+    {.codec = VOICE_VP8,
+     .stage = VOICE_DECODE,
+     .name = "vp8dec",
+     .needs = "rtpvp8depay vp8dec",
+     .launch = "rtpvp8depay name=depay ! vp8dec"},
+    {.codec = VOICE_VP9,
+     .stage = VOICE_DECODE,
+     .name = "vp9dec",
+     .needs = "rtpvp9depay vp9dec",
+     .launch = "rtpvp9depay name=depay ! vp9dec"},
+    {.codec = VOICE_H264,
+     .stage = VOICE_DECODE,
+     .name = "openh264dec",
+     .needs = "rtph264depay h264parse openh264dec",
+     .launch = "rtph264depay name=depay ! h264parse ! openh264dec"},
+    /* The card's H.264 at a variable rate, where the number given is the
+     * most it sends and two thirds of it what it aims at: at a constant rate
+     * this card starts every keyframe ten decibels down and takes a second
+     * to recover, and holds a still page no better. One reference frame, as
+     * a decoder that lost a packet asks for a keyframe anyway. It encodes
+     * every frame it is given, so the frames are what holds it (unbounded).
+     * Constrained baseline is the profile every WebRTC decoder has. */
+    {.codec = VOICE_H264,
+     .stage = VOICE_ENCODE,
+     .hardware = true,
+     .name = "vah264enc",
+     .needs = "vah264enc rtph264pay",
+     .launch = "vah264enc name=encoder rate-control=vbr ref-frames=1 ! "
+               "video/x-h264,profile=constrained-baseline ! " H264_PAY,
+     .raw = "NV12",
+     .bitrate = "bitrate",
+     .interval = "key-int-max",
+     .unit = 1000,
+     .unbounded = true},
+    {.codec = VOICE_VP8,
+     .stage = VOICE_ENCODE,
+     .name = "vp8enc",
+     .needs = "vp8enc rtpvp8pay",
+     .launch = "vp8enc " VPX " ! rtpvp8pay name=pay picture-id-mode=15-bit mtu=1200",
+     .raw = "I420",
+     .bitrate = "target-bitrate",
+     .interval = "keyframe-max-dist",
+     .threads = "threads",
+     .burst = "max-intra-bitrate",
+     .unit = 1},
     /* No frames held back: VP9 would keep twenty-five by default (VPX). */
-    {VOICE_VP9, true, "vp9enc", "vp9enc rtpvp9pay",
-     "vp9enc " VPX " row-mt=true ! rtpvp9pay name=pay picture-id-mode=15-bit mtu=1200",
-     "target-bitrate", "keyframe-max-dist", "threads", "max-intra-bitrate"},
+    {.codec = VOICE_VP9,
+     .stage = VOICE_ENCODE,
+     .name = "vp9enc",
+     .needs = "vp9enc rtpvp9pay",
+     .launch = "vp9enc " VPX " row-mt=true ! rtpvp9pay name=pay picture-id-mode=15-bit mtu=1200",
+     .raw = "I420",
+     .bitrate = "target-bitrate",
+     .interval = "keyframe-max-dist",
+     .threads = "threads",
+     .burst = "max-intra-bitrate",
+     .unit = 1},
     /* OpenH264 in its screen mode, which follows scrolling and keeps a still
      * page: on a scrolling desktop it gave 32.7 dB where its camera mode gave
      * 26.7 with a third of the frames skipped. That mode holds the quantiser
@@ -130,15 +189,40 @@ static const voice_chain chains[] = {
      * the 33.3 dB the other codecs do. Frames are skipped to hold the target:
      * without it, noise on the screen was sent at fifty times the target.
      * A slice for each thread, since it encodes one slice on one thread.
-     * Constrained baseline is the profile every WebRTC decoder has, and the
-     * parameter sets go with every keyframe, for whoever starts there. */
-    {VOICE_H264, true, "openh264enc", "openh264enc rtph264pay",
-     "openh264enc name=encoder usage-type=screen rate-control=bitrate complexity=low "
-     "enable-frame-skip=true qp-min=16 slice-mode=n-slices ! "
-     "video/x-h264,profile=constrained-baseline ! "
-     "rtph264pay name=pay aggregate-mode=zero-latency config-interval=-1 mtu=1200",
-     "bitrate", "gop-size", "multi-thread num-slices", NULL},
+     * The parameter sets go with every keyframe, for whoever starts there. */
+    {.codec = VOICE_H264,
+     .stage = VOICE_ENCODE,
+     .name = "openh264enc",
+     .needs = "openh264enc rtph264pay",
+     .launch = "openh264enc name=encoder usage-type=screen rate-control=bitrate complexity=low "
+               "enable-frame-skip=true qp-min=16 slice-mode=n-slices ! "
+               "video/x-h264,profile=constrained-baseline ! " H264_PAY,
+     .raw = "I420",
+     .bitrate = "bitrate",
+     .interval = "gop-size",
+     .threads = "multi-thread num-slices",
+     .unit = 1},
+    /* The card halves a 4K screen for a fifth of what the processor spends
+     * on it, and as true to the screen; what it does to other ratios was not
+     * measured, so the caller gives it whole ratios only. It takes the
+     * formats screens are captured in, four bytes a pixel; the converter in
+     * front passes those on untouched and turns any other into one it takes. */
+    {.stage = VOICE_SCALE,
+     .hardware = true,
+     .name = "vapostproc",
+     .needs = "videoconvert vapostproc",
+     .launch = "videoconvert ! vapostproc name=scale add-borders=true"},
+    /* Lanczos: a picture that is not sent or shown at its own size keeps its
+     * small text, which the two-tap default smears. On several threads: one
+     * alone sizes a 4K frame about thirty times a second with nothing else
+     * running. */
+    {.stage = VOICE_SCALE,
+     .name = "videoconvertscale",
+     .needs = "videoconvertscale",
+     .launch = "videoconvertscale name=scale add-borders=true method=lanczos",
+     .threads = "n-threads"},
 };
+static gint failed[G_N_ELEMENTS(chains)]; /* Atomic. */
 
 static bool installed(const char *needs)
 {
@@ -153,26 +237,59 @@ static bool installed(const char *needs)
     g_strfreev(names);
     return all;
 }
-const voice_chain *voice_chain_select(voice_codec codec, bool encode)
+const voice_chain *voice_chain_select(voice_codec codec, voice_stage stage, bool hardware)
 {
+    /* A card's elements are not even looked for while it is not to be used:
+     * finding them loads its driver into the program. */
     for (size_t i = 0; i < G_N_ELEMENTS(chains); ++i)
-        if (chains[i].codec == codec && chains[i].encode == encode && installed(chains[i].needs))
+        if (chains[i].codec == codec && chains[i].stage == stage &&
+            (hardware || !chains[i].hardware) && !g_atomic_int_get(&failed[i]) &&
+            installed(chains[i].needs))
             return &chains[i];
     return NULL;
 }
+void voice_chain_failed(const voice_chain *chain)
+{
+    /* Only a card's: the processor's chains are the last there are. */
+    if (chain >= chains && chain < chains + G_N_ELEMENTS(chains) && chain->hardware)
+        g_atomic_int_set(&failed[chain - chains], true);
+}
+void voice_chains_reset(void)
+{
+    for (size_t i = 0; i < G_N_ELEMENTS(chains); ++i)
+        g_atomic_int_set(&failed[i], false);
+}
+void voice_chains_setting(bool hardware)
+{
+    static gint allowed = true; /* Atomic. */
+    if (hardware && !g_atomic_int_get(&allowed))
+        voice_chains_reset();
+    g_atomic_int_set(&allowed, hardware);
+}
 
-/* Each encoder names its properties its own way, and types them its own way:
- * the value goes as text, converted to whatever the property holds. */
-static void set(GstElement *element, const char *properties, int value)
+/* Each encoder names its properties its own way, types them its own way and
+ * takes its own range: the value is held to the range and goes as text,
+ * converted to whatever the property holds. One past the range would be
+ * refused whole and leave the default. */
+static void set(GstElement *element, const char *properties, gint64 value)
 {
     if (!properties)
         return;
-    char text[16];
-    g_snprintf(text, sizeof(text), "%d", value);
     char **names = g_strsplit(properties, " ", -1);
-    for (char **name = names; *name; ++name)
-        if (g_object_class_find_property(G_OBJECT_GET_CLASS(element), *name))
-            gst_util_set_object_arg(G_OBJECT(element), *name, text);
+    for (char **name = names; *name; ++name) {
+        GParamSpec *spec = g_object_class_find_property(G_OBJECT_GET_CLASS(element), *name);
+        if (!spec)
+            continue;
+        gint64 held = value;
+        if (G_IS_PARAM_SPEC_INT(spec))
+            held = CLAMP(held, G_PARAM_SPEC_INT(spec)->minimum, G_PARAM_SPEC_INT(spec)->maximum);
+        else if (G_IS_PARAM_SPEC_UINT(spec))
+            held = CLAMP(held, (gint64)G_PARAM_SPEC_UINT(spec)->minimum,
+                         (gint64)G_PARAM_SPEC_UINT(spec)->maximum);
+        char text[24];
+        g_snprintf(text, sizeof(text), "%" G_GINT64_FORMAT, held);
+        gst_util_set_object_arg(G_OBJECT(element), *name, text);
+    }
     g_strfreev(names);
 }
 void voice_chain_configure(const voice_chain *chain, GstElement *encoder, int bitrate, int interval,
@@ -180,9 +297,56 @@ void voice_chain_configure(const voice_chain *chain, GstElement *encoder, int bi
 {
     if (!chain || !encoder)
         return;
-    set(encoder, chain->bitrate, bitrate);
+    set(encoder, chain->bitrate, bitrate / (gint64)MAX(1U, chain->unit));
     set(encoder, chain->interval, interval);
     set(encoder, chain->threads, threads);
     /* Keyframes held to a few frames' worth of bits, in percent of one's. */
     set(encoder, chain->burst, MAX(300, framerate * 30));
+}
+
+void voice_budget_init(voice_budget *budget)
+{
+    g_mutex_init(&budget->lock);
+    budget->level = budget->updated = 0;
+    budget->bitrate = 0;
+}
+void voice_budget_clear(voice_budget *budget)
+{
+    g_mutex_clear(&budget->lock);
+}
+/* The allowance fills at the bitrate and holds no more than a second of it. */
+static void refill(voice_budget *budget, gint64 now)
+{
+    gint64 second = budget->bitrate / 8;
+    if (now > budget->updated)
+        budget->level = MIN(second, budget->level + (now - budget->updated) * second / 1000000);
+    budget->updated = now;
+}
+void voice_budget_start(voice_budget *budget, int bitrate, gint64 now)
+{
+    g_mutex_lock(&budget->lock);
+    budget->bitrate = MAX(0, bitrate);
+    budget->level = budget->bitrate / 8; /* A keyframe is owed to whoever starts. */
+    budget->updated = now;
+    g_mutex_unlock(&budget->lock);
+}
+bool voice_budget_admit(voice_budget *budget, gint64 now)
+{
+    g_mutex_lock(&budget->lock);
+    bool admitted = true;
+    if (budget->bitrate) {
+        refill(budget, now);
+        admitted = budget->level > -(gint64)(budget->bitrate / 16);
+    }
+    g_mutex_unlock(&budget->lock);
+    return admitted;
+}
+void voice_budget_spent(voice_budget *budget, gsize bytes, gint64 now)
+{
+    g_mutex_lock(&budget->lock);
+    if (budget->bitrate) {
+        refill(budget, now);
+        budget->level -= (gint64)bytes;
+    }
+    g_mutex_unlock(&budget->lock);
 }
