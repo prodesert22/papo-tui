@@ -98,10 +98,12 @@ typedef enum {
     CALL_LEAVE,
     CALL_BUTTONS
 } call_button;
-/* The last frame captured of a member's shared screen, as a cache image. */
+/* The last frame captured of a member's shared screen, as a cache image. A
+ * newer one waits in next until it is ready to paint: put in its place at
+ * once, the tile would be empty meanwhile, every second for your own screen. */
 typedef struct {
     char user[37];
-    media_resource *image;
+    media_resource *image, *next;
     uint64_t taken, failed;
 } call_thumbnail;
 typedef enum {

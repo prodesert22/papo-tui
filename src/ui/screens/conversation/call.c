@@ -171,14 +171,16 @@ static call_thumbnail *thumbnail(view *ui, const char *user)
 static void forget_thumbnail(view *ui, size_t index)
 {
     media_resource_release(ui->call_thumbnails[index].image);
+    media_resource_release(ui->call_thumbnails[index].next);
     ui->call_thumbnails[index] = ui->call_thumbnails[--ui->call_thumbnail_count];
 }
-static void keep_frame(view *ui, const voice_frame *frame, uint64_t now)
+/* True when the tile has to be painted now: its first picture, or none. */
+static bool keep_frame(view *ui, const voice_frame *frame, uint64_t now)
 {
     call_thumbnail *t = thumbnail(ui, frame->publisher);
     if (!t) {
         if (ui->call_thumbnail_count == CALL_TILE_LIMIT)
-            return;
+            return false;
         t = &ui->call_thumbnails[ui->call_thumbnail_count++];
         *t = (call_thumbnail){0};
         snprintf(t->user, sizeof(t->user), "%s", frame->publisher);
@@ -187,12 +189,16 @@ static void keep_frame(view *ui, const voice_frame *frame, uint64_t now)
         media_cache_pixels(media_view_cache(ui->media), frame->rgb, frame->width, frame->height);
     if (!image) {
         t->failed = now;
-        return;
+        return true;
     }
-    media_resource_release(t->image);
-    t->image = image;
+    /* The first picture has nothing to wait behind. */
+    bool first = !t->image;
+    media_resource **place = first ? &t->image : &t->next;
+    media_resource_release(*place);
+    *place = image;
     t->taken = now;
     t->failed = 0;
+    return first;
 }
 /* A live screen: frames come from a subscription kept while it is shown, at
  * most one waits to be encoded, and the shown one stays until the next is
@@ -283,6 +289,8 @@ static void collapse(view *ui)
         uint64_t now = 0;
         net_now_ms(&now);
         media_resource_release(t->image);
+        media_resource_release(t->next);
+        t->next = NULL;
         t->image = ui->call_live_shown;
         t->taken = now;
         t->failed = 0;
@@ -1179,8 +1187,7 @@ static bool share_poll(view *ui)
             uint64_t now = 0;
             net_now_ms(&now);
             snprintf(frame->publisher, sizeof(frame->publisher), "%s", self_id(ui));
-            keep_frame(ui, frame, now);
-            changed = true;
+            changed |= keep_frame(ui, frame, now);
         }
         voice_frame_free(frame);
     }
@@ -1257,6 +1264,26 @@ static bool live_poll(view *ui, voice_client *call, uint64_t now)
         ui->call_live_shown ? (int)voice_watch_status(call) + 8 : (int)voice_watch_status(call);
     return changed || painted != ui->call_live_state;
 }
+/* Puts the pictures that waited in their tiles, once each is ready to paint. */
+static bool show_ready(view *ui)
+{
+    if (*ui->call_expanded || covered(ui))
+        return false;
+    bool changed = false;
+    measure(ui);
+    const call_grid_layout *g = &ui->call_grid;
+    for (size_t i = 0; i < ui->call_thumbnail_count; ++i) {
+        call_thumbnail *t = &ui->call_thumbnails[i];
+        if (!t->next || !icons_resource_prepare(ui->icons, t->next, g->tile_width - 2,
+                                                g->tile_height - 3, live_pair(ui), false))
+            continue;
+        media_resource_release(t->image);
+        t->image = t->next;
+        t->next = NULL;
+        changed = true;
+    }
+    return changed;
+}
 bool conversation_call_poll(view *ui)
 {
     voice_client *call = conversation_call_shown(ui) ? joined(ui) : NULL;
@@ -1271,6 +1298,7 @@ bool conversation_call_poll(view *ui)
             changed = true;
         }
     changed |= share_poll(ui);
+    changed |= show_ready(ui);
     if (*ui->call_expanded) {
         uint64_t now = 0;
         net_now_ms(&now);
@@ -1291,11 +1319,10 @@ bool conversation_call_poll(view *ui)
     net_now_ms(&now);
     voice_frame *frame = voice_watch_take(call);
     if (frame) {
-        keep_frame(ui, frame, now);
+        changed |= keep_frame(ui, frame, now);
         if (!strcmp(frame->publisher, ui->call_capturing))
             ui->call_capturing[0] = 0;
         voice_frame_free(frame);
-        changed = true;
     }
     voice_watch_state state = voice_watch_status(call);
     if (*ui->call_capturing && strcmp(voice_watch_publisher(call), ui->call_capturing))

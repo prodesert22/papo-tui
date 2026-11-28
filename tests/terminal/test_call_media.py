@@ -10,6 +10,7 @@ from test_context import protocols
 from test_context import main as test_main
 
 import json
+import re
 import tempfile
 import time
 import unittest
@@ -818,6 +819,46 @@ class CallMedia(unittest.TestCase):
                 self.assert_one_at_a_time(server)
                 self.assertFalse(any(e.get("type") == "voice_leave" for e in server.ws_messages))
                 self.assertIn("[Sair da chamada]", self.screen(t))
+            finally:
+                self.assertTrue(t.close())
+                helper.doCleanups()
+                helper.tearDown()
+
+    def test_your_own_preview_changes_without_leaving_its_tile_empty(self):
+        with RealtimeMock() as server:
+            helper = media.MediaTerminal()
+            helper.include_icons = True
+            t = self.open(helper, server, "kitty", extra={"PAPO_SCREEN_CAPTURE_TEST": "3"})
+            try:
+                self.settled(t, lambda: len(self.thumbnail_placements(t)) >= 2)
+                t.send("s")
+                self.wait(t, "Compartilhar tela")
+                t.send("\r")
+                self.settled(t, lambda: self.shares(server) == ["screen_share_start"])
+                self.share(server, SELF)
+                self.wait(t, "Parar]")
+                # Your tile joins the two screens already shown, with its preview.
+                self.settled(t, lambda: len(self.thumbnail_placements(t)) >= 3)
+
+                # The preview is a new picture every second, and each takes the place of the one
+                # before in a single frame: a frame that only took the old one away would show
+                # the tile empty until the next, a blink a second.
+                t.read(1.5)
+                begin, deadline = len(t.output), time.monotonic() + 3.5
+                while time.monotonic() < deadline:
+                    t.read(0.03)
+                replaced, emptied = 0, []
+                for frame in bytes(t.output[begin:]).split(b"\x1b[?2026l"):
+                    actions = [
+                        dict(f.split(b"=", 1) for f in head.split(b",") if b"=" in f).get(b"a")
+                        for head in re.findall(rb"\x1b_G([^;\x1b]*)", frame)
+                    ]
+                    if b"d" in actions and b"p" not in actions:
+                        emptied.append(actions)
+                    replaced += b"d" in actions and b"p" in actions
+                self.assertEqual(emptied, [])
+                self.assertGreaterEqual(replaced, 3)
+                self.assertGreaterEqual(len(self.thumbnail_placements(t)), 3)
             finally:
                 self.assertTrue(t.close())
                 helper.doCleanups()
