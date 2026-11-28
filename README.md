@@ -64,7 +64,7 @@ version with `papo-tui --version`.
 | Android / Termux | Android 9+, standard `com.termux` | Termux DEB | — | ✅ ² |
 
 ¹ Windows on ARM64 is published with 0.5.0 but is not part of the
-1.0.0-beta.2 pre-release.
+1.0.0-beta.3 pre-release.
 ² The Termux package has no voice calls, because the WebRTC stack is not
 published for Android, and no desktop credential storage or notification popups.
 
