@@ -110,8 +110,12 @@ static bool close_in_time(const json_t *previous, const json_t *message)
 }
 bool message_same_author(const json_t *previous, const json_t *message)
 {
-    /* A local status (sending, editing) is shown in the message's own header. */
-    if (!json_is_object(previous) || !json_is_object(message) || *str(message, "_papo_status") ||
+    /* An unconfirmed send, which offers [x], joins the group and shows its
+     * status below its text. An edit awaiting the server keeps its header,
+     * where its status shows: the confirmed copy has one, marked edited. */
+    if (!json_is_object(previous) || !json_is_object(message) ||
+        (*str(message, "_papo_status") &&
+         !json_is_true(json_object_get(message, "_papo_dismiss"))) ||
         strcmp(str(previous, "channel_id"), str(message, "channel_id")) ||
         !close_in_time(previous, message))
         return false;
@@ -1147,6 +1151,16 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
     if (author_x > width - 8)
         author_x = width - 8;
     char label[1600];
+    /* Optimistic entries carry a local status, shown at the right edge of the
+     * header, or below the text when the entry continues its author's group. */
+    const char *status = str(m, "_papo_status");
+    bool failed = !strcmp(status, _("falhou"));
+    /* An unconfirmed send ends its status with a [x] button that removes it;
+     * the segment key tells the history where to place the click target. */
+    bool dismiss = *status && json_is_true(json_object_get(m, "_papo_dismiss"));
+    char status_text[64];
+    snprintf(status_text, sizeof(status_text), "%s%s", status, dismiss ? " [x]" : "");
+    int status_width = *status ? text_label(NULL, 0, 0, 44, status_text) : 0;
     if (!continuation) {
         char timestamp[192] = "";
         if (display.timestamps)
@@ -1155,14 +1169,6 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
         if (display.density != MESSAGE_DENSITY_COMPACT && !blank(b, false, false, false, 0))
             goto error;
         bool app = history_message_webhook(m);
-        /* Optimistic entries carry a local status, shown at the right edge. */
-        const char *status = str(m, "_papo_status");
-        /* An unconfirmed send ends its status with a [x] button that removes it;
-         * the segment key tells the history where to place the click target. */
-        bool dismiss = *status && json_is_true(json_object_get(m, "_papo_dismiss"));
-        char status_text[64];
-        snprintf(status_text, sizeof(status_text), "%s%s", status, dismiss ? " [x]" : "");
-        int status_width = *status ? text_label(NULL, 0, 0, 44, status_text) : 0;
         bool edited = *str(m, "edited_at");
         int metadata = (*timestamp ? text_label(NULL, 0, 0, 200, timestamp) + (edited ? 12 : 3)
                                    : (edited ? 10 : 0)) +
@@ -1196,11 +1202,10 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
         if (status_width && status_width < width - author_x) {
             size_t status_end;
             if (!column(b, 0, dismiss ? "status:dismiss" : "status", status_text,
-                        width - status_width, status_width, !strcmp(status, "falhou"), false, 0,
-                        &status_end))
+                        width - status_width, status_width, failed, false, 0, &status_end))
                 goto error;
             message_row *first = &b->rows[0];
-            first->segments[first->count - 1].muted = strcmp(status, "falhou") != 0;
+            first->segments[first->count - 1].muted = !failed;
         }
         for (size_t i = 0; i < header_end; ++i) {
             message_segment *segment = &b->rows[i].segments[0];
@@ -1489,6 +1494,14 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
         if (!text(b, "edited", "editado", width, false, false, 0))
             goto error;
         style(b, marker, true, false);
+    }
+    /* Exactly as wide as its text, so [x] is its last three cells. */
+    if (continuation && status_width && status_width <= width) {
+        size_t marker = b->count, end;
+        if (!column(b, marker, dismiss ? "status:dismiss" : "status", status_text, 0, status_width,
+                    failed, false, 0, &end))
+            goto error;
+        style(b, marker, !failed, false);
     }
     if (!blank(b, false, false, false, 0))
         goto error;

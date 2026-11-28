@@ -160,9 +160,9 @@ cached_layout *conversation_find_layout(view *ui, size_t index, int width)
         *conversation_str(m, "reply_to") ? history_reference_revision(ui->model) : 0;
     graphics_terminal terminal = graphics_terminal_get();
     bool graphics = terminal.supported && ui->media;
-    /* An optimistic entry keeps its own header, which carries the status tag; the
-     * first new message keeps its own below the "Novas mensagens" separator. */
-    bool continuation = !pending && index && index != ui->marker_index &&
+    /* An optimistic send continues its author's group like the message it
+     * becomes; the first new message keeps its header below "Novas mensagens". */
+    bool continuation = index && index != ui->marker_index &&
                         message_same_author(conversation_entry(ui, index - 1), m);
     uint64_t assets = chat_assets_emoji_revision(history_assets(ui->model));
     uint64_t display = message_display_revision();
@@ -372,8 +372,8 @@ int conversation_walk(view *ui, int first, bool paint, bool save, int *anchor)
         bool continuation = cached->continuation;
         if (!continuation)
             group_start = total;
-        bool followed = !conversation_entry_pending(ui, i + 1) && i + 1 != ui->marker_index &&
-                        message_same_author(m, conversation_entry(ui, i + 1));
+        bool followed =
+            i + 1 != ui->marker_index && message_same_author(m, conversation_entry(ui, i + 1));
         bool compact_end = ui->visible == 1 && i + 1 == entries;
         int measured_rows = cached->height;
         if (!bordered && ((followed && !spaced) || compact_end) && measured_rows &&

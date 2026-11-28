@@ -161,6 +161,31 @@ class MessageInteractions(support.MessageInteractions):
             finally:
                 self.assertTrue(terminal.close())
 
+    def test_end_moves_selection_to_newest_message_without_reloading(self):
+        with InteractionMock(count=60) as server:
+            terminal = self.open(server)
+            try:
+                self.resize(terminal, 32, 100)
+                self.wait(terminal, "Mensagem 0060")
+                terminal.send("" + "\x1bOA" * 30)
+                self.wait(terminal, "Mensagem 0030")
+                self.settled(terminal, lambda: "Mensagem 0060" not in self.screen(terminal))
+                reads = [r for r in server.requests if r[0] == "GET" and "/messages" in r[1]]
+                terminal.send("\x1bOF")
+                self.wait(terminal, "Mensagem 0060")
+                terminal.send("R")
+                self.wait(terminal, "Respondendo a")
+                self.assertIn(
+                    "Mensagem 0060",
+                    next(line for line in terminal.screen.display if "Respondendo a" in line),
+                )
+                # The loaded window already ends at the newest message.
+                self.assertEqual(
+                    [r for r in server.requests if r[0] == "GET" and "/messages" in r[1]], reads
+                )
+            finally:
+                self.assertTrue(terminal.close())
+
     def test_escape_cancels_reply_and_highlight_without_leaving_editor_or_losing_text(self):
         with InteractionMock(count=2) as server:
             terminal = self.open(server)

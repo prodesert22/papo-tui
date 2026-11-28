@@ -31,7 +31,9 @@ had scrolled up to read. Messages from other people and webhooks never move
 the history: at the newest messages they appear at the bottom, and while you
 read older ones the footer counts them as **novas mensagens** (new messages)
 until you scroll down or press End. Until the server confirms your message,
-its header shows a tag at the right:
+it shows a tag: at the right of its header, or, when it follows your own
+message and joins its group without a new avatar or name, on the line below
+its text:
 
 - **enviando** (sending): the server has not confirmed the message yet. The tag
   disappears when it does.

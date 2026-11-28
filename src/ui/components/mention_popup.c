@@ -26,6 +26,7 @@ struct mention_popup {
     history *h;
     WINDOW *window, *hint;
     bool open, dismissed;
+    bool dm; /* The active conversation is a DM: only its two people. */
     int mode;
     const profile_command_info *listed[COMMAND_ROWS], *info;
     size_t choices[COMMAND_ROWS], name_end, argument_start, argument_end;
@@ -100,6 +101,11 @@ static bool update_recent(mention_popup *p)
     json_decref(p->recent);
     p->recent = next;
     return true;
+}
+/* Borrowed user at a candidate index: a DM participant or a directory entry. */
+static json_t *candidate_user(const mention_popup *p, size_t index)
+{
+    return p->dm ? history_dm_participant(p->h, index) : history_user(p->h, index);
 }
 static void hide(mention_popup *p)
 {
@@ -296,7 +302,9 @@ bool mention_popup_update(mention_popup *p, text_buffer *b, bool enabled)
         return was;
     }
     p->open = true;
-    history_users_active(p->h, true);
+    p->dm = json_is_true(json_object_get(history_channel(p->h, history_selected(p->h)), "_dm"));
+    /* A DM mentions only its two people, so the directory is not read. */
+    history_users_active(p->h, !p->dm);
     uint64_t revision = history_users_revision(p->h);
     uint64_t messages_revision = history_messages_revision(p->h);
     bool users_changed = revision != p->users_revision;
@@ -316,8 +324,9 @@ bool mention_popup_update(mention_popup *p, text_buffer *b, bool enabled)
         g_free(normalized);
         return true;
     }
-    for (size_t i = 0; i < history_user_count(p->h) && p->count < 10000; ++i) {
-        json_t *u = history_user(p->h, i);
+    size_t candidates = p->dm ? 2 : history_user_count(p->h);
+    for (size_t i = 0; i < candidates && p->count < 10000; ++i) {
+        json_t *u = candidate_user(p, i);
         if (!u) /* No longer listed. */
             continue;
         if (strstr(str(u, "_fold_name"), folded) || strstr(str(u, "_fold_nick"), folded) ||
@@ -332,13 +341,13 @@ bool mention_popup_update(mention_popup *p, text_buffer *b, bool enabled)
     g_free(normalized);
     qsort(p->matches, p->count, sizeof(p->matches[0]), compare);
     for (size_t i = 0; i < p->count; ++i)
-        if (!strcmp(str(history_user(p->h, p->matches[i].index), "id"), p->selected_id))
+        if (!strcmp(str(candidate_user(p, p->matches[i].index), "id"), p->selected_id))
             p->selected = i;
     if (p->selected >= p->count)
         p->selected = p->count ? p->count - 1 : 0;
     if (p->count)
         snprintf(p->selected_id, sizeof(p->selected_id), "%s",
-                 str(history_user(p->h, p->matches[p->selected].index), "id"));
+                 str(candidate_user(p, p->matches[p->selected].index), "id"));
     return was != p->open || changed || old_count != p->count || users_changed || messages_changed;
 }
 static void move_selection(mention_popup *p, int delta)
@@ -354,13 +363,13 @@ static void move_selection(mention_popup *p, int delta)
     if (p->mode != MENTIONS)
         return;
     snprintf(p->selected_id, sizeof(p->selected_id), "%s",
-             str(history_user(p->h, p->matches[p->selected].index), "id"));
+             str(candidate_user(p, p->matches[p->selected].index), "id"));
 }
 static bool choose(mention_popup *p, text_buffer *b)
 {
     if (!p->count)
         return false;
-    const char *id = str(history_user(p->h, p->matches[p->selected].index), "id");
+    const char *id = str(candidate_user(p, p->matches[p->selected].index), "id");
     if (!history_uuid(id) || p->end > b->length)
         return false;
     char token[64];
@@ -651,7 +660,7 @@ WINDOW *mention_popup_draw(mention_popup *p, int cy, int cx, int left, int avail
         wattrset(p->window, COLOR_PAIR(i == p->selected ? THEME_FOCUSED : THEME_PANEL) |
                                 (i == p->selected ? A_BOLD : 0));
         if (i < p->count) {
-            json_t *u = history_user(p->h, p->matches[i].index);
+            json_t *u = candidate_user(p, p->matches[i].index);
             wattrset(p->window,
                      COLOR_PAIR(theme_member_pair(history_member_color(p->h, str(u, "id")),
                                                   i == p->selected ? THEME_FOCUSED : THEME_PANEL)) |
@@ -662,13 +671,15 @@ WINDOW *mention_popup_draw(mention_popup *p, int cy, int cx, int left, int avail
             text_label(p->window, row + 1, 1, width - 2, label);
         } else
             text_label(p->window, row + 1, 1, width - 2,
-                       !strncmp(history_users_notice(p->h), "Carregando", 10)
+                       !p->dm && !strncmp(history_users_notice(p->h), "Carregando", 10)
                            ? _("Carregando…")
                            : _("Nenhum usuário encontrado."));
     }
     wattrset(p->window, COLOR_PAIR(THEME_PANEL_MUTED));
     text_label(p->window, height - 2, 1, width - 2,
-               *p->error ? p->error : history_users_notice(p->h));
+               *p->error ? p->error
+               : p->dm   ? _("Tab / Enter / clique: mencionar")
+                         : history_users_notice(p->h));
     wnoutrefresh(p->window);
     /* The floating window must not take the editor's terminal cursor. */
     setsyx(cy, cx);

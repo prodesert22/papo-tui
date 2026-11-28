@@ -132,6 +132,52 @@ class SendProduct(support.SendProduct):
                 server.send_release.set()
                 self.assertTrue(terminal.close())
 
+    def test_send_after_own_message_joins_its_group_while_pending(self):
+        with HistoryMock(count=0) as server:
+            terminal = self.open(server)
+            try:
+                terminal.send("Primeira minha\n")
+                self.wait(terminal, "Mensagem confirmada")
+                wait_for_screen(
+                    terminal,
+                    lambda: "enviando" not in self.screen(terminal),
+                    "the first send confirmed",
+                )
+                lines = self.history_text(terminal).splitlines()
+                headers = sum("josé ·" in line for line in lines)
+                self.assertGreaterEqual(headers, 1)
+
+                def row(text):
+                    rows = [y for y, line in enumerate(lines) if text in line]
+                    self.assertEqual(len(rows), 1, text)
+                    return rows[0]
+
+                server.scenario = "send-held"
+                terminal.send("Segunda minha\n")
+                self.wait(terminal, "enviando [x]")
+                lines = self.history_text(terminal).splitlines()
+                # No avatar or header of its own: the text continues the group
+                # right below the previous message, with its tag underneath.
+                self.assertEqual(sum("josé ·" in line for line in lines), headers)
+                self.assertEqual(row("Segunda minha"), row("Primeira minha") + 1)
+                self.assertEqual(row("enviando [x]"), row("Segunda minha") + 1)
+                server.send_release.set()
+                wait_for_screen(
+                    terminal,
+                    lambda: "enviando" not in self.screen(terminal),
+                    "the second send confirmed",
+                )
+                lines = self.history_text(terminal).splitlines()
+                self.assertEqual(sum("josé ·" in line for line in lines), headers)
+                self.assertEqual(row("Segunda minha"), row("Primeira minha") + 1)
+                self.assertEqual(
+                    [m["content"] for m in server.sent_messages],
+                    ["Primeira minha", "Segunda minha"],
+                )
+            finally:
+                server.send_release.set()
+                self.assertTrue(terminal.close())
+
     def test_alt_arrows_leave_message_selection_for_the_new_focus(self):
         with HistoryMock(count=3) as server:
             terminal = self.open(server)

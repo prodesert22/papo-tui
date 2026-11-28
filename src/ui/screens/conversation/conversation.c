@@ -1887,7 +1887,13 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
                 conversation_scroll_history(ui, key == KEY_DOWN ? 1 : ui->visible, true);
             } else if (type == KEY_CODE_YES && key == KEY_END) {
                 scope = DRAW_CONVERSATION;
-                conversation_scroll_latest(ui, !ui->unseen);
+                /* Loads only when the loaded window ends before the newest
+                 * messages; Ctrl+R reloads them on purpose. */
+                conversation_scroll_latest(ui, false);
+                /* In message selection, the selection follows to the newest
+                 * message once the latest page is in place. */
+                if (ui->navigating)
+                    ui->select_latest = true;
             } else if (enter && conversation_input(ui))
                 conversation_set_focus(ui, MESSAGE_INPUT);
             else if (enter && !history_retry(ui->model)) {
