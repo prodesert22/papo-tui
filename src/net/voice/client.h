@@ -72,6 +72,8 @@ typedef enum {
 } voice_share_state;
 /* Why this call cannot send a screen now, translated, or NULL when it can. */
 const char *voice_share_blocked(const voice_client *voice);
+/* Whether the computer's sound can go with a shared screen on this system. */
+bool voice_share_audio(const voice_client *voice);
 /* Announces the share to the server, then offers its video line. False when
  * blocked or a share is already under way. */
 bool voice_share_start(voice_client *voice, const voice_share_request *request);

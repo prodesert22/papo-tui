@@ -369,15 +369,24 @@ static void send_description(voice_audio *a)
  * bundles several transceivers cannot route an undeclared SSRC. */
 static void offer_when_ready(voice_audio *a)
 {
-    if (!a->offer_waiting || !a->payload || !gst_pad_has_current_caps(a->payload))
+    if (!a->offer_waiting || !a->payload || !gst_pad_has_current_caps(a->payload) ||
+        (a->payload_also && !gst_pad_has_current_caps(a->payload_also)))
         return;
     a->offer_waiting = false;
+    g_clear_object(&a->payload_also);
     create_description(a, true);
+}
+void voice_worker_offer_also(voice_audio *a, GstPad *pad)
+{
+    g_clear_object(&a->payload_also);
+    if (pad)
+        a->payload_also = gst_object_ref(pad);
 }
 void voice_worker_offer(voice_audio *a, GstPad *pad)
 {
     if (!pad) {
         a->offer_waiting = false;
+        g_clear_object(&a->payload_also);
         create_description(a, true);
         return;
     }
@@ -439,6 +448,7 @@ static void close_pipeline(voice_audio *a)
     g_atomic_int_set(&a->trickle, false);
     g_atomic_int_set(&a->gathered, 0);
     a->describing = a->offer_waiting = false;
+    g_clear_object(&a->payload_also);
     if (a->payload) {
         gst_object_unref(a->payload);
         a->payload = NULL;
@@ -1018,7 +1028,8 @@ static gpointer worker(gpointer data)
             } else if (c->kind == QUIT)
                 quit = true;
             command_free(c);
-        }
+        } else if (initialized)
+            voice_share_idle(a);
         offer_when_ready(a);
         send_description(a);
         bus_events(a);

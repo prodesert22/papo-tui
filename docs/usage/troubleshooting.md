@@ -181,6 +181,14 @@
   the server must send screen sound; then **[🎧 Áudio da tela]** shows while you
   watch it live. Check that the button is not crossed out (`o` turns it on) and
   that the call audio is on.
+- **The others do not hear my computer when I share my screen:** check
+  **Compartilhar o áudio do computador** (Share the computer's audio) in the
+  share dialog. The box is there only on Linux systems whose sound server is
+  PipeWire; without it only the picture is shared. Each viewer hears the sound
+  while watching your screen live, with **[🎧 Áudio da tela]** on. A program
+  that starts playing after the share began is added by itself; Papo TUI's own
+  sound is never sent. See
+  [Sharing the computer's sound](voice-calls.md#sharing-the-computers-sound).
 - **A live screen stops moving:** a menu, popup or dialog is open over it; the
   screen continues when it closes. On Sixel and iTerm2 terminals, live screens
   update a few times a second.

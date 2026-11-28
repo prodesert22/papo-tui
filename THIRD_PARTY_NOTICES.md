@@ -24,6 +24,7 @@ taken from the emoji map published by Emzi0767; see data/emoji/README.md.
 | libva / libdrm / libdisplay-info | Linux hardware video decoding; libva is the system's, with a copy kept in the Linux packages as a fallback | MIT/X11 / MIT |
 | Noto Emoji | Emoji font | OFL-1.1 |
 | GStreamer core and base/good/bad plugins | WebRTC, audio devices, meters and DSP | LGPL-2.1-or-later in distributed configurations |
+| libpulse (PulseAudio client library) | Linux: sound devices through GStreamer, and following which programs play to share the computer's sound | LGPL-2.1-or-later |
 | libnice | ICE/STUN/TURN | MPL-1.1 OR LGPL-2.1-only |
 | Opus | Voice encoding and decoding | BSD-3-Clause |
 | libsrtp | Secure RTP | BSD-3-Clause |

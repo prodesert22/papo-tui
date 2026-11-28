@@ -612,9 +612,11 @@ static void share_toggle(view *ui)
     }
     profile_config *config = ui->connections->config;
     screen_share_config chosen =
-        config ? config->screen_share
-               : (screen_share_config){.height = 1080, .framerate = 15, .cursor = true};
-    share_dialog_open(&ui->share, &sources, chosen.height, chosen.framerate, chosen.cursor);
+        config
+            ? config->screen_share
+            : (screen_share_config){.height = 1080, .framerate = 15, .cursor = true, .audio = true};
+    share_dialog_open(&ui->share, &sources, chosen.height, chosen.framerate, chosen.cursor,
+                      chosen.audio, voice_share_audio(call));
 }
 void conversation_call_share(view *ui)
 {
@@ -624,13 +626,13 @@ void conversation_call_share(view *ui)
     /* What was chosen is how the next share starts, on this device. A file
      * that cannot be written keeps the choice for this share only. */
     int height, framerate;
-    bool cursor;
-    share_dialog_choices(&ui->share, &height, &framerate, &cursor);
+    bool cursor, audio;
+    share_dialog_choices(&ui->share, &height, &framerate, &cursor, &audio);
     profile_config *config = ui->connections->config;
     if (config &&
         (config->screen_share.height != height || config->screen_share.framerate != framerate ||
-         config->screen_share.cursor != cursor))
-        profiles_set_screen_share(config, height, framerate, cursor);
+         config->screen_share.cursor != cursor || config->screen_share.audio != audio))
+        profiles_set_screen_share(config, height, framerate, cursor, audio);
     voice_client *call = conversation_call_shown(ui) ? joined(ui) : NULL;
     if (call && request.kind == VOICE_SHARE_PORTAL) {
         /* The desktop asks what to share; the share starts with its answer. */

@@ -50,7 +50,7 @@ struct voice_client {
     char share_notice[192];
     /* From the worker: the coders present and the server's answer. */
     bool encode_vp8, encode_vp9, encode_h264;
-    bool capture_x11, capture_test, capture_portal, capture_windows;
+    bool capture_x11, capture_test, capture_portal, capture_windows, capture_audio;
     bool decode_vp8, decode_vp9, decode_h264;
     char video_codec[16];
     unsigned video_slots;
@@ -1154,6 +1154,9 @@ bool voice_poll(voice_client *v)
             v->capture_portal = json_is_true(json_object_get(event, "portal"));
             v->capture_windows = json_is_true(json_object_get(event, "windows"));
             ++v->revision;
+        } else if (!strcmp(type, "share_audio")) {
+            /* Read when the share dialog opens: nothing on screen changes with it. */
+            v->capture_audio = json_is_true(json_object_get(event, "available"));
         } else if (!strcmp(type, "video_support")) {
             v->decode_vp8 = json_is_true(json_object_get(event, "vp8"));
             v->decode_vp9 = json_is_true(json_object_get(event, "vp9"));
@@ -1378,6 +1381,13 @@ const char *voice_share_blocked(const voice_client *v)
     if (!codec_ready(v, true))
         return _("Esta instalação não tem o codificador de vídeo para compartilhar a tela.");
     return NULL;
+}
+bool voice_share_audio(const voice_client *v)
+{
+    /* Tests of a system that cannot share the computer's sound. */
+    if (fake_media())
+        return v && !g_getenv("PAPO_VOICE_FAKE_MEDIA_NO_AUDIO");
+    return v && v->capture_audio;
 }
 bool voice_share_captures(const voice_client *v, voice_share_kind kind)
 {

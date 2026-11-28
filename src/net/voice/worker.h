@@ -108,7 +108,8 @@ struct voice_audio {
     GstClockTime voice_until;
     /* A local description waits for ICE gathering before it is sent. */
     bool describing, describe_offer, offer_waiting;
-    GstPad *payload; /* Payloader source; the offer waits for its caps. */
+    GstPad *payload;      /* Payloader source; the offer waits for its caps. */
+    GstPad *payload_also; /* A second one the same offer waits for, or NULL. */
     gint64 describe_deadline, describe_quiet;
     gint describe_seen;
     voice_offer_layout layout;
@@ -150,6 +151,21 @@ struct voice_audio {
     GMutex preview_lock;
     voice_frame *preview;
     gint preview_revision; /* Atomic. */
+    /* The computer's sound, sent with the screen (sound.c). The captures and
+     * their mixer are a pipeline apart; the branch that encodes, its line and
+     * its SSRC last as long as the call. */
+    struct system_audio *sound_server; /* What plays now; NULL in a test. */
+    GstElement *sound_capture, *sound_branch;
+    GstPad *sound_sink, *sound_payload;
+    GstWebRTCRTPTransceiver *sound_transceiver;
+    /* One capture for each program, by the server's number for its stream;
+     * those whose capture failed wait until the server lists them no more. */
+    GstElement *sound_sources[16];
+    guint32 sound_serials[16], sound_refused[16];
+    size_t sound_count, sound_refused_count;
+    gint64 sound_checked;
+    gint sound_gate;  /* As share_gate: the sound leaves between the answer and the stop. */
+    bool sound_asked; /* Whether the system's sound can be shared has been asked and told. */
 };
 
 /* audio.c */
@@ -191,6 +207,7 @@ static inline bool voice_keyframe_due(gint *last)
 void voice_share_init(voice_audio *audio);  /* Any thread, before the worker. */
 void voice_share_clear(voice_audio *audio); /* Last reference. */
 void voice_share_support(voice_audio *audio);
+void voice_share_idle(voice_audio *audio); /* No command waits: time for what may take a moment. */
 void voice_share_command(voice_audio *audio, const audio_command *command);
 void voice_share_poll(voice_audio *audio);
 /* True for an error of the encoder branch, which ends at most the share. */
@@ -199,4 +216,20 @@ void voice_share_answered(voice_audio *audio); /* A remote answer was applied. *
 void voice_share_close(voice_audio *audio);    /* Before the call's pipeline stops. */
 /* audio.c: the next offer waits for pad's caps, so it declares the SSRC. */
 void voice_worker_offer(voice_audio *audio, GstPad *pad);
+/* A second pad the next offer waits for as well; NULL for none. Told before
+ * voice_worker_offer, and forgotten once that offer is made. */
+void voice_worker_offer_also(voice_audio *audio, GstPad *pad);
+
+/* sound.c: the computer's sound with a shared screen; the worker thread. */
+bool voice_sound_available(void); /* The system's sound can be shared here. */
+/* Starts capturing and sets the line to send; test sends a tone instead of
+ * what plays. False when the screen is to be shared without sound. */
+bool voice_sound_start(voice_audio *audio, bool test);
+GstPad *voice_sound_payload(voice_audio *audio); /* Borrowed; NULL when no sound is sent. */
+void voice_sound_stop(voice_audio *audio);       /* The line goes inactive; the caller offers. */
+void voice_sound_poll(voice_audio *audio);       /* Follows the programs that play. */
+/* True for an error of the sound's branch, which ends the sound alone. */
+bool voice_sound_error(voice_audio *audio, GstMessage *message);
+void voice_sound_answered(voice_audio *audio);
+void voice_sound_close(voice_audio *audio);
 #endif

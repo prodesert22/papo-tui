@@ -1942,6 +1942,10 @@ msgid "Compartilhar a tela na chamada ou parar de compartilhar"
 msgstr "Share the screen in the call or stop sharing"
 
 #: src/ui/components/share_dialog.c
+msgid "Compartilhar o áudio do computador"
+msgstr "Share the computer's audio"
+
+#: src/ui/components/share_dialog.c
 msgid "Compartilhar tela"
 msgstr "Share screen"
 

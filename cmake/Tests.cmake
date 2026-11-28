@@ -319,6 +319,24 @@ if(BUILD_TESTING)
         input
         platform)
     papo_set_tests_properties(termux-keyboard-terminal PROPERTIES TIMEOUT 120)
+    add_executable(system-audio-rules-test tests/unit/test_system_audio_rules.c
+                                           src/platform/linux/system_audio_rules.c)
+    target_include_directories(system-audio-rules-test PRIVATE src)
+    target_link_libraries(system-audio-rules-test PRIVATE PkgConfig::GLIB)
+    target_compile_options(system-audio-rules-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    papo_add_test(
+        NAME
+        system-audio-rules-unit
+        COMMAND
+        system-audio-rules-test
+        LABELS
+        voice
+        platform)
+    if(PAPO_VOICE)
+        add_executable(system-audio-probe tests/probes/system_audio_probe.c)
+        target_link_libraries(system-audio-probe PRIVATE papo_auth)
+        target_compile_options(system-audio-probe PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
     add_executable(media-probe tests/probes/media_probe.c)
     target_link_libraries(media-probe PRIVATE papo_auth)
     target_compile_options(media-probe PRIVATE -Wall -Wextra -Wpedantic -Werror)

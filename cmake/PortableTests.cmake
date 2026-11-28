@@ -185,6 +185,21 @@ if(PAPO_VOICE)
         media)
     papo_set_tests_properties(voice-share-h264-integration PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE
                               77)
+    add_executable(voice-share-sound-test tests/integration/test_voice_share_sound.c
+                                          tests/support/voice_devices.c tests/support/voice_peer.c)
+    target_include_directories(voice-share-sound-test PRIVATE tests/support)
+    target_link_libraries(voice-share-sound-test PRIVATE papo_auth)
+    target_compile_options(voice-share-sound-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    papo_add_test(
+        NAME
+        voice-share-sound-integration
+        COMMAND
+        voice-share-sound-test
+        LABELS
+        voice
+        media)
+    papo_set_tests_properties(voice-share-sound-integration PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE
+                              77)
     add_executable(
         voice-hardware-share-test
         tests/integration/test_voice_hardware_share.c tests/support/voice_devices.c
@@ -236,6 +251,7 @@ if(PAPO_VOICE)
         voice-screen-audio-integration
         voice-share-integration
         voice-share-h264-integration
+        voice-share-sound-integration
         PROPERTIES
         RESOURCE_LOCK
         voice-media)

@@ -20,5 +20,8 @@ typedef struct {
     int fd;
     unsigned node;
     int monitor; /* VOICE_SHARE_WINDOWS: the monitor's place in the system's list. */
+    /* Sends what other programs play, on an audio line of its own beside the
+     * screen's; ignored where voice_share_audio says it cannot be done. */
+    bool audio;
 } voice_share_request;
 #endif

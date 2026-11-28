@@ -136,7 +136,8 @@ static bool decode(profile_config *config, json_t *root)
     config->player_volume = PLAYER_VOLUME_DEFAULT;
     audio_config_default(&config->audio);
     accessibility_default(&config->accessibility);
-    config->screen_share = (screen_share_config){.height = 1080, .framerate = 15, .cursor = true};
+    config->screen_share =
+        (screen_share_config){.height = 1080, .framerate = 15, .cursor = true, .audio = true};
     config->hardware_acceleration = true;
     if (!json_is_object(root) || !json_is_integer(json_object_get(root, "version")))
         return false;
@@ -229,16 +230,20 @@ static bool decode(profile_config *config, json_t *root)
                *height = json_object_get(share, "height"),
                *framerate = json_object_get(share, "framerate"),
                *cursor = json_object_get(share, "cursor");
-        if (!json_is_object(share) || json_object_size(share) != 3 || !json_is_integer(height) ||
-            !json_is_integer(framerate) || !json_is_boolean(cursor) ||
-            json_integer_value(height) > 1080 || json_integer_value(framerate) > 30 ||
+        /* Format 18 added the computer's sound; earlier files send it, as it is by default. */
+        json_t *audio = json_object_get(share, "audio");
+        if (!json_is_object(share) || json_object_size(share) != (version >= 18 ? 4U : 3U) ||
+            !json_is_integer(height) || !json_is_integer(framerate) || !json_is_boolean(cursor) ||
+            (version >= 18 && !json_is_boolean(audio)) || json_integer_value(height) > 1080 ||
+            json_integer_value(framerate) > 30 ||
             !screen_share_valid((int)json_integer_value(height),
                                 (int)json_integer_value(framerate)))
             return false;
         config->screen_share =
             (screen_share_config){.height = (int)json_integer_value(height),
                                   .framerate = (int)json_integer_value(framerate),
-                                  .cursor = json_is_true(cursor)};
+                                  .cursor = json_is_true(cursor),
+                                  .audio = version >= 18 ? json_is_true(audio) : true};
     }
     if (version >= 17) {
         json_t *hardware = json_object_get(root, "hardware_acceleration");
@@ -285,7 +290,8 @@ bool profiles_reload(profile_config *config)
     config->update_check = true;
     audio_config_default(&config->audio);
     accessibility_default(&config->accessibility);
-    config->screen_share = (screen_share_config){.height = 1080, .framerate = 15, .cursor = true};
+    config->screen_share =
+        (screen_share_config){.height = 1080, .framerate = 15, .cursor = true, .audio = true};
     config->hardware_acceleration = true;
     hardware_acceleration_set(true);
     config->player_volume = PLAYER_VOLUME_DEFAULT;
@@ -418,9 +424,9 @@ static bool save_locked(profile_config *config)
     json_t *audio = audio_config_encode(&config->audio);
     json_t *shortcuts = keymap_overrides_encode(&config->shortcuts);
     json_t *accessibility = accessibility_encode(&config->accessibility);
-    json_t *share =
-        json_pack("{s:i,s:i,s:b}", "height", config->screen_share.height, "framerate",
-                  config->screen_share.framerate, "cursor", config->screen_share.cursor);
+    json_t *share = json_pack("{s:i,s:i,s:b,s:b}", "height", config->screen_share.height,
+                              "framerate", config->screen_share.framerate, "cursor",
+                              config->screen_share.cursor, "audio", config->screen_share.audio);
     if (!root || !audio || !shortcuts || !accessibility || !share ||
         json_object_set(root, "screen_share", share) < 0 ||
         json_object_set(root, "audio", audio) < 0 ||
@@ -607,15 +613,16 @@ bool profiles_set_update_check(profile_config *config, bool automatic)
     copy->update_check = automatic;
     return commit(config, copy);
 }
-bool profiles_set_screen_share(profile_config *config, int height, int framerate, bool cursor)
+bool profiles_set_screen_share(profile_config *config, int height, int framerate, bool cursor,
+                               bool audio)
 {
     if (!screen_share_valid(height, framerate))
         return error(config, _("Opção de compartilhamento de tela inválida."));
     profile_config *copy = candidate(config);
     if (!copy)
         return false;
-    copy->screen_share =
-        (screen_share_config){.height = height, .framerate = framerate, .cursor = cursor};
+    copy->screen_share = (screen_share_config){
+        .height = height, .framerate = framerate, .cursor = cursor, .audio = audio};
     return commit(config, copy);
 }
 bool profiles_set_update_prereleases(profile_config *config, bool accepted)

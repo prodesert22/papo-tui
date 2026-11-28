@@ -25,7 +25,7 @@ voice_share_kind share_dialog_kind(screen_capture_system system)
     }
 }
 void share_dialog_open(share_dialog *d, const screen_capture_sources *sources, int height,
-                       int framerate, bool cursor)
+                       int framerate, bool cursor, bool audio, bool audio_offered)
 {
     if (!sources || (!sources->count && sources->system != SCREEN_CAPTURE_PORTAL))
         return;
@@ -33,6 +33,8 @@ void share_dialog_open(share_dialog *d, const screen_capture_sources *sources, i
     d->quality = height == 720 ? 0 : 1;
     d->rate = framerate == 5 ? 0 : framerate == 30 ? 2 : 1;
     d->cursor = cursor;
+    d->audio = audio;
+    d->audio_offered = audio_offered;
     /* The primary monitor, when the system tells which it is. */
     d->source = 0;
     for (size_t i = 0; i < sources->count; ++i)
@@ -42,11 +44,13 @@ void share_dialog_open(share_dialog *d, const screen_capture_sources *sources, i
     d->chosen = false;
     d->open = true;
 }
-void share_dialog_choices(const share_dialog *d, int *height, int *framerate, bool *cursor)
+void share_dialog_choices(const share_dialog *d, int *height, int *framerate, bool *cursor,
+                          bool *audio)
 {
     *height = HEIGHTS[CLAMP(d->quality, 0, 1)];
     *framerate = RATES[CLAMP(d->rate, 0, 2)];
     *cursor = d->cursor;
+    *audio = d->audio;
 }
 void share_dialog_close(share_dialog *d)
 {
@@ -76,6 +80,7 @@ bool share_dialog_take(share_dialog *d, voice_share_request *request)
                                      .width = area->width,
                                      .height = area->height,
                                      .cursor = d->cursor,
+                                     .audio = d->audio && d->audio_offered,
                                      .max_width = WIDTHS[d->quality],
                                      .max_height = HEIGHTS[d->quality],
                                      .framerate = RATES[d->rate]};
@@ -93,11 +98,26 @@ static void step_focus(share_dialog *d, int delta)
     /* Nothing to choose in a list the desktop will show itself. */
     if (d->focus == SHARE_FOCUS_SOURCES && !d->sources.count)
         d->focus = delta < 0 ? SHARE_FOCUS_CANCEL : SHARE_FOCUS_QUALITY;
+    /* Nor in an option the system cannot honor. */
+    if (d->focus == SHARE_FOCUS_AUDIO && !d->audio_offered)
+        d->focus = delta < 0 ? SHARE_FOCUS_CURSOR : SHARE_FOCUS_START;
 }
 /* Rows of the list, or of the note in its place. */
 static int source_rows(const share_dialog *d)
 {
     return d->sources.count ? (int)d->sources.count : 2;
+}
+/* The blank row above the buttons. The sound's option adds a row of its own, so
+ * the blank one goes where the terminal has no room for both: the dialog then
+ * fits the same smallest terminal as without that option. */
+static bool spaced(const share_dialog *d)
+{
+    return !d->audio_offered || LINES >= SOURCE_ROW + source_rows(d) + 7 + 1 + 2;
+}
+/* Row of the buttons, relative to the first option's. */
+static int button_row(const share_dialog *d)
+{
+    return 3 + (d->audio_offered ? 1 : 0) + (spaced(d) ? 1 : 0);
 }
 static void adjust(share_dialog *d, int delta)
 {
@@ -135,7 +155,10 @@ static void click(share_dialog *d, int y, int x)
     } else if (y == options + 2 && within(x, 2, d->cursor_width)) {
         d->cursor = !d->cursor;
         d->focus = SHARE_FOCUS_CURSOR;
-    } else if (y == options + 4) {
+    } else if (d->audio_offered && y == options + 3 && within(x, 2, d->audio_width)) {
+        d->audio = !d->audio;
+        d->focus = SHARE_FOCUS_AUDIO;
+    } else if (y == options + button_row(d)) {
         if (within(x, d->start_x, d->start_width))
             choose(d);
         else if (within(x, d->cancel_x, d->cancel_width))
@@ -184,6 +207,8 @@ bool share_dialog_key(share_dialog *d, int type, uint32_t key)
     if (type == OK && key == ' ') {
         if (d->focus == SHARE_FOCUS_CURSOR)
             d->cursor = !d->cursor;
+        else if (d->focus == SHARE_FOCUS_AUDIO)
+            d->audio = !d->audio;
         else if (d->focus == SHARE_FOCUS_START)
             choose(d);
         else if (d->focus == SHARE_FOCUS_CANCEL)
@@ -199,7 +224,7 @@ bool share_dialog_key(share_dialog *d, int type, uint32_t key)
             ((delta < 0 && d->source > 0) || (delta > 0 && d->source + 1 < d->sources.count)))
             d->source = (size_t)((int)d->source + delta);
         else if (d->focus == SHARE_FOCUS_CANCEL && delta < 0)
-            d->focus = SHARE_FOCUS_CURSOR;
+            d->focus = d->audio_offered ? SHARE_FOCUS_AUDIO : SHARE_FOCUS_CURSOR;
         else if (!(d->focus == SHARE_FOCUS_SOURCES && delta < 0) &&
                  !(d->focus == SHARE_FOCUS_QUALITY && delta < 0 && !d->sources.count) &&
                  !(d->focus >= SHARE_FOCUS_START && delta > 0))
@@ -231,7 +256,7 @@ WINDOW *share_dialog_draw(share_dialog *d)
 {
     if (!d->open)
         return NULL;
-    int rows = source_rows(d), height = SOURCE_ROW + rows + 7;
+    int rows = source_rows(d), height = SOURCE_ROW + rows + 1 + button_row(d) + 2;
     int width = COLS - 4 < 58 ? COLS - 4 : 58;
     if (COLS < 40 || LINES < height + 2)
         return NULL;
@@ -299,17 +324,28 @@ WINDOW *share_dialog_draw(share_dialog *d)
     wattrset(w, d->focus == SHARE_FOCUS_CURSOR ? COLOR_PAIR(THEME_FOCUSED) | A_BOLD
                                                : COLOR_PAIR(THEME_PANEL));
     d->cursor_width = text_label(w, y + 2, 2, width - 4, pointer);
+    d->audio_width = 0;
+    if (d->audio_offered) {
+        char sound[128];
+        snprintf(sound, sizeof(sound), "[%s] %s", d->audio ? "x" : " ",
+                 _("Compartilhar o áudio do computador"));
+        wattrset(w, d->focus == SHARE_FOCUS_AUDIO ? COLOR_PAIR(THEME_FOCUSED) | A_BOLD
+                                                  : COLOR_PAIR(THEME_PANEL));
+        d->audio_width = text_label(w, y + 3, 2, width - 4, sound);
+    }
     const char *start = _("[Compartilhar]"), *cancel = _("[Cancelar]");
     d->start_x = 2;
     d->start_width = text_label(NULL, 0, 0, 24, start);
     d->cancel_width = text_label(NULL, 0, 0, 24, cancel);
     d->cancel_x = width - 2 - d->cancel_width;
-    button_draw(w, y + 4, d->start_x, d->start_width, start,
+    int buttons = y + button_row(d);
+    button_draw(w, buttons, d->start_x, d->start_width, start,
                 d->focus == SHARE_FOCUS_START ? BUTTON_FOCUSED : BUTTON_SELECTED, BUTTON_PANEL);
-    button_draw(w, y + 4, d->cancel_x, d->cancel_width, cancel,
+    button_draw(w, buttons, d->cancel_x, d->cancel_width, cancel,
                 d->focus == SHARE_FOCUS_CANCEL ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
-    text_label(w, y + 5, 2, width - 4, _("↑↓ escolhe · ←→ ajusta · Tab · Enter compartilha · Esc"));
+    text_label(w, buttons + 1, 2, width - 4,
+               _("↑↓ escolhe · ←→ ajusta · Tab · Enter compartilha · Esc"));
     wnoutrefresh(w);
     return w;
 }

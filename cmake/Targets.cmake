@@ -81,8 +81,15 @@ target_link_libraries(
 if(PAPO_VOICE)
     target_sources(
         papo_auth PRIVATE src/net/voice/audio.c src/net/voice/codec.c src/net/voice/video.c
-                          src/net/voice/share.c src/net/voice/client.c)
+                          src/net/voice/share.c src/net/voice/sound.c src/net/voice/client.c)
     target_link_libraries(papo_auth PUBLIC PkgConfig::GSTREAMER)
+    if(PULSE_FOUND)
+        target_sources(papo_auth PRIVATE src/platform/linux/system_audio.c
+                                         src/platform/linux/system_audio_rules.c)
+        target_link_libraries(papo_auth PRIVATE PkgConfig::PULSE)
+    else()
+        target_sources(papo_auth PRIVATE src/platform/system_audio_none.c)
+    endif()
 else()
     target_sources(papo_auth PRIVATE src/net/voice/stub.c)
 endif()

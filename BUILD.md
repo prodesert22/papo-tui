@@ -65,7 +65,9 @@ GStreamer runtime plugins must include coreelements, audioconvert, audiomixer,
 audioresample, volume, opus, level, rtp, rtpmanager, nice, dtls, srtp, sctp,
 webrtc, webrtcdsp, autodetect, app, videoconvertscale, videorate, vpx, openh264
 and videoparsersbad, plus ALSA, PulseAudio and ximagesrc on Linux or WASAPI2 and
-winscreencap on Windows. On Linux a package also has `va`, in a `hardware`
+winscreencap on Windows. Sharing the computer's sound with a screen also uses
+libpulse directly, to follow which programs are playing; it is optional at
+build time on Linux, and a build without it shares the picture alone. On Linux a package also has `va`, in a `hardware`
 directory inside its plugin directory: the program loads it the first time the
 graphics card may be used for a screen, since loading it opens the card. A build against the system's GStreamer shares and shows
 screens in each format whose plugin is installed: vpx for VP8 and VP9, openh264
@@ -572,7 +574,11 @@ microphone packet gate and, every 2 seconds, the RTP statistics:
 It also names what each screen is decoded and encoded with, the graphics
 card's elements or the processor's: `screen decoder for line 0: vah264dec`,
 `screen encoder: vah264enc, sized by vapostproc, 4000 kbit/s`, and a line for
-each one that failed and gave its place to the next.
+each one that failed and gave its place to the next. When the computer's sound
+goes with a shared screen it says so, and names each program whose sound it
+takes by the sound server's number for its stream: `screen sound: what other
+programs play`, `screen sound: program 167`, `screen sound: program 167 left:
+…`.
 
 ICE credentials, DTLS fingerprints, candidate addresses and connection
 addresses are removed. Keep these files under `build/`.

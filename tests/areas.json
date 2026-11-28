@@ -59,6 +59,8 @@
     {"glob": "src/ui/components/call_grid.*", "areas": ["voice", "ui"]},
     {"glob": "src/platform/screen_capture.h", "areas": ["voice", "platform"]},
     {"glob": "src/platform/*/screen_capture.c", "areas": ["voice", "platform"]},
+    {"glob": "src/platform/system_audio*", "areas": ["voice", "platform"]},
+    {"glob": "src/platform/*/system_audio*", "areas": ["voice", "platform"]},
     {"glob": "src/config/audio.*", "areas": ["voice", "audio"]},
     {"glob": "src/config/player_volume.*", "areas": ["audio", "media"]},
     {"glob": "src/ui/media/sound*", "areas": ["audio", "notifications"]},

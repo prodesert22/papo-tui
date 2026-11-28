@@ -217,6 +217,8 @@ libraries. Some features use optional programs and libraries on Linux:
 - `xdg-open` from xdg-utils to open links in the browser;
 - libX11 and libXrandr on X11, or a desktop portal with screen sharing and
   GStreamer's PipeWire plugin on Wayland, to share your screen in a call;
+- PipeWire with its PulseAudio service, to share the computer's sound with
+  your screen;
 - VA-API (`libva`, which the DEB, RPM and Arch packages install, and your
   graphics card's driver for it) to decode video and prepare shared screens on
   the graphics card;

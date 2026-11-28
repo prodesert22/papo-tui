@@ -538,7 +538,7 @@ class AppModes(unittest.TestCase):
                 self.assertNotIn("hardware_acceleration", saved())
                 t.send("\t\n")
                 self.wait(t, lambda: saved().get("hardware_acceleration") is False)
-                self.assertEqual(saved()["version"], 17)
+                self.assertEqual(saved()["version"], 18)
                 self.wait(t, lambda: "Configurações" not in "\n".join(t.screen.display))
                 # The next video opened is the processor's.
                 self.wait(t, cover)
@@ -1296,7 +1296,7 @@ class AppModes(unittest.TestCase):
                 self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["version"], 1)
                 t.resize(24, 80)
                 self.choose(t, "ultralight")
-                self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["version"], 17)
+                self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["version"], 18)
             finally:
                 self.assertTrue(t.close())
 

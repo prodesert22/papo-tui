@@ -148,9 +148,10 @@ the button's mark as **▣**.
 | In the dialog | Action |
 | --- | --- |
 | ↑ / ↓, Home / End, the wheel or a click | On X11 and Windows, choose what to share under **O que compartilhar:** (What to share): **Todas as telas** (All screens) or one monitor, with its size; **(principal)** marks the primary monitor, chosen at first. A single monitor shows as **Tela inteira** (Entire screen). Windows lists each monitor, without **Todas as telas** |
-| Tab / Shift+Tab, or ↓ past the list | Move between the list, **Qualidade:** (Quality), **Quadros por segundo:** (Frames per second), **Mostrar o cursor** (Show the pointer) and the buttons |
+| Tab / Shift+Tab, or ↓ past the list | Move between the list, **Qualidade:** (Quality), **Quadros por segundo:** (Frames per second), **Mostrar o cursor** (Show the pointer), **Compartilhar o áudio do computador** (Share the computer's audio), when it is offered, and the buttons |
 | ← / → or a click | Choose **720p** or **1080p**, and **5**, **15** or **30** frames per second |
 | Space or a click on **Mostrar o cursor** | Include the mouse pointer in what you share, or leave it out |
+| Space or a click on **Compartilhar o áudio do computador** | Send the sound of your computer with the screen, or leave it out; shown only where [it is offered](#sharing-the-computers-sound) |
 | Enter or **[Compartilhar]** | Start sharing |
 | Esc, **[Cancelar]** or a click outside | Close without sharing |
 
@@ -165,7 +166,7 @@ it stops capturing as soon as the share ends.
 The picture is scaled down to fit the chosen quality and never enlarged. More
 quality and more frames use more of your connection and processor; 1080p at 15
 frames per second is the default. Your choices are saved on this device for
-the next share.
+the next share, including the sound.
 
 While the server takes your screen the button reads **[💻 Iniciando…]**
 (Starting). Once others can watch it, **Você está compartilhando a tela.** (You
@@ -173,7 +174,7 @@ are sharing your screen) appears, the button becomes **[💻 Parar]** (Stop), yo
 tile moves to the front with a picture of what you share, renewed about once a
 second, and the footer shows **compartilhando a tela** for as long as the share
 lasts, also outside the call view. **[💻 Parar]** or `s` stops it; leaving the
-call stops it too. Only the picture is sent: sounds from your computer are not.
+call stops it too.
 
 A share also ends by itself, with a notice saying why, when the capture stops
 working, when the server refuses or ends it, or when the server does not
@@ -186,6 +187,20 @@ libraries. On Wayland it needs a desktop portal that offers screen sharing
 PipeWire plugin installed on the system: `gst-plugin-pipewire` on Arch,
 `gstreamer1.0-pipewire` on Debian and Ubuntu, `pipewire-gstreamer` on Fedora.
 Sharing is not available on Termux; `s` then says which of these applies.
+
+#### Sharing the computer's sound
+
+Where Papo TUI can capture it, the dialog has **Compartilhar o áudio do
+computador** (Share the computer's audio), below **Mostrar o cursor**, and it
+starts checked: the screen is shared with the sound that the other programs on
+your computer play, such as a video or a game. The sound of Papo TUI itself, the
+call and its notification sounds, is never sent, so nobody hears themselves
+back. Uncheck the box to share only the picture. The choice is saved on this
+device with the others, and the next share starts from it.
+
+The option is offered on Linux systems whose sound server is PipeWire. On any
+other system, such as Windows or a Linux desktop with another sound server, the
+box is absent from the dialog and only the picture is shared.
 
 ## Audio settings
 

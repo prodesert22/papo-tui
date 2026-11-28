@@ -464,6 +464,7 @@ static const translation_entry translation_entries[] = {
     {"", "Compartilhar", NULL, {"Share", NULL}},
     {"", "Compartilhar a sua tela na chamada, ou parar de compartilhar", NULL, {"Share your screen in the call, or stop sharing", NULL}},
     {"", "Compartilhar a tela na chamada ou parar de compartilhar", NULL, {"Share the screen in the call or stop sharing", NULL}},
+    {"", "Compartilhar o áudio do computador", NULL, {"Share the computer's audio", NULL}},
     {"", "Compartilhar tela", NULL, {"Share screen", NULL}},
     {"", "Conclua a edição antes de anexar arquivos.", NULL, {"Finish editing before attaching files.", NULL}},
     {"", "Conectado", NULL, {"Connected", NULL}},

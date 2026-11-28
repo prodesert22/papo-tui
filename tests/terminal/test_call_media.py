@@ -824,6 +824,194 @@ class CallMedia(unittest.TestCase):
                 helper.doCleanups()
                 helper.tearDown()
 
+    def saved_share(self, t):
+        """The share choices in this device's configuration file."""
+        path = Path(t.configuration.name) / "papo-tui/config.json"
+        return json.loads(path.read_text(encoding="utf-8"))["screen_share"]
+
+    def test_the_share_dialog_offers_the_computers_audio_and_remembers_the_choice(self):
+        checked = "[x] Compartilhar o áudio do computador"
+        unchecked = "[ ] Compartilhar o áudio do computador"
+        with RealtimeMock() as server:
+            helper = media.MediaTerminal()
+            t = self.open(helper, server, None, extra={"PAPO_SCREEN_CAPTURE_TEST": "3"})
+            try:
+                self.settled(t, lambda: len(self.tracks(server)) >= 4)
+                # On by default, below the pointer, inside the dialog's frame.
+                t.send("s")
+                self.wait(t, "Compartilhar tela")
+                self.wait(t, checked)
+                self.assertIn("[x] Mostrar o cursor", self.screen(t))
+                top, left, bottom, right = self.card(t, "Compartilhar tela")
+                row = next(y for y in range(t.screen.lines) if checked in self.row(t, y))
+                self.assertTrue(top < row < bottom)
+                self.assertGreater(
+                    row,
+                    next(y for y in range(t.screen.lines) if "Mostrar o cursor" in self.row(t, y)),
+                )
+                # Tab reaches it after the pointer: Space unchecks it, and only it.
+                t.send("\t\t\t\t ")
+                self.wait(t, unchecked)
+                self.assertIn("[x] Mostrar o cursor", self.screen(t))
+                # Shift+Tab goes back to the pointer, the next Tab to the audio again.
+                t.send("\x1b[Z ")
+                self.wait(t, "[ ] Mostrar o cursor")
+                self.assertIn(unchecked, self.screen(t))
+                t.send("\t ")
+                self.wait(t, checked)
+                # A click toggles it as well.
+                self.click_label(t, checked)
+                self.wait(t, unchecked)
+                # Esc keeps nothing: the choice is saved only by sharing.
+                t.send("\x1b")
+                self.settled(t, lambda: "Compartilhar tela" not in self.screen(t))
+                t.send("s")
+                self.wait(t, checked)
+                self.click_label(t, checked)
+                self.wait(t, unchecked)
+                t.send("\r")
+                self.settled(t, lambda: self.shares(server) == ["screen_share_start"])
+                self.settled(t, lambda: self.saved_share(t).get("audio") is False)
+                self.assertTrue(self.saved_share(t)["cursor"])
+                self.share(server, SELF)
+                self.wait(t, "[▣ Parar]")
+                self.click_label(t, "[▣ Parar]")
+                self.settled(
+                    t, lambda: self.shares(server) == ["screen_share_start", "screen_share_stop"]
+                )
+                self.share(server, SELF, sharing=False)
+                self.wait(t, "[▣ Compartilhar]")
+                # The next time starts from it; ↑ from [Cancelar] reaches it too.
+                t.send("s")
+                self.wait(t, unchecked)
+                t.send("\t\t\t\t\t\t\x1b[A ")
+                self.wait(t, checked)
+                t.send("\r")
+                self.settled(t, lambda: self.shares(server).count("screen_share_start") == 2)
+                self.settled(t, lambda: self.saved_share(t).get("audio") is True)
+            finally:
+                self.assertTrue(t.close())
+                helper.doCleanups()
+                helper.tearDown()
+
+    def test_the_share_dialog_without_the_computers_audio_looks_as_before(self):
+        extra = {"PAPO_SCREEN_CAPTURE_TEST": "3"}
+        sizes = {}
+        for name, environment in (
+            ("with", extra),
+            ("without", dict(extra, PAPO_VOICE_FAKE_MEDIA_NO_AUDIO="1")),
+        ):
+            with self.subTest(audio=name), RealtimeMock() as server:
+                helper = media.MediaTerminal()
+                t = self.open(helper, server, None, extra=environment)
+                try:
+                    self.settled(t, lambda: len(self.tracks(server)) >= 4)
+                    t.send("s")
+                    self.wait(t, "[x] Mostrar o cursor")
+                    top, _, bottom, _ = self.card(t, "Compartilhar tela")
+                    sizes[name] = bottom - top
+                    if name == "with":
+                        self.assertIn("áudio do computador", self.screen(t))
+                        continue
+                    self.assertNotIn("áudio do computador", self.screen(t))
+                    # Tab goes from the pointer to [Compartilhar], not to a missing option:
+                    # Space unchecks the pointer, and after the next Tab it shares.
+                    t.send("\t\t\t \t ")
+                    self.settled(t, lambda: self.shares(server) == ["screen_share_start"])
+                    self.settled(t, lambda: self.saved_share(t).get("cursor") is False)
+                    self.assertTrue(self.saved_share(t)["audio"])
+                    self.share(server, SELF)
+                    self.wait(t, "[▣ Parar]")
+                    self.click_label(t, "[▣ Parar]")
+                    self.settled(t, lambda: len(self.shares(server)) == 2)
+                    self.share(server, SELF, sharing=False)
+                    self.wait(t, "[▣ Compartilhar]")
+                    # ↑ from [Cancelar] reaches the pointer, which Space checks again.
+                    t.send("s")
+                    self.wait(t, "[ ] Mostrar o cursor")
+                    t.send("\t\t\t\t\t\x1b[A ")
+                    self.wait(t, "[x] Mostrar o cursor")
+                    self.assertNotIn("áudio do computador", self.screen(t))
+                    t.send("\x1b")
+                    self.settled(t, lambda: "Compartilhar tela" not in self.screen(t))
+                finally:
+                    self.assertTrue(t.close())
+                    helper.doCleanups()
+                    helper.tearDown()
+        # The sound's row is the only one the dialog gains.
+        self.assertEqual(sizes["with"], sizes["without"] + 1)
+
+    def test_the_share_dialog_with_the_computers_audio_fits_the_smallest_terminal_as_before(self):
+        # Two monitors and the whole desktop: the dialog needs 15 rows without the sound, and
+        # must need no more with it, losing the blank row above its buttons to make room.
+        for name, environment in (
+            ("without", {"PAPO_VOICE_FAKE_MEDIA_NO_AUDIO": "1"}),
+            ("with", {}),
+        ):
+            with self.subTest(audio=name), RealtimeMock() as server:
+                helper = media.MediaTerminal()
+                t = self.open(
+                    helper, server, None, extra=dict(environment, PAPO_SCREEN_CAPTURE_TEST="2")
+                )
+                try:
+                    self.settled(t, lambda: len(self.tracks(server)) >= 3)
+                    t.resize(14, 100)
+                    t.send("s")
+                    t.read(0.5)
+                    # One row short, the dialog is not drawn.
+                    self.assertNotIn("Compartilhar tela", self.screen(t))
+                    t.resize(15, 100)
+                    self.wait(t, "Compartilhar tela")
+                    self.wait(t, "[x] Mostrar o cursor")
+                    rows = [self.row(t, y) for y in range(t.screen.lines)]
+                    buttons = next(y for y, r in enumerate(rows) if "[Compartilhar]" in r)
+                    if name == "with":
+                        sound = next(y for y, r in enumerate(rows) if "áudio do computador" in r)
+                        self.assertEqual(buttons, sound + 1)
+                    else:
+                        self.assertNotIn("áudio do computador", self.screen(t))
+                    # The buttons answer to the click where they are drawn.
+                    self.click_label(t, "[Cancelar]")
+                    self.settled(t, lambda: "Compartilhar tela" not in self.screen(t))
+                    self.assertEqual(self.shares(server), [])
+                    if name == "without":
+                        continue
+                    # With room for it, the blank row is back above the buttons.
+                    t.resize(16, 100)
+                    t.send("s")
+                    self.wait(t, "áudio do computador")
+                    rows = [self.row(t, y) for y in range(t.screen.lines)]
+                    sound = next(y for y, r in enumerate(rows) if "áudio do computador" in r)
+                    buttons = next(y for y, r in enumerate(rows) if "[Compartilhar]" in r)
+                    self.assertEqual(buttons, sound + 2)
+                    self.click_label(t, "[Compartilhar]")
+                    self.settled(t, lambda: self.shares(server) == ["screen_share_start"])
+                finally:
+                    self.assertTrue(t.close())
+                    helper.doCleanups()
+                    helper.tearDown()
+
+    def test_the_computers_audio_option_is_drawn_and_toggled_in_every_mode(self):
+        for mode in ("light", "ultralight"):
+            with self.subTest(mode=mode), RealtimeMock() as server:
+                helper = media.MediaTerminal()
+                t = self.open(
+                    helper, server, None, mode=mode, extra={"PAPO_SCREEN_CAPTURE_TEST": "1"}
+                )
+                try:
+                    t.send("s")
+                    self.wait(t, "[x] Compartilhar o áudio do computador")
+                    self.assertIn("[x] Mostrar o cursor", self.screen(t))
+                    self.click_label(t, "[x] Compartilhar o áudio do computador")
+                    self.wait(t, "[ ] Compartilhar o áudio do computador")
+                    self.assertIn("[x] Mostrar o cursor", self.screen(t))
+                    t.send("\x1b")
+                    self.settled(t, lambda: "Compartilhar tela" not in self.screen(t))
+                finally:
+                    self.assertTrue(t.close())
+                    helper.doCleanups()
+                    helper.tearDown()
+
     def test_your_own_preview_changes_without_leaving_its_tile_empty(self):
         with RealtimeMock() as server:
             helper = media.MediaTerminal()

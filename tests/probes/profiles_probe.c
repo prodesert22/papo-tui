@@ -165,9 +165,9 @@ int main(int argc, char **argv)
         ok = profiles_set_sounds(config, strcmp(argv[2], "true") == 0);
     else if (strcmp(mode, "update-check") == 0 && argc == 3)
         ok = profiles_set_update_check(config, strcmp(argv[2], "true") == 0);
-    else if (strcmp(mode, "screen-share") == 0 && argc == 5)
+    else if (strcmp(mode, "screen-share") == 0 && argc == 6)
         ok = profiles_set_screen_share(config, atoi(argv[2]), atoi(argv[3]),
-                                       strcmp(argv[4], "true") == 0);
+                                       strcmp(argv[4], "true") == 0, strcmp(argv[5], "true") == 0);
     else if (strcmp(mode, "update-prereleases") == 0 && argc == 3)
         ok = profiles_set_update_prereleases(config, strcmp(argv[2], "true") == 0);
     else if (strcmp(mode, "accessibility") == 0 && argc == 3) {
@@ -266,9 +266,10 @@ int main(int argc, char **argv)
                                       "applied", hardware_acceleration_get()));
     if (result)
         json_object_set_new(result, "screen_share",
-                            json_pack("{s:i,s:i,s:b}", "height", config->screen_share.height,
+                            json_pack("{s:i,s:i,s:b,s:b}", "height", config->screen_share.height,
                                       "framerate", config->screen_share.framerate, "cursor",
-                                      config->screen_share.cursor));
+                                      config->screen_share.cursor, "audio",
+                                      config->screen_share.audio));
     static const char *const states[] = {"ready", "newer", "invalid", "unreadable", "no-directory"};
     if (result)
         json_object_set_new(result, "file_state", json_string(states[config->file_state]));

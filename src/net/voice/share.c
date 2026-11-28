@@ -73,6 +73,17 @@ void voice_share_support(voice_audio *a)
                      available("ximagesrc"), "test", available("videotestsrc"), "portal",
                      available("pipewiresrc"), "windows", available("gdiscreencapsrc")));
 }
+void voice_share_idle(voice_audio *a)
+{
+    if (a->sound_asked)
+        return;
+    a->sound_asked = true;
+    /* Asked of the sound server, which may take a moment to answer. It waits
+     * for the worker's first idle moment, so that what the program asks for as
+     * it starts, the list of devices, is not kept behind it. */
+    voice_worker_emit(
+        a, json_pack("{s:s,s:b}", "type", "share_audio", "available", voice_sound_available()));
+}
 
 /* The frame keeps the captured area's shape inside the largest size. */
 static void frame_size(const voice_share_request *r, int *width, int *height)
@@ -231,6 +242,8 @@ static void failed(voice_audio *a, const char *reason)
     g_atomic_int_set(&a->share_keyframe_wanted, false);
     a->share_wanted = false;
     stop_capture(a);
+    voice_sound_stop(a);
+    voice_worker_offer_also(a, NULL);
     voice_worker_emit(a,
                       json_pack("{s:s,s:I}", "type", "share_error", "epoch", (json_int_t)a->epoch));
 }
@@ -554,6 +567,10 @@ static bool start(voice_audio *a, const voice_share_request *r, int codec)
     a->share_wanted = true;
     g_object_set(a->share_transceiver, "direction", GST_WEBRTC_RTP_TRANSCEIVER_DIRECTION_SENDONLY,
                  NULL);
+    /* The computer's sound goes in the same offer, on its own line. Without
+     * it, for whatever reason, the screen is shared all the same. */
+    if (r->audio && voice_sound_start(a, r->kind == VOICE_SHARE_TEST))
+        voice_worker_offer_also(a, voice_sound_payload(a));
     offer_branch(a);
     return true;
 }
@@ -598,6 +615,8 @@ bool voice_share_error(voice_audio *a, GstMessage *message)
     if (source != GST_OBJECT(a->pipeline) &&
         !gst_object_has_as_ancestor(source, GST_OBJECT(a->pipeline)))
         return true;
+    if (voice_sound_error(a, message))
+        return true;
     if (!a->share_branch || (source != GST_OBJECT(a->share_branch) &&
                              !gst_object_has_as_ancestor(source, GST_OBJECT(a->share_branch))))
         return false;
@@ -630,6 +649,7 @@ void voice_share_command(voice_audio *a, const audio_command *c)
     g_atomic_int_set(&a->share_keyframe_wanted, false);
     a->share_wanted = false;
     stop_capture(a);
+    voice_sound_stop(a);
     g_mutex_lock(&a->preview_lock);
     voice_frame *old = a->preview;
     a->preview = NULL;
@@ -643,6 +663,7 @@ void voice_share_command(voice_audio *a, const audio_command *c)
 }
 void voice_share_answered(voice_audio *a)
 {
+    voice_sound_answered(a);
     if (!a->share_wanted || !a->share_transceiver || !a->share_branch ||
         g_atomic_int_get(&a->share_gate))
         return;
@@ -662,6 +683,7 @@ void voice_share_answered(voice_audio *a)
 }
 void voice_share_poll(voice_audio *a)
 {
+    voice_sound_poll(a);
     if (!a->share_capture)
         return;
     /* A card's encoder that takes frames and sends nothing has no error to
@@ -709,6 +731,7 @@ void voice_share_close(voice_audio *a)
     g_atomic_int_set(&a->share_keyframe_wanted, false);
     a->share_wanted = false;
     stop_capture(a);
+    voice_sound_close(a);
     /* The branch belongs to the call's pipeline and ends with it. */
     a->share_branch = NULL;
     a->share_scale = a->share_encode = NULL;

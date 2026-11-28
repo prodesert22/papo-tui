@@ -34,6 +34,11 @@ if(PAPO_VOICE)
         gstreamer-rtp-1.0>=1.28
         gstreamer-video-1.0>=1.28
         gstreamer-app-1.0>=1.28)
+    if(NOT WIN32)
+        # Optional: follows the playback streams of other programs on PipeWire, to share their sound
+        # program by program. Without it, sharing the computer's sound is unavailable.
+        pkg_check_modules(PULSE QUIET IMPORTED_TARGET libpulse)
+    endif()
 endif()
 option(PAPO_DESKTOP_SESSIONS "Enable optional desktop credential managers" ON)
 option(PAPO_DESKTOP_NOTIFICATIONS "Enable optional asynchronous desktop notifications" ON)
