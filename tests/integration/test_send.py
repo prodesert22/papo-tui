@@ -85,14 +85,23 @@ class Sending(unittest.TestCase):
                     self.assertEqual(result["operation_files"], 1)
 
     def probe(self, server, mode="send", **settings):
-        result = subprocess.run(
-            [BINARY, server.url, mode],
-            capture_output=True,
-            text=True,
-            env=dict(os.environ, LC_ALL="C.UTF-8", **settings),
-            timeout=25,
-            encoding="utf-8",
-        )
+        # Drafts are saved by address and account, in the state directory. Each run has its own:
+        # one left by another test, for a mock that had the same port, is not this one's.
+        with tempfile.TemporaryDirectory() as home:
+            result = subprocess.run(
+                [BINARY, server.url, mode],
+                capture_output=True,
+                text=True,
+                env=dict(
+                    os.environ,
+                    LC_ALL="C.UTF-8",
+                    XDG_STATE_HOME=home,
+                    XDG_CONFIG_HOME=home,
+                    **settings,
+                ),
+                timeout=25,
+                encoding="utf-8",
+            )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("Synthetic!123", result.stdout + result.stderr)
         self.assertNotIn("user-fixture", result.stdout + result.stderr)
