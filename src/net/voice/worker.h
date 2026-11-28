@@ -154,6 +154,9 @@ struct voice_audio {
 
 /* audio.c */
 void voice_worker_emit(voice_audio *audio, json_t *event);
+/* Loads every GStreamer plugin file of a directory, not of those inside it;
+ * returns how many loaded. A directory that is not there loads none. */
+unsigned voice_plugins_load(const char *directory);
 
 /* video.c: called on the worker thread unless noted. */
 void voice_video_init(voice_audio *audio);  /* Any thread, before the worker. */

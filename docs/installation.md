@@ -57,7 +57,7 @@ See Red Hat's [Flatpak installation instructions](https://docs.redhat.com/en/doc
 Update the system, then install the downloaded package for its architecture:
 
 ```sh
-sudo pacman -Syu --needed ca-certificates ncurses fontconfig alsa-lib noto-fonts-emoji
+sudo pacman -Syu --needed ca-certificates ncurses fontconfig alsa-lib libva noto-fonts-emoji
 sudo pacman -U ./papo-tui-*-arch-*.pkg.tar.zst
 papo-tui
 ```
@@ -80,6 +80,17 @@ and file selection with 📎 or Ctrl+O remain available without these helpers.
 To remember sessions, unlock your desktop's Secret Service or KWallet credential
 store. Without an available store, the application asks you to sign in again.
 
+### Graphics card
+
+To decode video and prepare shared screens on the graphics card, the
+application uses VA-API. The DEB, RPM and Arch packages take the VA-API library
+from the system, where the package manager installs it with them (`libva`), and
+the Flatpak takes its runtime's. The graphics driver for VA-API is the
+system's own as well: your distribution's Mesa or Intel driver package for it.
+Without a driver, or with **Aceleração por hardware** unchecked in the
+application's [settings](usage/settings.md#hardware-acceleration), the
+processor does that work.
+
 ### AppImage
 
 ```sh
@@ -89,6 +100,10 @@ chmod +x PapoTUI-*.AppImage
 
 Without FUSE, extract the file with `--appimage-extract` and run
 `./squashfs-root/AppRun`. Administrator installation is not required.
+
+The AppImage uses the system's VA-API library (`libva`) when the system has one
+at least as recent as its own copy, and then the graphics card can be used; with
+its own copy the processor decodes video.
 
 ### Flatpak
 

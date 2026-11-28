@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -114,6 +115,30 @@ def smoke(stage, version, architecture):
         raise RuntimeError("Installation is missing the media helper")
     if binary_arch(worker) != architecture:
         raise RuntimeError("Media helper architecture mismatch")
+
+
+def graphics_layout(stage):
+    """A Linux package takes VA-API's library from the system and keeps the card's plugin apart.
+
+    The system's library is the one that opens the system's graphics drivers, so none may sit
+    beside the bundled libraries, where it would be found first; the copies are a fallback a
+    launcher may put on the library path. The plugin is loaded by the program, when a card may
+    be used, from a directory the others are not in.
+    """
+    libraries = [d for d in (stage / "lib/papo-tui", stage / "lib64/papo-tui") if d.is_dir()]
+    plugins = stage / "bin/papo-backends/gstreamer-1.0"
+    if not libraries or not (plugins / "hardware/libgstva.so").is_file():
+        raise RuntimeError("Installation is missing the graphics card's plugin")
+    if (plugins / "libgstva.so").exists():
+        raise RuntimeError("The graphics card's plugin is beside the ones loaded at once")
+    for directory in libraries:
+        if list(directory.glob("libva*.so*")):
+            raise RuntimeError(
+                "VA-API's library is beside the bundled ones instead of the system's"
+            )
+        for name in ("libva.so.2", "libva-drm.so.2"):
+            if not (directory / "fallback" / name).exists():
+                raise RuntimeError("Installation is missing the fallback " + name)
 
 
 def source_archive(output, version):
@@ -398,6 +423,8 @@ def main():
         stage = work / "stage"
         install(build, stage)
         smoke(stage, version, args.arch)
+        if sys.platform.startswith("linux"):
+            graphics_layout(stage)
         collect_licenses(stage, args.dependency_prefix.resolve())
         for fmt in sorted(selected):
             # One stage makes several packages: each gets its own word.

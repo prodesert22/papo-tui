@@ -65,7 +65,9 @@ GStreamer runtime plugins must include coreelements, audioconvert, audiomixer,
 audioresample, volume, opus, level, rtp, rtpmanager, nice, dtls, srtp, sctp,
 webrtc, webrtcdsp, autodetect, app, videoconvertscale, videorate, vpx, openh264
 and videoparsersbad, plus ALSA, PulseAudio and ximagesrc on Linux or WASAPI2 and
-winscreencap on Windows. A build against the system's GStreamer shares and shows
+winscreencap on Windows. On Linux a package also has `va`, in a `hardware`
+directory inside its plugin directory: the program loads it the first time the
+graphics card may be used for a screen, since loading it opens the card. A build against the system's GStreamer shares and shows
 screens in each format whose plugin is installed: vpx for VP8 and VP9, openh264
 and videoparsersbad for H.264. On Linux it uses the graphics card for screens
 when the `va` plugin is installed too (`gst-plugin-va` on Arch; part of
@@ -79,6 +81,16 @@ voice without enabling images or video.
 The media recipes enable VA-API decoding through DRM on Linux and D3D11VA on
 Windows. Hardware decoding needs a compatible driver on the runtime host;
 libmpv's `auto-copy` mode falls back to CPU decoding when it is unavailable.
+
+A Linux package bundles every library but two besides glibc: `libva.so.2` and
+`libva-drm.so.2` are the system's. VA-API's library loads the system's graphics
+driver, and a driver works only with the library version it was built for or a
+later one, so a copy from the build host opens no driver of a newer system. The
+DEB, RPM and Arch packages declare the library, at the build host's version or
+later; the build's copies are kept in `lib/papo-tui/fallback`, which nothing
+searches unless a launcher puts it on the library path, as the AppImage's
+`AppRun` does for a system without the library or with an older one.
+`dist/package.py` refuses a stage that has the library beside the bundled ones.
 No desktop graphics context is required. Character conversion uses Chafa's
 bounded worker pool; no additional rendering library is needed.
 

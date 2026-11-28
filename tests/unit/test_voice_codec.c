@@ -2,6 +2,7 @@
  * keyframe starts in each codec's RTP payload, and that each chain it selects
  * builds and takes a share's numbers. */
 #include "net/voice/codec.h"
+#include "net/voice/worker.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -251,7 +252,34 @@ static void budget(void)
     g_assert(!voice_budget_admit(&b, later));
     voice_budget_clear(&b);
 }
-int main(void)
+static bool registered(const char *factory)
+{
+    GstElementFactory *found = gst_element_factory_find(factory);
+    if (found)
+        gst_object_unref(found);
+    return found != NULL;
+}
+/* A directory's plugins are loaded when asked, and not the ones of a directory
+ * inside it: that is how a package's plugins for a graphics card, kept in
+ * "hardware" inside its plugin directory, stay out until a card may be used. */
+static void plugins(const char *directory)
+{
+    char *inside = g_build_filename(directory, "hardware", NULL),
+         *absent = g_build_filename(directory, "absent", NULL);
+    g_assert(!registered("papotestelement"));
+    g_assert_cmpuint(voice_plugins_load(NULL), ==, 0);
+    g_assert_cmpuint(voice_plugins_load(absent), ==, 0);
+    g_assert_cmpuint(voice_plugins_load(directory), ==, 0);
+    g_assert(!registered("papotestelement"));
+    g_assert_cmpuint(voice_plugins_load(inside), ==, 1);
+    g_assert(registered("papotestelement"));
+    /* A program run from where no package is has no such directory. */
+    voice_hardware_plugins();
+    voice_hardware_plugins();
+    g_free(inside);
+    g_free(absent);
+}
+int main(int argc, char **argv)
 {
     names();
     vp8();
@@ -264,6 +292,8 @@ int main(void)
         puts("Codec names and keyframe starts verified; GStreamer did not start, chains skipped.");
         return 0;
     }
+    if (argc > 1)
+        plugins(argv[1]);
     unsigned verified = chains();
     failures();
     printf("Codec names, keyframe starts, %u chains, failures and the budget verified.\n",

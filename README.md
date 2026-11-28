@@ -217,6 +217,9 @@ libraries. Some features use optional programs and libraries on Linux:
 - `xdg-open` from xdg-utils to open links in the browser;
 - libX11 and libXrandr on X11, or a desktop portal with screen sharing and
   GStreamer's PipeWire plugin on Wayland, to share your screen in a call;
+- VA-API (`libva`, which the DEB, RPM and Arch packages install, and your
+  graphics card's driver for it) to decode video and prepare shared screens on
+  the graphics card;
 - a Secret Service or KWallet credential store to remember sessions.
 
 **Building from source** needs a C17 compiler (with C++17 for the media and

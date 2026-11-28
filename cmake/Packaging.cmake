@@ -95,6 +95,34 @@ if(PAPO_BUNDLE_RUNTIME AND PAPO_VOICE)
             NO_DEFAULT_PATH REQUIRED)
         list(APPEND PAPO_VOICE_PLUGINS "${voice_plugin_${plugin}}")
     endforeach()
+    # The plugins that work on a graphics card go in a directory of their own: the program loads
+    # them the first time a card may be used for a screen, not with the others.
+    set(PAPO_HARDWARE_PLUGINS "")
+    set(PAPO_HOST_LIBRARIES "")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_file(
+            voice_plugin_va
+            NAMES "${CMAKE_SHARED_MODULE_PREFIX}gstva${CMAKE_SHARED_MODULE_SUFFIX}"
+            PATHS "${PAPO_GST_PLUGIN_DIR}"
+            NO_DEFAULT_PATH REQUIRED)
+        list(APPEND PAPO_HARDWARE_PLUGINS "${voice_plugin_va}")
+        # VA-API's library loads the graphics driver of the system it runs on, and a driver names
+        # the library version it was built for: only the system's own library opens the system's
+        # drivers. The package uses that one and keeps the build's as a fallback for a system
+        # without it, where the processor decodes.
+        foreach(name va va-drm)
+            find_library(papo_host_${name} NAMES "lib${name}.so.2" REQUIRED)
+            list(APPEND PAPO_HOST_LIBRARIES "${papo_host_${name}}")
+        endforeach()
+        # libva.so.2.2000.0 is libva 2.20.0: the minor version times a hundred, plus the patch.
+        get_filename_component(papo_libva "${papo_host_va}" REALPATH)
+        if(NOT papo_libva MATCHES "libva\\.so\\.2\\.([0-9]+)([0-9])([0-9])\\.[0-9]+$")
+            message(FATAL_ERROR "Cannot read the VA-API library version from ${papo_libva}")
+        endif()
+        set(papo_libva_minor "${CMAKE_MATCH_1}")
+        math(EXPR papo_libva_patch "${CMAKE_MATCH_2} * 10 + ${CMAKE_MATCH_3}")
+        set(PAPO_LIBVA_VERSION "2.${papo_libva_minor}.${papo_libva_patch}")
+    endif()
     if(WIN32)
         # Native C:\ paths would be read as escapes in the generated install script.
         file(TO_CMAKE_PATH "${PAPO_RUNTIME_SEARCH_DIRS}" PAPO_RUNTIME_SEARCH_DIRS)
@@ -106,6 +134,9 @@ if(PAPO_BUNDLE_RUNTIME AND PAPO_VOICE)
         # expansion.
         set(PAPO_RUNTIME_EXCLUDE_REGEXES "")
         set(PAPO_RUNTIME_EXCLUDED_NAMES "")
+        if(PAPO_HOST_LIBRARIES)
+            string(APPEND PAPO_RUNTIME_EXCLUDE_REGEXES " \"/libva(-drm)?\\.so\\.2[^/]*$\"")
+        endif()
         foreach(directory IN LISTS CMAKE_PREFIX_PATH)
             file(GLOB private_libraries "${directory}/lib/*.so*" "${directory}/lib64/*.so*")
             foreach(library IN LISTS private_libraries)
@@ -167,6 +198,12 @@ if(PAPO_BUNDLE_RUNTIME AND UNIX)
     set(CPACK_RPM_PACKAGE_AUTOREQPROV OFF)
     set(CPACK_RPM_PACKAGE_REQUIRES
         "glibc >= ${PAPO_GLIBC}, ca-certificates, ncurses-base, fontconfig, alsa-lib")
+    if(PAPO_HOST_LIBRARIES)
+        # The one library taken from the system (PAPO_HOST_LIBRARIES above).
+        string(APPEND CPACK_DEBIAN_PACKAGE_DEPENDS
+               ", libva2 (>= ${PAPO_LIBVA_VERSION}), libva-drm2 (>= ${PAPO_LIBVA_VERSION})")
+        string(APPEND CPACK_RPM_PACKAGE_REQUIRES ", libva >= ${PAPO_LIBVA_VERSION}")
+    endif()
 endif()
 set(CPACK_SOURCE_GENERATOR TGZ)
 set(CPACK_SOURCE_IGNORE_FILES

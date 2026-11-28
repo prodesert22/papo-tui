@@ -42,6 +42,12 @@ int voice_codec_payload(voice_codec codec);          /* The payload type offered
 /* Whether an RTP payload begins a picture that needs no other to be decoded. */
 bool voice_codec_keyframe(voice_codec codec, const guint8 *payload, guint size);
 
+/* A package keeps the plugins that work on a graphics card apart from the
+ * others, in "hardware" inside its plugin directory, and they are loaded the
+ * first time a card may be used for a screen, once: loading them opens the
+ * card and brings its driver into the program, which a call without screens,
+ * or with the setting off, never needs. Any thread; audio.c. */
+void voice_hardware_plugins(void);
 /* The first way to do a stage whose elements are all installed and that has
  * not failed: the card's, when hardware allows it and there is one, else the
  * processor's. NULL without any. Any thread. */

@@ -5,14 +5,24 @@ if(PAPO_VOICE)
     target_link_libraries(voice-test PRIVATE papo_auth)
     target_compile_options(voice-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
     papo_add_test(NAME voice-state-unit COMMAND voice-test LABELS voice)
+    # A plugin no installation has, in a directory inside another, as a package keeps the plugins of
+    # a graphics card inside its plugin directory.
+    add_library(gstpapotest MODULE tests/support/voice_test_plugin.c)
+    target_link_libraries(gstpapotest PRIVATE PkgConfig::GSTREAMER)
+    set_target_properties(
+        gstpapotest
+        PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-plugins/hardware"
+                   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-plugins/hardware")
     add_executable(voice-codec-test tests/unit/test_voice_codec.c)
     target_link_libraries(voice-codec-test PRIVATE papo_auth)
     target_compile_options(voice-codec-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    add_dependencies(voice-codec-test gstpapotest)
     papo_add_test(
         NAME
         voice-codec-unit
         COMMAND
         voice-codec-test
+        "${CMAKE_CURRENT_BINARY_DIR}/test-plugins"
         LABELS
         voice
         media)
@@ -213,8 +223,13 @@ if(PAPO_VOICE)
             voice-media)
     endforeach()
     # Each of these runs a WebRTC call in real time, with pauses that prove something stopped: side
-    # by side on a runner's four CPUs they slow each other past their limits.
+    # by side on a runner's four CPUs they slow each other past their limits. The unit tests are in
+    # the same line: the first GStreamer programs after a toolchain is installed load every plugin
+    # for the first time, and three doing it at once on Windows took 23 to 31 s each, past the limit
+    # of a call test.
     papo_set_tests_properties(
+        voice-codec-unit
+        voice-standins-unit
         voice-audio-integration
         voice-video-integration
         voice-video-h264-integration

@@ -21,7 +21,7 @@ taken from the emoji map published by Emzi0767; see data/emoji/README.md.
 | FFmpeg | Image decoding and video pixel conversion | LGPL-2.1-or-later in distributed configurations |
 | libmpv | Video and audio playback | LGPL-2.1-or-later in distributed configurations |
 | libplacebo / libass | libmpv dependencies | LGPL-2.1-or-later / ISC |
-| libva / libdrm / libdisplay-info | Linux hardware video decoding | MIT/X11 / MIT |
+| libva / libdrm / libdisplay-info | Linux hardware video decoding; libva is the system's, with a copy kept in the Linux packages as a fallback | MIT/X11 / MIT |
 | Noto Emoji | Emoji font | OFL-1.1 |
 | GStreamer core and base/good/bad plugins | WebRTC, audio devices, meters and DSP | LGPL-2.1-or-later in distributed configurations |
 | libnice | ICE/STUN/TURN | MPL-1.1 OR LGPL-2.1-only |

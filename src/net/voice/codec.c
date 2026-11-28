@@ -239,6 +239,8 @@ static bool installed(const char *needs)
 }
 const voice_chain *voice_chain_select(voice_codec codec, voice_stage stage, bool hardware)
 {
+    if (hardware)
+        voice_hardware_plugins();
     /* A card's elements are not even looked for while it is not to be used:
      * finding them loads its driver into the program. */
     for (size_t i = 0; i < G_N_ELEMENTS(chains); ++i)

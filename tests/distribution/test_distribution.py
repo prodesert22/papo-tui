@@ -491,6 +491,50 @@ class DistributionTests(unittest.TestCase):
                 worker.write_bytes(header)
                 package.smoke(stage, "test", "x86_64")
 
+    def test_a_linux_package_takes_va_api_from_the_system_and_keeps_the_cards_plugin_apart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            libraries = stage / "lib/papo-tui"
+            plugins = stage / "bin/papo-backends/gstreamer-1.0"
+            (libraries / "fallback").mkdir(parents=True)
+            (plugins / "hardware").mkdir(parents=True)
+            with self.assertRaisesRegex(RuntimeError, "missing the graphics card's plugin"):
+                package.graphics_layout(stage)
+            (plugins / "hardware/libgstva.so").touch()
+            with self.assertRaisesRegex(RuntimeError, "missing the fallback libva.so.2"):
+                package.graphics_layout(stage)
+            (libraries / "fallback/libva.so.2").touch()
+            with self.assertRaisesRegex(RuntimeError, "missing the fallback libva-drm.so.2"):
+                package.graphics_layout(stage)
+            (libraries / "fallback/libva-drm.so.2").touch()
+            package.graphics_layout(stage)
+            # Beside the others, the build's copy would be found before the system's.
+            (libraries / "libva.so.2").touch()
+            with self.assertRaisesRegex(RuntimeError, "instead of the system's"):
+                package.graphics_layout(stage)
+            (libraries / "libva.so.2").unlink()
+            # Loaded with the others, the plugin would open the card in every call.
+            (plugins / "libgstva.so").touch()
+            with self.assertRaisesRegex(RuntimeError, "beside the ones loaded at once"):
+                package.graphics_layout(stage)
+            (plugins / "libgstva.so").unlink()
+            package.graphics_layout(stage)
+        # The packages that can say what they need name the library; the AppImage's launcher
+        # chooses between the system's and the fallback.
+        recipe = (ROOT / "dist/arch/PKGBUILD.in").read_text(encoding="utf-8")
+        self.assertRegex(recipe, r"depends=\(.*'libva'.*\)")
+        packaging = (ROOT / "cmake/Packaging.cmake").read_text(encoding="utf-8")
+        self.assertIn("libva2 (>= ${PAPO_LIBVA_VERSION}), libva-drm2", packaging)
+        self.assertIn("libva >= ${PAPO_LIBVA_VERSION}", packaging)
+        launcher = (ROOT / "dist/appimage/AppRun").read_text(encoding="utf-8")
+        self.assertIn("usr/lib/papo-tui/fallback", launcher)
+        self.assertIn("LD_LIBRARY_PATH", launcher)
+        # Flatpak builds the plugin against its runtime's library, which is the system's there.
+        self.assertIn("-Dva=enabled", bootstrap.voice_meson_options("gst-plugins-bad"))
+        self.assertNotIn(
+            "-Dva=enabled", bootstrap.voice_meson_options("gst-plugins-bad", windows=True)
+        )
+
     def test_each_package_is_marked_with_a_channel_the_program_knows(self):
         # The words written by the packaging script are the ones the program reads.
         source = (ROOT / "src/platform/install.c").read_text(encoding="utf-8")

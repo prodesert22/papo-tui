@@ -63,8 +63,8 @@ is checked when the program is first used.
   VA-API. What it does depends on the video format the server uses for
   screens: with H.264 it decodes, and sizes and encodes your screen; with VP9
   it decodes; with VP8 and VP9 it sizes the picture of your screen and the
-  processor encodes it. This needs GStreamer's VA-API plugin (`va`) and the
-  card's VA-API driver.
+  processor encodes it. This needs the card's VA-API driver; see
+  [Graphics card](../installation.md#graphics-card).
 
 The card is used only for what it and its driver support. For anything else,
 and for everything while the box is unchecked, the processor does the work,

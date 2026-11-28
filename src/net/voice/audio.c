@@ -870,6 +870,48 @@ static void bus_events(voice_audio *a)
         close_pipeline(a);
     }
 }
+unsigned voice_plugins_load(const char *directory)
+{
+    unsigned loaded = 0;
+    GDir *handle = directory ? g_dir_open(directory, 0, NULL) : NULL;
+    const char *name;
+    while (handle && (name = g_dir_read_name(handle))) {
+        if (!g_str_has_suffix(name, ".so") && !g_str_has_suffix(name, ".dll"))
+            continue;
+        char *path = g_build_filename(directory, name, NULL);
+        GstPlugin *plugin = gst_plugin_load_file(path, NULL);
+        if (plugin) {
+            gst_object_unref(plugin);
+            ++loaded;
+        }
+        g_free(path);
+    }
+    if (handle)
+        g_dir_close(handle);
+    return loaded;
+}
+/* The plugins a package brings, beside the program: sub names a directory
+ * inside theirs, or is NULL for theirs. */
+static void bundled_plugins(const char *sub)
+{
+    char *executable = papo_executable_path();
+    if (!executable)
+        return;
+    char *directory = g_path_get_dirname(executable);
+    char *plugins = g_build_filename(directory, "papo-backends", "gstreamer-1.0", sub, NULL);
+    voice_plugins_load(plugins);
+    g_free(plugins);
+    g_free(directory);
+    free(executable);
+}
+void voice_hardware_plugins(void)
+{
+    static gsize once;
+    if (g_once_init_enter(&once)) {
+        bundled_plugins("hardware");
+        g_once_init_leave(&once, 1);
+    }
+}
 static gpointer worker(gpointer data)
 {
     voice_audio *a = data;
@@ -879,29 +921,8 @@ static gpointer worker(gpointer data)
     bool initialized = gst_init_check(NULL, NULL, &error);
     if (error)
         g_error_free(error);
-    if (initialized) {
-        char *executable = papo_executable_path();
-        if (executable) {
-            char *directory = g_path_get_dirname(executable);
-            char *plugins = g_build_filename(directory, "papo-backends", "gstreamer-1.0", NULL);
-            GDir *directory_handle = g_dir_open(plugins, 0, NULL);
-            const char *name;
-            while (directory_handle && (name = g_dir_read_name(directory_handle))) {
-                if (!g_str_has_suffix(name, ".so") && !g_str_has_suffix(name, ".dll"))
-                    continue;
-                char *path = g_build_filename(plugins, name, NULL);
-                GstPlugin *plugin = gst_plugin_load_file(path, NULL);
-                if (plugin)
-                    gst_object_unref(plugin);
-                g_free(path);
-            }
-            if (directory_handle)
-                g_dir_close(directory_handle);
-            g_free(plugins);
-            g_free(directory);
-            free(executable);
-        }
-    }
+    if (initialized)
+        bundled_plugins(NULL);
     a->catalog = g_ptr_array_new_with_free_func(gst_object_unref);
     if (initialized) {
         voice_video_support(a);

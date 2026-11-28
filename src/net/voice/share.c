@@ -63,12 +63,13 @@ void voice_share_support(voice_audio *a)
 #endif
     bool common = available("appsrc") && available("appsink") && available("tee") &&
                   available("videoconvertscale") && available("videorate");
-    bool hardware = hardware_acceleration_get();
+    /* What the processor encodes: asking about the card would load its
+     * plugins just to list the devices. */
     voice_worker_emit(
         a, json_pack("{s:s,s:b,s:b,s:b,s:b,s:b,s:b,s:b}", "type", "share_support", "vp8",
-                     common && voice_chain_select(VOICE_VP8, VOICE_ENCODE, hardware), "vp9",
-                     common && voice_chain_select(VOICE_VP9, VOICE_ENCODE, hardware), "h264",
-                     common && voice_chain_select(VOICE_H264, VOICE_ENCODE, hardware), "x11",
+                     common && voice_chain_select(VOICE_VP8, VOICE_ENCODE, false), "vp9",
+                     common && voice_chain_select(VOICE_VP9, VOICE_ENCODE, false), "h264",
+                     common && voice_chain_select(VOICE_H264, VOICE_ENCODE, false), "x11",
                      available("ximagesrc"), "test", available("videotestsrc"), "portal",
                      available("pipewiresrc"), "windows", available("gdiscreencapsrc")));
 }

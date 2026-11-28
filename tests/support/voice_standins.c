@@ -338,6 +338,13 @@ static bool register_all(void)
                 return false;
     if (!installed("queue"))
         return false;
+    /* The plugin goes by its name as well: where it found no card it registered none of these
+     * elements, and would stay in the registry to be loaded later. */
+    GstPlugin *va = gst_registry_find_plugin(gst_registry_get(), "va");
+    if (va) {
+        gst_registry_remove_plugin(gst_registry_get(), va);
+        gst_object_unref(va);
+    }
     for (size_t i = 0; i < G_N_ELEMENTS(entries); ++i) {
         entry *e = &entries[i];
         evict_real(e);

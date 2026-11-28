@@ -104,6 +104,7 @@ def meson_options(name, *, windows=False):
             "-Dintrospection=disabled",
             "-Dgpl=disabled",
         ]
-        + (["-Dwasapi2=enabled", "-Dwinscreencap=enabled"] if windows else []),
+        # Linux: the graphics card's decoders, encoder and sizing through VA-API.
+        + (["-Dwasapi2=enabled", "-Dwinscreencap=enabled"] if windows else ["-Dva=enabled"]),
     }
     return options.get(name, [])
