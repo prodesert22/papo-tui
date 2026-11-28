@@ -112,6 +112,7 @@ class MockServer:
         self.ws_controls = []
         self.ws_messages = []
         self.ws_connected = threading.Event()
+        self.heartbeat_acknowledged = threading.Event()
         self.websocket_hook = None  # Optional controlled realtime fixture.
         self.message_hook = None
         self.stopping = threading.Event()
@@ -266,6 +267,15 @@ class MockServer:
                         )
                 elif self.path.endswith("/auth/whoami"):
                     whoami_count = sum(r[1].endswith("/auth/whoami") for r in outer.requests)
+                    if outer.scenario == "ws-revoked" and whoami_count > 1:
+                        # The scenario is a session refused while its WebSocket still
+                        # acknowledges heartbeats. The refusal comes a second after an
+                        # acknowledgement was sent: the client reads it some time after it
+                        # arrives, and a refusal that came at once was acted on first, three
+                        # times in three with the acknowledgement held back 0.3 s, and now
+                        # and then on a busy machine without that.
+                        outer.heartbeat_acknowledged.wait(10)
+                        time.sleep(1)
                     if (
                         self.headers.get("Cookie") != "Auth=" + outer.session_cookie
                         or (outer.scenario == "ws-revoked" and whoami_count > 1)
@@ -658,6 +668,7 @@ class MockServer:
                                 "ws-close",
                             ):
                                 send('{"type":"heartbeat_ack"}')
+                                outer.heartbeat_acknowledged.set()
                 except (OSError, ValueError, websocket.WebSocketException):
                     pass
                 finally:

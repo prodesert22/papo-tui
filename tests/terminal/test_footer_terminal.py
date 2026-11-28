@@ -150,6 +150,15 @@ class FooterTerminal(unittest.TestCase):
                 terminal.send("\x1bOB\n")
                 self.wait(terminal, "Mensagem 0030")
                 terminal.send("\x1bOH")
+                # The message counts as new only once the reading has left the end.
+                self.wait(terminal, "Mensagem 0001")
+                # The message is for a client connected in real time: sent before, nobody
+                # receives it.
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline and not any(
+                    connection.connected for connection, _ in server.peers
+                ):
+                    terminal.read(0.03)
                 message = dict(server.message(31), content="Mensagem nova fora da leitura")
                 server.emit(dict(message, type="message"))
                 self.wait(terminal, "1 novas mensagens")

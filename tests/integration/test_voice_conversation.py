@@ -814,8 +814,18 @@ class VoiceConversation(unittest.TestCase):
             while not server.older_calls and time.monotonic() < deadline:
                 t.read(0.03)
             self.assertEqual(server.older_calls, 1)
-            t.send("\x1bOH")
+            # The older page was asked for. Home reaches its first message only once the
+            # page has been put above the others, which nothing on screen tells: it is
+            # pressed until it does.
+            deadline = time.monotonic() + 8
+            while (
+                "Conversa de voz 0001" not in "\n".join(t.screen.display)
+                and time.monotonic() < deadline
+            ):
+                t.send("\x1bOH")
+                t.read(0.1)
             self.wait(t, "Conversa de voz 0001")
+            self.assertEqual(server.older_calls, 1)
             t.send("\x1bOFTexto enviado no canal de voz\n")
             self.wait(t, "Mensagem confirmada")
             self.assertEqual(server.sent_messages[-1]["channel_id"], VOICE)

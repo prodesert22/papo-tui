@@ -146,6 +146,18 @@ class Persistence(unittest.TestCase):
         t.send(server.url + "\tjosé\tSynthetic!123\n")
         self.wait(t, "[" + server.name + "]")
         self.saved(t, server.url)
+        # A restart opens first the server used last, which is recorded when its first
+        # conversation shows: that may come after its tab and its saved session do.
+        self.until(t, lambda: self.used_last() == server.url)
+
+    def used_last(self):
+        """The address of the server whose conversation was shown last, as saved."""
+        file = Path(self.env["XDG_STATE_HOME"]) / "papo-tui" / "view-state.json"
+        try:
+            contexts = json.loads(file.read_text(encoding="utf-8"))["contexts"]
+        except (OSError, ValueError, KeyError):
+            return None
+        return contexts[-1]["url"] if contexts else None
 
     def test_native_wallet6_restart_and_no_cookie_on_disk(self):
         self.keyring()
@@ -366,6 +378,11 @@ class Persistence(unittest.TestCase):
             t.click(0, t.screen.display[0].index("Comunidade") + 1)
             self.wait(t, "[Comunidade")
             self.wait(t, "Tempo real conectado")
+            # The notice may still be the other tab's: the message is for a client that is
+            # connected to this server, or nobody receives it. It comes after the history
+            # is shown, which the mock's answer does not have it in and would replace it with.
+            self.until(t, lambda: any(connection.connected for connection, _ in first.peers))
+            self.wait(t, "Mensagem 0003")
             message = dict(first.message(4), content="Chegou pelo tempo real")
             first.emit(dict(message, type="message"))
             self.wait(t, message["content"])

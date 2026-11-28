@@ -305,6 +305,7 @@ int main(int argc, char **argv)
     /* Forty in two seconds, a flood, bring one each half second: answered one
      * by one they would crowd everything else out. */
     before = g_atomic_int_get(&keyframes);
+    gint64 flood = g_get_monotonic_time();
     for (guint i = 0; i < 40; ++i) {
         gst_pad_push_event(audio->share_sink, gst_video_event_new_upstream_force_key_unit(
                                                   GST_CLOCK_TIME_NONE, TRUE, 3 + i));
@@ -312,8 +313,12 @@ int main(int argc, char **argv)
     }
     g_usleep(700000);
     gint answered = g_atomic_int_get(&keyframes) - before;
+    /* One for each half second the flood took here, which is 2.7 s where a
+     * sleep lasts what it is asked to and more on a busy machine, and the one
+     * that was due as it began. */
+    gint64 lasted = g_get_monotonic_time() - flood;
     g_assert_cmpint(answered, >=, 4);
-    g_assert_cmpint(answered, <=, 6);
+    g_assert_cmpint(answered, <=, (gint)(lasted / 500000) + 1);
     /* A preview a second, at the preview's width and the frames' shape. */
     voice_frame *shown = NULL;
     deadline = g_get_monotonic_time() + 4000000;
