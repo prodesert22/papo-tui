@@ -296,6 +296,20 @@ class DistributionTests(unittest.TestCase):
                 self.assertIn("-L" + str(prefix / "lib"), flags)
                 self.assertNotIn("/d/cache/deps", (pc / (name + ".pc")).read_text(encoding="utf-8"))
 
+    def test_the_build_without_voice_defines_everything_the_voice_header_declares(self):
+        # The Termux package is built without voice calls, which no CI job is: a function the
+        # interface calls and that build lacks shows only when that package is linked.
+        header = (ROOT / "src/net/voice/client.h").read_text(encoding="utf-8")
+        stub = (ROOT / "src/net/voice/stub.c").read_text(encoding="utf-8")
+        declared = set(re.findall(r"\b(voice_[a-z_0-9]+)\s*\(", header))
+        defined = set(
+            re.findall(
+                r"^[A-Za-z_][A-Za-z_0-9 \*]*?\b(voice_[a-z_0-9]+)\s*\([^;{]*\)\s*\{", stub, re.M
+            )
+        )
+        self.assertGreater(len(declared), 40)
+        self.assertEqual(sorted(declared - defined), [])
+
     def test_termux_recipe_bundles_unicode_segmentation_library(self):
         recipe = (ROOT / "dist/termux/build.sh").read_text(encoding="utf-8")
         depends = re.search(r'TERMUX_PKG_DEPENDS="([^"]*)"', recipe)

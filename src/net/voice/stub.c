@@ -186,6 +186,12 @@ bool voice_share_start(voice_client *voice, const voice_share_request *request)
     return false;
 }
 
+bool voice_share_audio(const voice_client *voice)
+{
+    (void)voice;
+    return false;
+}
+
 bool voice_share_captures(const voice_client *voice, voice_share_kind kind)
 {
     (void)voice;
