@@ -115,7 +115,7 @@ The release RPM is built on **Fedora 44**.
 
 ```sh
 sudo dnf install gcc gcc-c++ make cmake ninja-build pkgconf-pkg-config autoconf automake \
-    libtool flex bison nasm python3 python3-pip python3-devel curl git ca-certificates \
+    libtool flex bison nasm which python3 python3-pip python3-devel curl git ca-certificates \
     openssl-devel zlib-devel ncurses-devel glib2-devel pango-devel cairo-devel librsvg2-devel \
     fontconfig-devel freetype-devel fribidi-devel harfbuzz-devel pulseaudio-libs-devel \
     alsa-lib-devel libgcrypt-devel libsecret-devel libva-devel libdrm-devel hwdata google-noto-color-emoji-fonts
@@ -129,7 +129,7 @@ minimum above. Enable CodeReady Linux Builder for the development packages:
 ```sh
 sudo subscription-manager repos --enable "codeready-builder-for-rhel-10-$(arch)-rpms"
 sudo dnf install gcc gcc-c++ make cmake ninja-build pkgconf-pkg-config autoconf automake \
-    libtool flex bison nasm python3 python3-pip python3-devel curl git ca-certificates \
+    libtool flex bison nasm which python3 python3-pip python3-devel curl git ca-certificates \
     openssl-devel zlib-ng-compat-devel ncurses-devel glib2-devel pango-devel cairo-devel librsvg2-devel \
     fontconfig-devel freetype-devel fribidi-devel harfbuzz-devel pulseaudio-libs-devel \
     alsa-lib-devel libgcrypt-devel libsecret-devel libva-devel libdrm-devel hwdata

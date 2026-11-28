@@ -18,7 +18,7 @@ if command -v apt-get >/dev/null 2>&1; then
 elif command -v dnf >/dev/null 2>&1; then
     # Container images set tsflags=nodocs, which drops licenses packaged as documentation.
     $elevate dnf install -y --setopt=tsflags= gcc gcc-c++ make cmake ninja-build pkgconf-pkg-config autoconf automake libtool flex bison \
-        nasm python3 python3-pip python3-devel curl git openssl-devel zlib-devel ncurses-devel \
+        nasm which python3 python3-pip python3-devel curl git openssl-devel zlib-devel ncurses-devel \
         glib2-devel pango-devel cairo-devel librsvg2-devel fontconfig-devel pulseaudio-libs-devel alsa-lib-devel \
         libgcrypt-devel libass-devel libplacebo-devel libva-devel libdrm-devel hwdata ffmpeg-free openssl dbus-daemon libsecret-devel \
         libX11-devel libXext-devel libXfixes-devel libXdamage-devel \
