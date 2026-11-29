@@ -25,6 +25,7 @@ enum { PROVIDER_NONE, PROVIDER_SECRET, PROVIDER_WALLET6, PROVIDER_WALLET5 };
 enum { OP_NONE, OP_LOOKUP, OP_SAVE, OP_DELETE };
 typedef struct {
     char url[2049];
+    char account[SESSION_ACCOUNT_BYTES]; /* User id of the saved session; "" when unknown. */
     unsigned provider;
     bool allowed;
     uint64_t revision;
@@ -116,9 +117,9 @@ static bool write_state(int directory, const char *file, const public_state *sta
             return false;
     } else if (errno != ENOENT)
         return false;
-    json_t *obj = json_pack("{s:i,s:s,s:i,s:b,s:I}", "version", 1, "url", state->url, "provider",
-                            (int)state->provider, "restore_allowed", state->allowed, "revision",
-                            (json_int_t)state->revision);
+    json_t *obj = json_pack("{s:i,s:s,s:s,s:i,s:b,s:I}", "version", 2, "url", state->url, "user_id",
+                            state->account, "provider", (int)state->provider, "restore_allowed",
+                            state->allowed, "revision", (json_int_t)state->revision);
     char *data = obj ? json_dumps(obj, JSON_COMPACT) : NULL;
     json_decref(obj);
     if (!data)
@@ -171,10 +172,15 @@ static bool read_state(session_slot *s)
     close(fd);
     json_t *url = json_object_get(obj, "url"), *provider = json_object_get(obj, "provider");
     json_t *allowed = json_object_get(obj, "restore_allowed"),
-           *revision = json_object_get(obj, "revision");
-    bool ok = json_is_object(obj) && json_object_size(obj) == 5 &&
-              json_integer_value(json_object_get(obj, "version")) == 1 && json_is_string(url) &&
-              json_string_length(url) < sizeof(s->state.url) &&
+           *revision = json_object_get(obj, "revision"), *account = json_object_get(obj, "user_id");
+    /* Version 1 had no account: one session per URL, whoever signed in. */
+    json_int_t version = json_integer_value(json_object_get(obj, "version"));
+    bool ok = json_is_object(obj) && json_is_integer(json_object_get(obj, "version")) &&
+              ((version == 1 && json_object_size(obj) == 5 && !account) ||
+               (version == 2 && json_object_size(obj) == 6 && json_is_string(account) &&
+                json_string_length(account) < sizeof(s->state.account) &&
+                strlen(json_string_value(account)) == json_string_length(account))) &&
+              json_is_string(url) && json_string_length(url) < sizeof(s->state.url) &&
               strlen(json_string_value(url)) == json_string_length(url) &&
               json_is_integer(provider) && json_integer_value(provider) >= 0 &&
               json_integer_value(provider) <= PROVIDER_WALLET5 && json_is_boolean(allowed) &&
@@ -188,6 +194,8 @@ static bool read_state(session_slot *s)
         curl_free(canonical);
         if (ok) {
             snprintf(s->state.url, sizeof(s->state.url), "%s", value);
+            snprintf(s->state.account, sizeof(s->state.account), "%s",
+                     account ? json_string_value(account) : "");
             s->state.provider = (unsigned)json_integer_value(provider);
             s->state.allowed = json_is_true(allowed);
             s->state.revision = (uint64_t)json_integer_value(revision);
@@ -670,6 +678,18 @@ static void schedule_state(session_slot *s)
 }
 #endif
 
+/* The watched client's session is of another server or account than the marker. */
+static bool identity_changed(const session_slot *s, const auth_client *active)
+{
+    return strcmp(s->state.url, auth_instance_url(active)) ||
+           strcmp(s->state.account, auth_user_id(active));
+}
+static void adopt_identity(session_slot *s, const auth_client *active)
+{
+    snprintf(s->state.url, sizeof(s->state.url), "%s", auth_instance_url(active));
+    snprintf(s->state.account, sizeof(s->state.account), "%s", auth_user_id(active));
+    s->state.provider = (unsigned)s->provider;
+}
 static int rotation_gate(void *context, auth_client *client)
 {
     session_slot *s = context;
@@ -808,8 +828,8 @@ bool session_slot_poll(session_slot *s, auth_client *active)
         for (int i = 0; i < 32 && g_main_context_pending(s->context); ++i)
             g_main_context_iteration(s->context, FALSE);
 #endif
-    /* session_store.c binds this slot to the client of its URL, which keeps
-     * updating the credential while its tab is inactive. */
+    /* session_store.c binds this slot to the client of its server and account,
+     * which keeps updating the credential while its tab is inactive. */
     if (s->active != active && (!s->active || (active && auth_has_session(active)))) {
         s->active = active;
         s->had_session = false;
@@ -820,13 +840,11 @@ bool session_slot_poll(session_slot *s, auth_client *active)
             auth_set_session_gate(active, rotation_gate, s);
     }
     active = s->active;
-    if (active && auth_has_session(active) &&
-        (strcmp(s->state.url, auth_instance_url(active)) || !s->had_session)) {
+    if (active && auth_has_session(active) && (identity_changed(s, active) || !s->had_session)) {
         invalidate(s);
         s->had_session = true;
         s->saved_generation = auth_context_generation(active);
-        snprintf(s->state.url, sizeof(s->state.url), "%s", auth_instance_url(active));
-        s->state.provider = (unsigned)s->provider;
+        adopt_identity(s, active);
     }
     if (active && !auth_busy(active)) {
         if (auth_has_session(active)) {
@@ -834,14 +852,13 @@ bool session_slot_poll(session_slot *s, auth_client *active)
                 invalidate(s);
                 s->state.provider = (unsigned)s->provider;
             }
-            bool changed = strcmp(s->state.url, auth_instance_url(active)) || !s->had_session ||
+            bool changed = identity_changed(s, active) || !s->had_session ||
                            s->saved_generation != auth_context_generation(active);
             if (changed) {
                 invalidate(s);
                 s->had_session = true;
                 s->saved_generation = auth_context_generation(active);
-                snprintf(s->state.url, sizeof(s->state.url), "%s", auth_instance_url(active));
-                s->state.provider = (unsigned)s->provider;
+                adopt_identity(s, active);
             }
             if (s->available && !s->state_failed) {
                 char *snapshot = auth_session_export(active);
@@ -887,6 +904,10 @@ const char *session_slot_url(const session_slot *s)
 {
     return s ? s->state.url : "";
 }
+const char *session_slot_account(const session_slot *s)
+{
+    return s ? s->state.account : "";
+}
 const char *session_slot_notice(const session_slot *s)
 {
     return s ? s->notice : "";
@@ -931,7 +952,7 @@ void session_slot_forget(session_slot *s)
     s->restore = false;
     auth_session_free(&s->resume);
     invalidate(s);
-    s->state.url[0] = 0;
+    s->state.url[0] = s->state.account[0] = 0;
     s->had_session = false;
     s->delete_wanted = true;
 }

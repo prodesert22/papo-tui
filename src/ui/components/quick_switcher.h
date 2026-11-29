@@ -9,7 +9,7 @@
 typedef struct {
     size_t instance; /* Index of the server tab. */
     char channel[37];
-    char name[256], server[129];
+    char name[256], server[176];
     char last[65]; /* created_at of its latest message, or empty. */
     bool dm, voice, unread, muted;
     size_t mentions;

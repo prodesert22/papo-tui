@@ -13,7 +13,7 @@ shows.
 | Guide | Contents |
 | --- | --- |
 | [Getting started](usage/getting-started.md) | Run the application, sign in, reset a password with a link and save server profiles |
-| [Servers and connection](usage/servers.md) | Server tabs, offline servers, reconnection and removing a server |
+| [Servers and connection](usage/servers.md) | Server tabs, several accounts on one server, offline servers, reconnection and removing a server |
 
 ## Conversations
 

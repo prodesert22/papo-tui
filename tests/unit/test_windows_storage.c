@@ -17,7 +17,7 @@ typedef struct {
 /* Writes a committed marker and credential with the names of one slot; slot 0
  * keeps the names of the former single-session store. */
 static saved_slot save_slot(const char *directory, const char *scope, unsigned sequence,
-                            const char *url, char *snapshot)
+                            const char *url, const char *account, char *snapshot)
 {
     char *name = sequence ? g_strdup_printf("%s-%u", scope, sequence) : g_strdup(scope);
     char *file = g_strdup_printf("session-%s.json", name);
@@ -31,9 +31,14 @@ static saved_slot save_slot(const char *directory, const char *scope, unsigned s
                               .CredentialBlob = (LPBYTE)snapshot,
                               .Persist = CRED_PERSIST_LOCAL_MACHINE};
     assert(slot.target && CredWriteW(&credential, 0));
-    char *marker = g_strdup_printf("{\"version\":1,\"url\":\"%s\",\"restore_allowed\":true,"
-                                   "\"provider\":4,\"revision\":1}",
-                                   url);
+    /* Without an account, the marker of the versions that kept one session per URL. */
+    char *marker = account
+                       ? g_strdup_printf("{\"version\":2,\"url\":\"%s\",\"user_id\":\"%s\","
+                                         "\"restore_allowed\":true,\"provider\":4,\"revision\":1}",
+                                         url, account)
+                       : g_strdup_printf("{\"version\":1,\"url\":\"%s\",\"restore_allowed\":true,"
+                                         "\"provider\":4,\"revision\":1}",
+                                         url);
     assert(papo_win_write_private(slot.path, marker, strlen(marker)));
     g_free(marker);
     g_free(target);
@@ -53,48 +58,66 @@ static void check_pending_restore(profile_config *config)
 {
     char *scope = g_compute_checksum_for_string(G_CHECKSUM_SHA256, config->directory_path, -1);
     char legacy_snapshot[] = "synthetic-restore-fixture", added_snapshot[] = "synthetic-added";
-    saved_slot legacy =
-        save_slot(config->directory_path, scope, 0, "https://one.example.test", legacy_snapshot);
-    saved_slot added =
-        save_slot(config->directory_path, scope, 1, "https://two.example.test", added_snapshot);
+    char other_snapshot[] = "synthetic-other-account";
+    saved_slot legacy = save_slot(config->directory_path, scope, 0, "https://one.example.test",
+                                  NULL, legacy_snapshot);
+    /* Two accounts of one server keep a slot each. */
+    saved_slot added = save_slot(config->directory_path, scope, 1, "https://two.example.test",
+                                 "00000000-0000-4000-8000-000000000001", added_snapshot);
+    saved_slot other = save_slot(config->directory_path, scope, 2, "https://two.example.test",
+                                 "00000000-0000-4000-8000-000000000002", other_snapshot);
     char *store_lock = g_strdup_printf("%s/sessions-%s.lock", config->directory_path, scope);
     session_store *store = session_store_create(config, true);
     assert(store && session_store_restoring(store));
     /* The lookup callbacks have not been dispatched yet. An empty take must
      * preserve the pending operations, regardless of worker completion timing. */
     const char *url = NULL;
-    assert(!session_store_take_resume(store, &url));
+    unsigned slot = 0;
+    auth_client *bound = NULL;
+    assert(!session_store_take_resume(store, &url, &slot, &bound));
     assert(session_store_restoring(store));
+    /* With no view recorded, the newest saved session opens first. */
+    assert(!strcmp(session_store_open_url(store, &slot), "https://two.example.test") && slot == 2);
     gint64 deadline = g_get_monotonic_time() + 5000000;
-    bool one = false, two = false;
-    while (!(one && two) && g_get_monotonic_time() < deadline) {
+    bool one = false, two = false, three = false;
+    while (!(one && two && three) && g_get_monotonic_time() < deadline) {
         session_store_poll(store, NULL);
-        char *resume = session_store_take_resume(store, &url);
+        char *resume = session_store_take_resume(store, &url, &slot, &bound);
         if (resume) {
-            if (!strcmp(url, "https://one.example.test")) {
-                assert(!one && !strcmp(resume, legacy_snapshot));
+            /* No client is bound at startup; the slot tells the accounts apart. */
+            assert(!bound);
+            if (slot == 0) {
+                assert(!one && !strcmp(url, "https://one.example.test") &&
+                       !strcmp(resume, legacy_snapshot));
                 one = true;
-            } else {
+            } else if (slot == 1) {
                 assert(!two && !strcmp(url, "https://two.example.test") &&
                        !strcmp(resume, added_snapshot));
                 two = true;
+            } else {
+                assert(!three && slot == 2 && !strcmp(url, "https://two.example.test") &&
+                       !strcmp(resume, other_snapshot));
+                three = true;
             }
             auth_session_free(&resume);
         } else
             g_usleep(1000);
     }
-    assert(one && two);
+    assert(one && two && three);
     assert(!strcmp(session_store_last_url(store), "https://two.example.test"));
-    assert(!session_store_restoring(store) && !session_store_take_resume(store, &url));
+    assert(!session_store_restoring(store) &&
+           !session_store_take_resume(store, &url, &slot, &bound));
     session_store_destroy(store);
 
     store = session_store_create(config, true);
     assert(store && session_store_restoring(store));
     session_store_cancel_resume(store);
-    assert(!session_store_restoring(store) && !session_store_take_resume(store, &url));
+    assert(!session_store_restoring(store) &&
+           !session_store_take_resume(store, &url, &slot, &bound));
     session_store_destroy(store);
     remove_slot(&legacy);
     remove_slot(&added);
+    remove_slot(&other);
     assert(g_unlink(store_lock) == 0);
     g_free(store_lock);
     g_free(scope);

@@ -161,7 +161,8 @@ static unsigned tab_rank(const auth_client *client, void *context)
 {
     return session_store_order(context, client);
 }
-static void restore_instance(const char *url, const char *snapshot, bool allow_local_http)
+static void restore_instance(const char *url, const char *snapshot, unsigned slot,
+                             bool allow_local_http)
 {
     auth_client *client = connections->count < INSTANCE_LIMIT - 1 && restored_count < INSTANCE_LIMIT
                               ? auth_create()
@@ -169,7 +170,8 @@ static void restore_instance(const char *url, const char *snapshot, bool allow_l
     if (!client)
         return;
     auth_session_restore(client, snapshot, url, allow_local_http);
-    session_store_watch(connections->sessions, client);
+    /* Bound to its own slot first: the tab is told apart by that slot's account. */
+    session_store_watch(connections->sessions, client, slot);
     if (!instances_attach_offline(connections, client)) {
         session_store_unwatch(connections->sessions, client);
         auth_destroy(client);
@@ -426,7 +428,7 @@ static void tab_name(const login_ui *ui, auth_client *client, size_t index, char
                      size_t size)
 {
     if (index < connections->count) {
-        snprintf(label, size, "%s", connections->items[index].name);
+        snprintf(label, size, "%s", connections->items[index].label);
         return;
     }
     const char *url = auth_instance_url(client), *host = strstr(url, "://");
@@ -1505,17 +1507,14 @@ static void leave_form(auth_client *client)
     auth_destroy(client);
 }
 
-/* The form's or an offline tab's client waiting for the session of url. */
-static auth_client *resume_target(auth_client *client, const char *url)
+/* The client a retried session returns to: the one bound to its slot, when it
+ * is still the form's or an offline tab's and waits for a session. Another
+ * account's tab of the same server is never the target. */
+static auth_client *resume_target(auth_client *client, auth_client *bound)
 {
-    if (!auth_has_session(client) && !auth_busy(client) && !strcmp(auth_instance_url(client), url))
-        return client;
-    for (size_t i = 0; i < connections->count; ++i) {
-        auth_client *item = connections->items[i].auth;
-        if (!auth_has_session(item) && !auth_busy(item) && !strcmp(auth_instance_url(item), url))
-            return item;
-    }
-    return NULL;
+    if (!bound || (bound != client && !instances_contains(connections, bound)))
+        return NULL;
+    return !auth_has_session(bound) && !auth_busy(bound) ? bound : NULL;
 }
 
 /* Reads the saved session of an offline server again; the main loop restores
@@ -1775,10 +1774,13 @@ int login_run_profiles(bool open_profiles, bool allow_local_http)
     terminal_title_begin();
     int result = layout(&ui) ? 0 : 1;
     bool startup_restore = !open_profiles, main_restored = false;
-    /* The newest saved instance restores into the visible form; the others
-     * become tabs once the form opens its conversations. */
+    /* The saved session used last restores into the visible form; the others
+     * become tabs once the form opens its conversations. Its slot tells it
+     * from another account's session on the same server. */
     char main_url[2049];
-    snprintf(main_url, sizeof(main_url), "%s", session_store_open_url(connections->sessions));
+    unsigned main_slot = 0;
+    snprintf(main_url, sizeof(main_url), "%s",
+             session_store_open_url(connections->sessions, &main_slot));
     if (!result && !open_profiles && *main_url && !instance_form(&ui, client, main_url))
         result = 1;
     bool quit = false, quit_pending = false;
@@ -1802,17 +1804,20 @@ int login_run_profiles(bool open_profiles, bool allow_local_http)
             redraw = true;
         const char *resume_url;
         char *snapshot;
-        while ((snapshot = session_store_take_resume(connections->sessions, &resume_url))) {
+        unsigned resume_slot;
+        auth_client *bound;
+        while ((snapshot = session_store_take_resume(connections->sessions, &resume_url,
+                                                     &resume_slot, &bound))) {
             auth_client *target = NULL;
-            if (startup_restore && !main_restored && !strcmp(resume_url, main_url)) {
+            if (startup_restore && !main_restored && !bound && resume_slot == main_slot) {
                 target = client;
                 main_restored = true;
             } else
-                target = resume_target(client, resume_url);
+                target = resume_target(client, bound);
             if (target) {
                 /* A retried offline server restores into its own client. */
                 auth_session_restore(target, snapshot, resume_url, allow_local_http);
-                session_store_watch(connections->sessions, target);
+                session_store_watch(connections->sessions, target, resume_slot);
                 /* The server opened first need not be the newest: list it at
                  * its saved position now, like the other restored servers. */
                 if (target == client && startup_restore && restored_count < INSTANCE_LIMIT &&
@@ -1820,8 +1825,8 @@ int login_run_profiles(bool open_profiles, bool allow_local_http)
                     instances_order(connections, tab_rank, connections->sessions);
                     restored[restored_count++] = client;
                 }
-            } else if (startup_restore)
-                restore_instance(resume_url, snapshot, allow_local_http);
+            } else if (startup_restore && !bound)
+                restore_instance(resume_url, snapshot, resume_slot, allow_local_http);
             auth_session_free(&snapshot);
             redraw = true;
         }

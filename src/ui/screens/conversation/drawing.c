@@ -107,7 +107,7 @@ static int list_tab(view *ui, int button, int column, const char *label)
 
 int conversation_tab_width(view *ui, size_t index, int available)
 {
-    const char *name = ui->connections->items[index].name;
+    const char *name = ui->connections->items[index].label;
     /* A block is a space, the name, a space and a gap; the marked tab also has
      * its [ ] or > < inside the name's cells. */
     int width = (tab_blocks() ? tab_name_width(name) + 3 : text_label(NULL, 0, 0, 128, name) + 4) +
@@ -247,7 +247,7 @@ void conversation_draw_tabs(view *ui)
             int suffix_width = (int)strlen(suffix);
             int room = size - 3 - suffix_width - badge_width - (notified ? 1 : 0);
             used = 1 + tab_name_draw(ui->tabs, 0, x + 1, room > 0 ? room : 0,
-                                     ui->connections->items[i].name, pair);
+                                     ui->connections->items[i].label, pair);
             used += text_label(ui->tabs, 0, x + used, suffix_width, suffix);
             if (notified) {
                 mvwaddch(ui->tabs, 0, x + used++, ' ');
@@ -261,7 +261,7 @@ void conversation_draw_tabs(view *ui)
                  selected ? '['
                  : active ? '>'
                           : ' ',
-                 ui->connections->items[i].name, suffix);
+                 ui->connections->items[i].label, suffix);
         used = text_label(ui->tabs, 0, x, size - 3 - badge_width - (notified ? 1 : 0), label);
         if (notified) {
             mvwaddch(ui->tabs, 0, x + used++, ' ');

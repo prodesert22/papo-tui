@@ -11,7 +11,7 @@
 enum operation { LOOKUP, INVALIDATE, SAVE, DELETE_CREDENTIAL };
 struct session_slot {
     char *path, *target, *pending, *saved, *resume;
-    char url[2049], notice[192];
+    char url[2049], account[SESSION_ACCOUNT_BYTES], notice[192];
     HANDLE lock;
     GMainContext *context;
     auth_client *active;
@@ -24,7 +24,7 @@ typedef struct {
     session_slot *store;
     enum operation operation;
     uint64_t revision;
-    char url[2049];
+    char url[2049], account[SESSION_ACCOUNT_BYTES];
     char *snapshot;
     bool ok;
 } session_job;
@@ -45,8 +45,9 @@ static void release(session_slot *s)
 }
 static bool marker(session_job *job, bool allowed)
 {
-    json_t *root = json_pack("{s:i,s:s,s:i,s:b,s:I}", "version", 1, "url", job->url, "provider", 4,
-                             "restore_allowed", allowed, "revision", (json_int_t)job->revision);
+    json_t *root = json_pack("{s:i,s:s,s:s,s:i,s:b,s:I}", "version", 2, "url", job->url, "user_id",
+                             job->account, "provider", 4, "restore_allowed", allowed, "revision",
+                             (json_int_t)job->revision);
     char *data = root ? json_dumps(root, JSON_COMPACT) : NULL;
     json_decref(root);
     bool ok = data && papo_win_write_private(job->store->path, data, strlen(data));
@@ -154,6 +155,7 @@ static void start(session_slot *s, enum operation op)
     job->operation = op;
     job->revision = s->revision;
     snprintf(job->url, sizeof(job->url), "%s", s->url);
+    snprintf(job->account, sizeof(job->account), "%s", s->account);
     if (op == SAVE) {
         job->snapshot = s->pending;
         s->pending = NULL;
@@ -232,14 +234,22 @@ session_slot *session_slot_create(const profile_config *config, unsigned sequenc
     int loaded = papo_win_read_private(s->path, 8192, &data, &length);
     json_t *root = loaded == 1 ? json_loadb(data, length, JSON_REJECT_DUPLICATES, NULL) : NULL;
     free(data);
+    /* Version 1 had no account: one session per URL, whoever signed in. */
+    json_int_t version = json_integer_value(json_object_get(root, "version"));
+    json_t *account = json_object_get(root, "user_id");
     if (loaded < 0 ||
         (loaded == 1 &&
-         (!json_is_object(root) || json_integer_value(json_object_get(root, "version")) != 1 ||
+         (!json_is_object(root) || (version != 1 && version != 2) ||
+          (version == 2 &&
+           (!json_is_string(account) || json_string_length(account) >= sizeof(s->account) ||
+            strlen(json_string_value(account)) != json_string_length(account))) ||
           !json_is_string(json_object_get(root, "url")) ||
           !json_is_boolean(json_object_get(root, "restore_allowed"))))) {
         json_decref(root);
         goto disabled;
     }
+    if (version == 2)
+        snprintf(s->account, sizeof(s->account), "%s", json_string_value(account));
     const char *url = json_string_value(json_object_get(root, "url"));
     if (url && strlen(url) < sizeof(s->url)) {
         char reason[192];
@@ -281,11 +291,13 @@ bool session_slot_poll(session_slot *s, auth_client *active)
     active = s->active;
     if (active && auth_has_session(active) && !auth_busy(active)) {
         if (!s->had_session || strcmp(s->url, auth_instance_url(active)) ||
+            strcmp(s->account, auth_user_id(active)) ||
             s->generation != auth_context_generation(active)) {
             invalidate(s);
             s->had_session = true;
             s->generation = auth_context_generation(active);
             snprintf(s->url, sizeof(s->url), "%s", auth_instance_url(active));
+            snprintf(s->account, sizeof(s->account), "%s", auth_user_id(active));
         }
         if (s->available && !s->failed && !s->gate) {
             char *snapshot = auth_session_export(active);
@@ -334,7 +346,7 @@ void session_slot_forget(session_slot *s)
     s->restoring = false;
     auth_session_free(&s->resume);
     invalidate(s);
-    s->url[0] = 0;
+    s->url[0] = s->account[0] = 0;
     s->had_session = false;
     s->deleting = true;
 }
@@ -357,6 +369,10 @@ bool session_slot_saved(const session_slot *s)
 const char *session_slot_url(const session_slot *s)
 {
     return s ? s->url : "";
+}
+const char *session_slot_account(const session_slot *s)
+{
+    return s ? s->account : "";
 }
 const char *session_slot_notice(const session_slot *s)
 {

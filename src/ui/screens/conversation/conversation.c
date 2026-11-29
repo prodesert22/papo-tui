@@ -395,7 +395,7 @@ static void conversation_save_view(view *ui, auth_client *auth)
         return;
     /* Written once per change; a failed write is not retried every tick. */
     snprintf(ui->saved_conversation, sizeof(ui->saved_conversation), "%s", id);
-    view_state_save(auth_instance_url(auth), id);
+    view_state_save(auth_instance_url(auth), auth_user_id(auth), id);
 }
 
 bool conversation_poll_model(view *ui, auth_client *auth)
@@ -524,7 +524,8 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
         snprintf(ui->restore_conversation, sizeof(ui->restore_conversation), "%s",
                  conversation_str(shown, "id"));
     else
-        view_state_conversation(auth_instance_url(auth), ui->restore_conversation);
+        view_state_conversation(auth_instance_url(auth), auth_user_id(auth),
+                                ui->restore_conversation);
     ui->focus = focus_tabs ? SERVER_TABS : CHANNEL_LIST;
     if (!ui->model || !ui->r8 || !ui->mentions || !ui->icons || !ui->emojis || !ui->editor ||
         ui->active_tab == SIZE_MAX || !conversation_layout(ui)) {

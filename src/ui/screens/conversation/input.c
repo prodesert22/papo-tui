@@ -330,7 +330,7 @@ void conversation_open_switcher(view *ui)
             entry->instance = tab;
             snprintf(entry->channel, sizeof(entry->channel), "%s", id);
             snprintf(entry->name, sizeof(entry->name), "%s", conversation_str(channel, "name"));
-            snprintf(entry->server, sizeof(entry->server), "%s", connections->items[tab].name);
+            snprintf(entry->server, sizeof(entry->server), "%s", connections->items[tab].label);
             snprintf(entry->last, sizeof(entry->last), "%s",
                      conversation_str(json_object_get(channel, "last_message"), "created_at"));
             entry->dm = json_is_true(json_object_get(channel, "_dm"));

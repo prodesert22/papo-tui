@@ -965,6 +965,45 @@ class HistoryTerminal(support.HistoryTerminal):
             finally:
                 self.assertTrue(t.close())
 
+    def test_second_account_of_the_same_server_opens_its_own_tab(self):
+        with HistoryMock() as server:
+            server.accounts["maria"] = {"id": uuid(77), "cookie": "maria-fixture"}
+            t = self.open(server)
+            try:
+                self.assertIn("[Comunidade]", t.screen.display[0])
+                self.click_text(t, "+ Adicionar")
+                self.wait(t, "URL do servidor")
+                t.send(server.url + "\tmaria\tSynthetic!123\n")
+                # Two tabs of one server say whose each is; the new one is shown.
+                self.wait(t, "[Comunidade (maria)")
+                self.wait(t, "geral")
+                row = t.screen.display[0]
+                self.assertIn("Comunidade (josé)", row)
+                # The selected tab may carry its unread mark before the closing bracket.
+                self.assertLess(row.index("Comunidade (josé)"), row.index("[Comunidade (maria)"))
+                self.assertEqual(row.count("Comunidade"), 2)
+                self.assertEqual(sum(r[1].endswith("/auth/login") for r in server.requests), 2)
+                # The first account was neither signed out nor replaced: its tab
+                # still answers with its own session.
+                self.assertFalse(any(r[1].endswith("/auth/logout") for r in server.requests))
+                self.click_text(t, "Comunidade (josé)")
+                self.wait(t, "[Comunidade (josé)")
+                self.wait(t, "geral")
+                self.assertIn("Comunidade (maria)", t.screen.display[0])
+                cookies = {r[2] for r in server.requests if r[1].endswith("/auth/whoami")}
+                self.assertEqual(cookies, {"Auth=user-fixture", "Auth=maria-fixture"})
+                # Signing out of one account leaves the other, named as a lone server.
+                t.send("\x0c")
+                self.wait(t, "Você saiu da conta")
+                wait_for_screen(
+                    t, lambda: "Comunidade (" not in t.screen.display[0], "a lone server tab"
+                )
+                self.assertEqual(t.screen.display[0].count("Comunidade"), 1)
+                logouts = [r for r in server.requests if r[1].endswith("/auth/logout")]
+                self.assertEqual([r[2] for r in logouts], ["Auth=user-fixture"])
+            finally:
+                self.assertTrue(t.close())
+
     def test_long_remote_server_names_overflow_tabs_and_narrow_mouse_switch(self):
         with HistoryMock() as first, HistoryMock() as second:
             first.name = "Primeira界" * 8 + "\x1b]52;c;REMOTE\x07"

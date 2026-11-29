@@ -23,6 +23,24 @@ open, for example when the selected server is unreachable at startup or you are
 adding a server. Click a tab to open that server, or press ↑ from the first field
 (or Shift+Tab), choose a tab with ←/→ and press Enter.
 
+## Several accounts on one server
+
+You can be signed in to the same server with more than one account. Select
+**+ Adicionar** (Add), enter the address of a server you already have open and
+the username and password of the other account: it opens as a tab of its own,
+and the first account stays signed in. While a server has more than one tab,
+each shows the account's username after the server's name, such as
+**Comunidade (maria)**; a lone tab shows only the name. System notifications
+and the Ctrl+K list name the account the same way.
+
+Each account keeps its own session, unread marks, drafts and last conversation,
+and each is saved and restored on the next start. Signing out or removing a tab
+affects only that account. Signing in again with an account that already has a
+tab replaces that tab instead of opening a second one.
+
+When the application starts while that server cannot be reached, its tabs show
+only the server's name until the server answers.
+
 ## Offline servers and reconnection
 
 A server that cannot be reached keeps its tab, marked **(offline)**, and its

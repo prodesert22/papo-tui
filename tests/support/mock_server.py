@@ -95,6 +95,9 @@ class MockServer:
         # Optional whoami "settings" ({"version", "config"}); omitted when None.
         self.user_settings = None
         self.session_cookie = "user-fixture"
+        # Other accounts of this server, by username: {"id", "cookie"}. Each
+        # signs in with the fixture password and keeps a session of its own.
+        self.accounts = {}
         self.refresh_count = 0
         self.api_count = 0
         self.message_count = 0
@@ -118,6 +121,16 @@ class MockServer:
         self.stopping = threading.Event()
         self.client_cleanup = ExitStack()
         outer = self
+
+        def other_account(cookie):
+            """The username of the other account that cookie header signs in."""
+            for username, account in outer.accounts.items():
+                if cookie == "Auth=" + account["cookie"]:
+                    return username
+            return None
+
+        def authorized(cookie):
+            return cookie == "Auth=" + outer.session_cookie or other_account(cookie) is not None
 
         class Handler(BaseHTTPRequestHandler):
             def handle(self):
@@ -276,7 +289,18 @@ class MockServer:
                         # and then on a busy machine without that.
                         outer.heartbeat_acknowledged.wait(10)
                         time.sleep(1)
-                    if (
+                    other = other_account(self.headers.get("Cookie"))
+                    if other is not None:
+                        self.respond(
+                            200,
+                            {
+                                "id": outer.accounts[other]["id"],
+                                "username": other,
+                                "roles": [],
+                                "connection_violation": False,
+                            },
+                        )
+                    elif (
                         self.headers.get("Cookie") != "Auth=" + outer.session_cookie
                         or (outer.scenario == "ws-revoked" and whoami_count > 1)
                         or (outer.scenario == "refresh-unconfirmed" and outer.refresh_count)
@@ -411,7 +435,20 @@ class MockServer:
                         # scheduler quantum, so leave enough time for the probe
                         # to switch channels while this refresh is outstanding.
                         time.sleep(1.5)
-                    if cookie != "Auth=" + outer.session_cookie or outer.scenario in (
+                    other = other_account(cookie)
+                    if other is not None:
+                        # Rotates that account's cookie only.
+                        outer.accounts[other]["cookie"] = "rotated-%s-%d" % (
+                            outer.accounts[other]["id"][-4:],
+                            outer.refresh_count,
+                        )
+                        expires = (datetime.now(timezone.utc) + timedelta(seconds=3600)).isoformat()
+                        self.respond(
+                            200,
+                            {"connection": {"id": "connection-fixture", "expires_at": expires}},
+                            cookie=outer.accounts[other]["cookie"],
+                        )
+                    elif cookie != "Auth=" + outer.session_cookie or outer.scenario in (
                         "refresh-revoked",
                         "ws-revoked",
                     ):
@@ -443,6 +480,20 @@ class MockServer:
                         self.respond(401, {"type": "https://papo.invalid/errors/unauthorized"})
                     elif outer.scenario == "rejected":
                         self.respond(401, {"detail": "Synthetic!123 must not appear in UI"})
+                    elif (
+                        isinstance(body, dict)
+                        and body.get("username") in outer.accounts
+                        and body == {"username": body["username"], "password": "Synthetic!123"}
+                    ):
+                        account = outer.accounts[body["username"]]
+                        self.respond(
+                            200,
+                            {
+                                "user": {"id": account["id"], "username": body["username"]},
+                                "connection_violation": False,
+                            },
+                            cookie=account["cookie"],
+                        )
                     elif body != {"username": outer.username, "password": "Synthetic!123"}:
                         self.respond(401, {"title": "Bad credentials"})
                     else:
@@ -499,7 +550,7 @@ class MockServer:
                 ):
                     self.respond(400)
                     return
-                if cookie != "Auth=" + outer.session_cookie:
+                if not authorized(cookie):
                     self.respond(401)
                     return
                 scenario = outer.scenario
@@ -563,9 +614,8 @@ class MockServer:
             def serve_websocket(self):
                 if outer.scenario == "ws-slow":
                     time.sleep(0.6)
-                if (
-                    outer.scenario == "ws-unauthorized"
-                    or self.headers.get("Cookie") != "Auth=" + outer.session_cookie
+                if outer.scenario == "ws-unauthorized" or not authorized(
+                    self.headers.get("Cookie")
                 ):
                     self.respond(401)
                     return
