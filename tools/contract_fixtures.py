@@ -74,6 +74,7 @@ def build_cases():
         "type": "text",
         "position": 1,
         "topic": None,
+        "parent_id": None,
         "permissions": [],
         "created_at": DATE,
         "last_message": None,
@@ -561,6 +562,20 @@ def build_cases():
         {"old_position": 2, "new_position": 1},
         request=True,
     )
+    add(
+        "channel_category_request",
+        "/channels/{channel_id}/change_position",
+        "put",
+        {"old_position": 2, "new_position": 3, "parent_id": str(UUID(int=5))},
+        request=True,
+    )
+    add(
+        "channel_uncategorized_request",
+        "/channels/{channel_id}/change_position",
+        "put",
+        {"old_position": 3, "new_position": 1, "parent_id": ""},
+        request=True,
+    )
     channel_flags = {
         "read_channel": True,
         "send_messages": True,
@@ -626,7 +641,7 @@ def build_cases():
         "webhook_update_request",
         "/webhooks/{webhook_id}",
         "patch",
-        {"display_name": "Robô de deploy", "avatar": "iVBORw0KGgo=", "avatar_format": "PNG"},
+        {"display_name": "Robô de deploy", "avatar": "iVBORw0KGgo=", "avatar_format": "png"},
         request=True,
     )
     add("webhook_update_response", "/webhooks/{webhook_id}", "patch", webhook)
@@ -709,6 +724,7 @@ def build_events():
             "channel_type": "text",
             "position": 1,
             "topic": None,
+            "parent_id": None,
         },
         {
             "type": "channel_update",
@@ -716,8 +732,19 @@ def build_events():
             "name": "fixture-geral",
             "position": 1,
             "topic": None,
+            "parent_id": str(UUID(int=5)),
         },
         {"type": "channel_delete", "channel_id": CHANNEL},
+        {
+            "type": "emoji_created",
+            "emoji": {
+                "id": str(UUID(int=9)),
+                "name": "fixture_festa",
+                "format": "PNG",
+                "created_by": USER,
+                "created_at": "2026-10-12T08:00:00.227984-04:00",
+            },
+        },
         {"type": "dm_update", "dm": direct},
         {
             "type": "new_notification",

@@ -587,6 +587,25 @@ static void composer_button(view *ui, int focus, const char *label, click_range 
     wattrset(ui->body, previous);
 }
 
+/* One row of a channel's topic, with its emoji as pictures where the terminal
+ * shows them. The topic may hold line breaks, which a single row shows as
+ * spaces. Drawn with the history, whose pictures it shares the layer of. */
+static void draw_topic(view *ui, int y, int x, int width, const char *topic, const char *channel)
+{
+    text_buffer line;
+    if (width < 1 || !text_decode(&line, topic))
+        return;
+    for (size_t i = 0; i < line.length; ++i)
+        if (line.data[i] == '\n')
+            line.data[i] = ' ';
+    text_icons(&line, icons_resolve, icons_paint, ui->icons);
+    text_measure(&line, width, &ui->measured);
+    char scope[64];
+    snprintf(scope, sizeof(scope), "topic:%s", channel);
+    icons_scope(ui->icons, scope, 0);
+    text_draw(ui->body, &line, &ui->measured, 0, 1, y, x);
+}
+
 void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
 {
     json_t *channel = history_channel(ui->model, history_selected(ui->model));
@@ -949,13 +968,14 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
                         console ? "[@]" : "👤",
                         ui->focus == MEMBERS_BUTTON ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
             wattrset(ui->body, COLOR_PAIR(area_focus ? THEME_HISTORY_MUTED : THEME_PANEL_MUTED));
-            if (ui->history_top == 3)
+            if (ui->history_top == 3 && json_is_true(json_object_get(c, "_dm")))
                 text_label(ui->body, 1, 2, getmaxx(ui->body) - 4,
-                           json_is_true(json_object_get(c, "_dm"))
-                               ? r8_presence_label(inbox_presence(
-                                     history_inbox(ui->model),
-                                     conversation_str(json_object_get(c, "user"), "id")))
-                               : conversation_str(c, "topic"));
+                           r8_presence_label(
+                               inbox_presence(history_inbox(ui->model),
+                                              conversation_str(json_object_get(c, "user"), "id"))));
+            else if (ui->history_top == 3)
+                draw_topic(ui, 1, 2, getmaxx(ui->body) - 4, conversation_str(c, "topic"),
+                           conversation_str(c, "id"));
             if (ui->history_top > 1) {
                 wattrset(ui->body, COLOR_PAIR(area_focus ? THEME_HISTORY_BORDER : THEME_BORDER));
                 mvwhline(ui->body, ui->history_top - 1, 0, ACS_HLINE, getmaxx(ui->body));
@@ -1133,7 +1153,8 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
             icons_overlay(ui->icons, getbegy(overlay), getbegx(overlay), getmaxy(overlay),
                           getmaxx(overlay));
     }
-    if (emoji_picker_suggesting(ui->emojis) && ui->body && conversation_input(ui)) {
+    if (emoji_picker_suggesting(ui->emojis) && ui->body && conversation_input(ui) &&
+        !ui->settings.open && !ui->server_settings.open) {
         text_layout *measured = &ui->measured;
         text_buffer *editor = conversation_input(ui);
         text_measure(editor, conversation_input_width(ui), measured);
@@ -1199,6 +1220,14 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
     bool server_shown = ui->server_settings.open && !file_picker_open(ui->files);
     if (server_shown)
         server_settings_draw(&ui->server_settings);
+    /* Emoji suggestions for the field being typed in one of the two windows,
+     * at its caret and inside the window. */
+    WINDOW *typed_in = NULL;
+    int typed_y = 0, typed_x = 0;
+    if ((settings_shown || server_shown) && emoji_picker_suggesting(ui->emojis) &&
+        conversation_modal_emoji_field(ui, &typed_in, &typed_y, &typed_x) && typed_in)
+        emoji_picker_draw_suggestions(ui->emojis, typed_y, typed_x, getbegx(typed_in) + 1,
+                                      getmaxx(typed_in) - 2);
     WINDOW *panel = settings_shown && ui->settings.window ? ui->settings.window
                     : server_shown                        ? ui->server_settings.window
                                                           : NULL;

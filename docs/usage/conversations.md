@@ -6,7 +6,9 @@ Opening a server opens the conversation you last had open there, or its first
 channel in list order, skipping category separators. Choose another channel with
 the arrow keys and Enter, or
 with the mouse. Categories cannot be selected; arrow keys, Home/End and
-PageUp/PageDown skip them. Channel names use color highlighting without a
+PageUp/PageDown skip them. Each category is followed by its channels, and the
+channels of no category come first; when someone moves a channel to another
+category, creates one or removes one, the list follows. Channel names use color highlighting without a
 leading selection marker. Type in the editor and press **Enter** to send;
 **Shift+Enter** inserts a new line. **Ctrl+N**
 also inserts a new line. Pasting text does not send the message automatically.
@@ -15,6 +17,10 @@ list or a button, Enter acts there and never sends. **Ctrl+A** selects all
 the text in the box, so typing or pasting replaces it.
 Switching conversations preserves drafts, and they return the next time you
 open the application; see [Drafts](#drafts).
+
+A channel's topic is shown on the row below its name, above the history. A
+topic of several lines is shown on that one row, and its emoji, the server's
+own included, are shown as pictures where the terminal supports them.
 
 Returning to a conversation you viewed recently on the same server shows it at
 once, at the point where you left it, without loading it again; up to eight

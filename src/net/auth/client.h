@@ -162,6 +162,10 @@ bool auth_api_uncertain(const auth_client *client);
 /* Borrowed, instance/account-scoped policy; auth owns it until destruction. */
 permissions *auth_permissions(auth_client *client);
 void auth_permissions_refresh(auth_client *client);
+/* Reads the channel list again, for both the permissions and the conversation
+ * list that follows them. A channel event names one channel, while the change
+ * behind it can renumber the others or alter their access. */
+void auth_permissions_refresh_channels(auth_client *client);
 const char *auth_permissions_notice(const auth_client *client);
 /* Restricts a just-queued message mutation until HTTP admission. Copies only
  * authorization metadata; false cancels the unsent mutation safely. */

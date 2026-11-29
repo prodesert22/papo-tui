@@ -198,6 +198,54 @@ static bool visual_alert_poll(view *ui, instance_connections *connections)
     }
     return changed;
 }
+text_buffer *conversation_modal_emoji_field(view *ui, WINDOW **window, int *y, int *x)
+{
+    text_buffer *field = NULL;
+    WINDOW *shown = NULL;
+    int row = 0, column = 0;
+    if (!ui->emojis)
+        return NULL;
+    if (ui->settings.open) {
+        field = settings_emoji_field(&ui->settings);
+        shown = ui->settings.cursor ? ui->settings.window : NULL;
+        row = ui->settings.cursor_y;
+        column = ui->settings.cursor_x;
+    } else if (ui->server_settings.open) {
+        field = server_settings_emoji_field(&ui->server_settings);
+        shown = ui->server_settings.cursor ? ui->server_settings.window : NULL;
+        row = ui->server_settings.cursor_y;
+        column = ui->server_settings.cursor_x;
+    }
+    if (field && window) {
+        *window = shown;
+        *y = row;
+        *x = column;
+    }
+    return field;
+}
+bool conversation_modal_emoji_input(view *ui, int type, uint32_t key)
+{
+    text_buffer *field = conversation_modal_emoji_field(ui, NULL, NULL, NULL);
+    if (!field || !emoji_picker_suggesting(ui->emojis))
+        return false;
+    bool accepted = false, taken = true;
+    if (type == KEY_CODE_YES && key == KEY_MOUSE) {
+        MEVENT event;
+        if (ui_mouse_get(&event) != OK)
+            return true;
+        /* A click outside the suggestions closes them and belongs to the
+         * window: it goes back to be read again, now without them. */
+        if (!emoji_picker_mouse(ui->emojis, field, &event, &accepted) &&
+            !emoji_picker_suggesting(ui->emojis))
+            ungetmouse(&event);
+    } else
+        taken = emoji_picker_key(ui->emojis, field, type, key, &accepted);
+    if (accepted && ui->settings.open)
+        settings_edited(&ui->settings);
+    else if (accepted)
+        server_settings_edited(&ui->server_settings);
+    return taken;
+}
 static void open_settings(view *ui, const profile_config *config)
 {
     mention_popup_close(ui->mentions);
@@ -734,14 +782,22 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
             redraw = true;
             scope = DRAW_ALL;
         }
-        if (emoji_picker_suggest(ui->emojis, conversation_input(ui),
-                                 ui->focus == MESSAGE_INPUT && !ui->paste && !ui->duplicate_modal &&
-                                     !(r8_modal_is_open(ui->r8) || conversation_panel_open(ui)) &&
-                                     !media_view_modal(ui->media) &&
-                                     !mention_popup_open(ui->mentions) && !ui->context_open &&
-                                     !file_picker_open(ui->files) && !ui->remove_confirm &&
-                                     !ui->reactors_open && ui->focus != MEMBERS_PANEL &&
-                                     !conversation_members_modal(ui))) {
+        text_buffer *modal_field = conversation_modal_emoji_field(ui, NULL, NULL, NULL);
+        if (modal_field) {
+            /* A field of a settings window takes the suggestions instead. */
+            if (emoji_picker_suggest(ui->emojis, modal_field,
+                                     !ui->paste && !file_picker_open(ui->files))) {
+                redraw = true;
+                scope = DRAW_ALL;
+            }
+        } else if (emoji_picker_suggest(
+                       ui->emojis, conversation_input(ui),
+                       ui->focus == MESSAGE_INPUT && !ui->paste && !ui->duplicate_modal &&
+                           !(r8_modal_is_open(ui->r8) || conversation_panel_open(ui)) &&
+                           !media_view_modal(ui->media) && !mention_popup_open(ui->mentions) &&
+                           !ui->context_open && !file_picker_open(ui->files) &&
+                           !ui->remove_confirm && !ui->reactors_open &&
+                           ui->focus != MEMBERS_PANEL && !conversation_members_modal(ui))) {
             redraw = true;
             scope = DRAW_ALL;
         }
@@ -1085,6 +1141,11 @@ int history_run(auth_client *auth, instance_connections *connections, size_t *se
                 continue;
             result = HISTORY_EXIT;
             break;
+        }
+        if ((ui->settings.open || ui->server_settings.open) &&
+            conversation_modal_emoji_input(ui, type, key)) {
+            scope = DRAW_ALL;
+            continue;
         }
         if (ui->settings.open) {
             settings_key(&ui->settings, connections->config, type, key);

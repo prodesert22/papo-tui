@@ -807,16 +807,6 @@ bool history_retry(history *h)
     return inplace;
 }
 
-static int channel_compare(const void *a, const void *b)
-{
-    json_t *ca = *(json_t *const *)a, *cb = *(json_t *const *)b;
-    json_int_t pa = json_integer_value(json_object_get(ca, "position"));
-    json_int_t pb = json_integer_value(json_object_get(cb, "position"));
-    return pa < pb   ? -1
-           : pa > pb ? 1
-                     : strcmp(history_internal_str(ca, "id"), history_internal_str(cb, "id"));
-}
-
 bool history_internal_channels_response(history *h, json_t *body)
 {
     char selected_id[37] = "";
@@ -827,6 +817,10 @@ bool history_internal_channels_response(history *h, json_t *body)
     size_t count = json_array_size(array);
     if (!json_is_array(array) || count > HISTORY_CHANNEL_LIMIT)
         return false;
+    /* A list read behind the scenes, with no conversation open before or after,
+     * leaves the line as it is: it may be saying that the open one was removed. */
+    bool silent = h->quiet_channels && !*selected_id && h->channels &&
+                  !json_array_size(h->channels) == !count;
     json_t *sorted[HISTORY_CHANNEL_LIMIT];
     for (size_t i = 0; i < count; ++i) {
         json_t *c = sorted[i] = json_array_get(array, i);
@@ -843,7 +837,7 @@ bool history_internal_channels_response(history *h, json_t *body)
             if (!strcmp(history_internal_str(sorted[j], "id"), history_internal_str(c, "id")))
                 return false;
     }
-    qsort(sorted, count, sizeof(*sorted), channel_compare);
+    channel_order((const json_t **)sorted, count);
     json_t *next = json_array();
     if (!next)
         return false;
@@ -861,7 +855,7 @@ bool history_internal_channels_response(history *h, json_t *body)
     history_internal_capture_opening(h);
     if (*selected_id && h->selected == SIZE_MAX)
         clear_messages(h);
-    if ((!h->messages || h->selected == SIZE_MAX) && h->failed != MESSAGES) {
+    if (!silent && (!h->messages || h->selected == SIZE_MAX) && h->failed != MESSAGES) {
         history_internal_status(h, count ? _("Escolha um canal para ler.")
                                          : _("Nenhum canal disponível."));
         if (count)
@@ -910,8 +904,10 @@ static bool sync_permissions(history *h)
                     ok = false;
             }
             json_t *body = json_pack("{s:O}", "channels", array ? array : json_null());
+            h->quiet_channels = true;
             if (ok && body && history_internal_channels_response(h, body))
                 h->want_channels = false;
+            h->quiet_channels = false;
             json_decref(body);
             json_decref(array);
         }

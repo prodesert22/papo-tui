@@ -129,6 +129,42 @@ class ServerSettings(unittest.TestCase):
             self.wait(t, "Nome com mais de 32 caracteres.")
             self.calls(server, "PATCH", "/server", 1)
 
+    def test_the_save_shortcut_sends_the_form_and_its_button_marks_unsaved_changes(self):
+        with ServerAdminMock() as server:
+            t = self.open(server)
+            self.wait(t, "Comunidade")
+            # The footer names the key; the button is plain while nothing changed.
+            self.assertIn("Ctrl+S: salvar", self.screen(t))
+            self.assertNotIn("Salvar alterações *", self.screen(t))
+            self.type_in(t, "Nome", "Clube do Papo")
+            self.wait(t, "Salvar alterações *")
+            # From the text field, without Enter or a walk to the button.
+            t.send("\x13")
+            self.wait(t, "Servidor atualizado")
+            ((_, _, body),) = self.calls(server, "PATCH", "/server", 1)
+            self.assertEqual(body, {"name": "Clube do Papo"})
+            self.settled(t, lambda: "Salvar alterações *" not in self.screen(t), seconds=8)
+            self.tab(t, "Cargos")
+            self.click(t, "Equipe")
+            self.wait(t, "Editar cargo")
+            self.assertIn("Ctrl+S: salvar", self.screen(t))
+            self.assertNotIn("Salvar cargo *", self.screen(t))
+            self.click(t, "[ ] Fixar mensagens")
+            self.wait(t, "Salvar cargo *")
+            self.calls(server, "PUT", "/roles/", 0)
+            t.send("\x13")
+            self.wait(t, "Cargo salvo")
+            ((_, _, body),) = self.calls(server, "PUT", "/roles/", 1)
+            self.assertTrue(body["permissions"]["pin_message"])
+            self.settled(t, lambda: "Salvar cargo *" not in self.screen(t), seconds=8)
+            # Tabs with nothing to save show no key, and the key does nothing there.
+            self.tab(t, "Membros")
+            self.assertNotIn("Ctrl+S: salvar", self.screen(t))
+            t.send("\x13")
+            t.read(0.3)
+            self.assertIn(TITLE, self.screen(t))
+            self.assertEqual(len([c for c in server.admin_calls if c[0] in ("PUT", "PATCH")]), 2)
+
     def test_making_the_server_private_requires_a_password_that_is_never_shown(self):
         with ServerAdminMock() as server:
             t = self.open(server)
@@ -291,6 +327,217 @@ class ServerSettings(unittest.TestCase):
             t.read(0.3)
             self.assertNotIn("Configurar canal", self.screen(t))
 
+    def test_channel_moves_wait_for_the_save_and_cross_categories(self):
+        texts, games, chess = uuid(9), uuid(20), uuid(21)
+        path = f"/channels/{OTHER}/change_position"
+
+        def gone(text):
+            self.settled(t, lambda: text not in self.screen(t), seconds=8)
+
+        def listed():
+            """The rows of the list pane, left of the form."""
+            rows = (line[2:41].strip() for line in t.screen.display)
+            return [row for row in rows if row.startswith(("# ", "♪ ", "── "))]
+
+        def shows(*rows):
+            self.settled(t, lambda: listed() == list(rows), seconds=8)
+
+        def puts():
+            return [c for c in server.admin_calls if c[0] == "PUT"]
+
+        with ServerAdminMock() as server:
+            # Textos (1): geral (2), outro (3), voz (4), by position alone, as
+            # channels older than the category field. Jogos (5): xadrez (6), named.
+            next(c for c in server.channels if c["id"] == texts)["name"] = "Textos"
+            server.channels += [
+                {"id": games, "name": "Jogos", "position": 5, "topic": None, "type": "category"},
+                {
+                    "id": chess,
+                    "name": "xadrez",
+                    "position": 6,
+                    "topic": None,
+                    "type": "text",
+                    "parent_id": games,
+                },
+            ]
+            t = self.open(server)
+            self.tab(t, "Canais")
+            shows("── Textos", "# geral", "# outro", "♪ voz", "── Jogos", "# xadrez")
+            self.click(t, "# outro")
+            self.wait(t, "Editar canal")
+            self.wait(t, "< Textos >")
+            # Nothing to save yet: the footer names the shortcut, the button is plain.
+            self.assertIn("Ctrl+S: salvar", self.screen(t))
+            self.assertNotIn("Salvar canal *", self.screen(t))
+            # A category is chosen in the form: the list shows the channel at the
+            # end of it and the button says there is something to save.
+            self.click(t, "Textos >")
+            self.wait(t, "< Jogos >")
+            self.wait(t, "Salvar canal *")
+            shows("── Textos", "# geral", "♪ voz", "── Jogos", "# xadrez", "# outro")
+            gone("Mover para baixo")
+            # Steps add up in the same draft. Above the first channel of a category
+            # is the end of the one before.
+            self.click(t, "Mover para cima")
+            shows("── Textos", "# geral", "♪ voz", "── Jogos", "# outro", "# xadrez")
+            self.click(t, "Mover para cima")
+            shows("── Textos", "# geral", "♪ voz", "# outro", "── Jogos", "# xadrez")
+            self.wait(t, "< Textos >")
+            # Back where the server has it: nothing is left to save.
+            self.click(t, "Mover para cima")
+            shows("── Textos", "# geral", "# outro", "♪ voz", "── Jogos", "# xadrez")
+            gone("Salvar canal *")
+            self.assertEqual(puts(), [])
+            # Ctrl+S sends the draft, in one request that names the category.
+            self.click(t, "Textos >")
+            self.wait(t, "< Jogos >")
+            t.send("\x13")
+            self.wait(t, "Canal movido")
+            (*_, (_, _, body)) = self.calls(server, "PUT", path, 1)
+            self.assertEqual(body, {"old_position": 3, "new_position": 6, "parent_id": games})
+            gone("Salvar canal *")
+            shows("── Textos", "# geral", "♪ voz", "── Jogos", "# xadrez", "# outro")
+            # Two steps, one request: to the end of the category before.
+            self.click(t, "Mover para cima")
+            shows("── Textos", "# geral", "♪ voz", "── Jogos", "# outro", "# xadrez")
+            self.click(t, "Mover para cima")
+            self.wait(t, "< Textos >")
+            self.click(t, "Salvar canal")
+            (*_, (_, _, body)) = self.calls(server, "PUT", path, 2)
+            self.assertEqual(body, {"old_position": 6, "new_position": 4, "parent_id": texts})
+            gone("Salvar canal *")
+            shows("── Textos", "# geral", "♪ voz", "# outro", "── Jogos", "# xadrez")
+            # A new name and a new place are saved together: the name first, then
+            # the move, out of every category and before the first one.
+            self.type_in(t, "Nome", "avisos")
+            self.click(t, "Textos >")
+            self.wait(t, "< Jogos >")
+            self.click(t, "Jogos >")
+            self.wait(t, "< Sem categoria >")
+            shows("# outro", "── Textos", "# geral", "♪ voz", "── Jogos", "# xadrez")
+            self.click(t, "Salvar canal")
+            (*_, (_, _, body)) = self.calls(server, "PUT", path, 3)
+            self.assertEqual(body, {"old_position": 4, "new_position": 1, "parent_id": ""})
+            sent = [(c[1], c[2]) for c in puts()]
+            self.assertEqual(sent[-2], (f"/channels/{OTHER}", {"name": "avisos"}))
+            self.assertEqual(sent[-1][0], path)
+            shows("# avisos", "── Textos", "# geral", "♪ voz", "── Jogos", "# xadrez")
+            gone("Salvar canal *")
+            gone("Mover para cima")
+            self.assertIn("< Sem categoria >", self.screen(t))
+            # A move the server refuses stays in the form, still to be saved.
+            server.admin_status[("PUT", path)] = 409
+            self.click(t, "Mover para baixo")
+            shows("── Textos", "# avisos", "# geral", "♪ voz", "── Jogos", "# xadrez")
+            t.send("\x13")
+            self.wait(t, "A ordem dos canais mudou")
+            (*_, (_, _, body)) = self.calls(server, "PUT", path, 4)
+            self.assertEqual(body, {"old_position": 1, "new_position": 2, "parent_id": texts})
+            self.assertIn("Salvar canal *", self.screen(t))
+            del server.admin_status[("PUT", path)]
+            # A category moves past the nearest channel that follows the order,
+            # which then belongs to it; it names no category itself.
+            self.click(t, "── Jogos")
+            gone("Tópico:")
+            self.assertNotIn("Sem categoria", self.screen(t))
+            self.assertNotIn("Salvar canal *", self.screen(t))
+            self.click(t, "Mover para cima")
+            shows("# avisos", "── Textos", "# geral", "── Jogos", "♪ voz", "# xadrez")
+            self.wait(t, "Salvar canal *")
+            self.assertEqual(len(puts()), 5)
+            t.send("\x13")
+            ((_, _, body),) = self.calls(server, "PUT", f"/channels/{games}/change_position", 1)
+            self.assertEqual(body, {"old_position": 5, "new_position": 4})
+
+    def test_a_topic_keeps_its_lines_and_is_sent_only_when_edited(self):
+        path = f"/channels/{OTHER}"
+
+        def puts():
+            return [(c[1], c[2]) for c in server.admin_calls if c[0] == "PUT"]
+
+        def row(text):
+            return next(i for i, line in enumerate(t.screen.display) if text in line)
+
+        with ServerAdminMock() as server:
+            # Written in another app, which takes line breaks; the server does too.
+            other = next(c for c in server.channels if c["id"] == OTHER)
+            other["topic"] = "Primeira linha\nSegunda linha"
+            t = self.open(server)
+            self.tab(t, "Canais")
+            self.click(t, "# outro")
+            self.wait(t, "Editar canal")
+            # The topic is a box of several rows: each line on its own row.
+            self.wait(t, "Segunda linha")
+            self.assertEqual(row("Segunda linha"), row("Primeira linha") + 1)
+            self.assertIn("Tópico:", t.screen.display[row("Primeira linha")])
+            self.assertNotIn("Salvar canal *", self.screen(t))
+            # Saving something else leaves the topic alone: it is neither refused
+            # for its line break nor sent.
+            self.click(t, "Mover para cima")
+            self.wait(t, "Salvar canal *")
+            t.send("\x13")
+            self.wait(t, "Canal movido")
+            self.assertEqual([call[0] for call in puts()], [path + "/change_position"])
+            self.type_in(t, "Nome", "avisos")
+            t.send("\x13")
+            self.wait(t, "Canal salvo")
+            self.assertEqual(puts()[-1], (path, {"name": "avisos"}))
+            self.assertNotIn("caracteres de controle", self.screen(t))
+            self.settled(t, lambda: "Salvar canal *" not in self.screen(t), seconds=8)
+            # A new line is typed with Ctrl+N; Enter saves, as in the other fields.
+            self.click(t, "Tópico:")
+            t.send("\x03Um\x0eDois")
+            self.wait(t, "Dois")
+            self.settled(t, lambda: row("Dois") == row("Tópico:") + 1, seconds=8)
+            self.wait(t, "Salvar canal *")
+            t.send("\n")
+            self.settled(t, lambda: len(puts()) == 3, seconds=8)
+            self.assertEqual(puts()[-1], (path, {"name": "avisos", "topic": "Um\nDois"}))
+            self.assertEqual(other["topic"], "Um\nDois")
+
+    def test_typing_a_colon_in_the_topic_offers_emoji(self):
+        path = f"/channels/{OTHER}"
+
+        def suggesting():
+            return "Emojis ·" in self.screen(t)
+
+        with ServerAdminMock() as server:
+            t = self.open(server)
+            self.tab(t, "Canais")
+            self.click(t, "# outro")
+            self.wait(t, "Editar canal")
+            self.click(t, "Tópico:")
+            # The closing colon of a whole name puts the emoji.
+            t.send("\x03Hoje :+1:")
+            self.wait(t, "Hoje 👍")
+            self.settled(t, lambda: not suggesting())
+            # A suggestion is taken with Tab, or with Enter, which here does not
+            # save the form.
+            t.send(" :")
+            self.wait(t, "Emojis · mais usados")
+            t.send("rocket")
+            self.wait(t, "rocket")
+            t.send("\n")
+            self.settled(t, lambda: not suggesting())
+            self.wait(t, "Hoje 👍 🚀")
+            self.calls(server, "PUT", path, 0)
+            self.wait(t, "Salvar canal *")
+            # Esc closes the suggestions and leaves the window open.
+            t.send(" :")
+            self.wait(t, "Emojis · mais usados")
+            t.send("\x1b")
+            self.settled(t, lambda: not suggesting())
+            self.assertIn(TITLE, self.screen(t))
+            # The name of a channel is not text for emoji.
+            self.click(t, "Nome:")
+            t.send(":")
+            t.read(0.4)
+            self.assertFalse(suggesting())
+            t.send("\x7f\x13")
+            self.wait(t, "Canal salvo")
+            ((_, _, body),) = self.calls(server, "PUT", path, 1)
+            self.assertEqual(body, {"name": "outro", "topic": "Hoje 👍 🚀 :"})
+
     def test_channels_are_created_reordered_and_restricted_by_role(self):
         with ServerAdminMock() as server:
             t = self.open(server)
@@ -306,13 +553,21 @@ class ServerSettings(unittest.TestCase):
             self.assertEqual(body, {"name": "avisos", "type": "voice", "topic": "Só avisos"})
             self.click(t, "# outro")
             self.wait(t, "Editar canal")
+            # The move is sent by the save, not by the button that drafts it.
             self.click(t, "Mover para cima")
+            self.wait(t, "Salvar canal *")
+            self.calls(server, "PUT", f"/channels/{OTHER}/change_position", 0)
+            self.click(t, "Salvar canal")
             self.wait(t, "Canal movido")
             ((_, path, body),) = self.calls(server, "PUT", f"/channels/{OTHER}/change_position", 1)
-            self.assertEqual(body, {"old_position": 3, "new_position": 2})
+            # The category is always named, so the place does not depend on the order.
+            self.assertEqual(body, {"old_position": 3, "new_position": 2, "parent_id": uuid(9)})
+            self.settled(t, lambda: "Salvar canal *" not in self.screen(t), seconds=8)
             # A stale position is refused by the server and never retried.
             server.admin_status[("PUT", f"/channels/{OTHER}/change_position")] = 409
             self.click(t, "Mover para cima")
+            self.wait(t, "Salvar canal *")
+            self.click(t, "Salvar canal")
             self.wait(t, "A ordem dos canais mudou")
             self.calls(server, "PUT", f"/channels/{OTHER}/change_position", 2)
             self.click(t, "Vincular cargo")
@@ -337,6 +592,30 @@ class ServerSettings(unittest.TestCase):
             self.click(t, "Confirmar: Remover vínculo")
             self.wait(t, "Vínculo do cargo removido")
             self.calls(server, "DELETE", f"/channels/{OTHER}/role/{role}", 1)
+
+    def test_an_emoji_created_elsewhere_joins_the_emojis_tab(self):
+        with ServerAdminMock() as server:
+            t = self.open(server)
+            self.tab(t, "Emojis")
+            self.wait(t, ":festa:")
+            reads = [c for c in server.requests if c[1].split("?")[0].endswith("/emojis")]
+            created = dict(
+                server.emojis[0], id=uuid(660), name="aceno", created_at="2026-10-20T10:00:00Z"
+            )
+            server.emojis.append(created)
+            server.emit(
+                {
+                    "type": "emoji_created",
+                    "emoji": {k: v for k, v in created.items() if k != "image_blob"},
+                }
+            )
+            # The tab reads on from its last emoji, and the form stays as it was.
+            self.wait(t, ":aceno:")
+            later = [c for c in server.requests if c[1].split("?")[0].endswith("/emojis")]
+            self.assertIn("last_id=" + server.emojis[0]["id"], later[-1][1])
+            self.assertEqual(len(later), len(reads) + 1)
+            self.assertNotIn("Evento ignorado", self.screen(t))
+            self.assertIn(":festa:", self.screen(t))
 
     @unittest.skipIf(os.name == "nt", "Native Windows file dialogs cannot be driven through ConPTY")
     def test_emojis_are_added_from_a_file_and_deleted(self):
@@ -579,7 +858,7 @@ class ServerSettings(unittest.TestCase):
             t.send("\x03" + str(image) + "\n")
             self.wait(t, "Avatar do webhook atualizado")
             (_, _, (_, _, avatar)) = self.calls(server, "PATCH", "/webhooks/", 3)
-            self.assertEqual(avatar["avatar_format"], "PNG")
+            self.assertEqual(avatar["avatar_format"], "png")
             self.assertEqual(base64.b64decode(avatar["avatar"])[:4], b"\x89PNG")
             self.click(t, "Remover avatar")
             self.click(t, "Confirmar: Remover avatar")

@@ -58,7 +58,8 @@ static void fields(server_settings *s, GArray *out)
         f->arg = i;
         f->checked = s->flags[i];
     }
-    admin_field_add(out, FIELD_BUTTON, SAVE, creating ? _("Criar cargo") : _("Salvar cargo"));
+    f = admin_field_add(out, FIELD_BUTTON, SAVE, creating ? _("Criar cargo") : _("Salvar cargo"));
+    f->pending = s->dirty;
     if (!creating) {
         f = admin_field_add(out, FIELD_BUTTON, DELETE_ITEM, _("Excluir cargo"));
         f->destructive = true;
@@ -104,4 +105,5 @@ const admin_tab_ops tab_roles = {
     .fields = fields,
     .activate = activate,
     .submit = save,
+    .saves = true,
 };

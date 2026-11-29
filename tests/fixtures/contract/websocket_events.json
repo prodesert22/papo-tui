@@ -37,18 +37,30 @@
     "name": "fixture-geral",
     "channel_type": "text",
     "position": 1,
-    "topic": null
+    "topic": null,
+    "parent_id": null
   },
   {
     "type": "channel_update",
     "channel_id": "00000000-0000-0000-0000-000000000003",
     "name": "fixture-geral",
     "position": 1,
-    "topic": null
+    "topic": null,
+    "parent_id": "00000000-0000-0000-0000-000000000005"
   },
   {
     "type": "channel_delete",
     "channel_id": "00000000-0000-0000-0000-000000000003"
+  },
+  {
+    "type": "emoji_created",
+    "emoji": {
+      "id": "00000000-0000-0000-0000-000000000009",
+      "name": "fixture_festa",
+      "format": "PNG",
+      "created_by": "00000000-0000-0000-0000-000000000001",
+      "created_at": "2026-10-12T08:00:00.227984-04:00"
+    }
   },
   {
     "type": "dm_update",

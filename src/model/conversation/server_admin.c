@@ -219,6 +219,17 @@ const char *server_admin_check_text(const char *text, size_t max, bool required)
             return _("Use uma única linha, sem caracteres de controle.");
     return NULL;
 }
+const char *server_admin_check_topic(const char *text)
+{
+    if (!text || !g_utf8_validate(text, -1, NULL))
+        return _("Texto inválido.");
+    if ((size_t)g_utf8_strlen(text, -1) > ADMIN_TOPIC_MAX)
+        return _("Tópico com mais de 512 caracteres.");
+    for (const char *at = text; *at; at = g_utf8_next_char(at))
+        if (*at != '\n' && g_unichar_iscntrl(g_utf8_get_char(at)))
+            return _("Use texto sem caracteres de controle.");
+    return NULL;
+}
 bool server_admin_color_valid(const char *color)
 {
     if (!color)
@@ -547,7 +558,7 @@ bool server_admin_channel_create(history *h, const char *name, const char *type,
 {
     if (server_admin_check_text(name, 0, true) || !type ||
         (strcmp(type, "text") && strcmp(type, "voice") && strcmp(type, "category")) ||
-        (topic && server_admin_check_text(topic, ADMIN_TOPIC_MAX, false)))
+        (topic && server_admin_check_topic(topic)))
         return false;
     json_t *body = json_pack("{s:s,s:s}", "name", name, "type", type);
     /* A category has no topic. */
@@ -561,7 +572,7 @@ bool server_admin_channel_create(history *h, const char *name, const char *type,
 bool server_admin_channel_save(history *h, const char *id, const char *name, const char *topic)
 {
     if (!history_uuid(id) || server_admin_check_text(name, 0, true) ||
-        (topic && server_admin_check_text(topic, ADMIN_TOPIC_MAX, false)))
+        (topic && server_admin_check_topic(topic)))
         return false;
     /* NULL keeps the topic; "" clears it. */
     json_t *body = topic ? json_pack("{s:s,s:s}", "name", name, "topic", topic)
@@ -578,11 +589,16 @@ bool server_admin_channel_delete(history *h, const char *id)
     snprintf(path, sizeof(path), "/channels/%s", id);
     return enqueue(h, OP_CHANNEL_DELETE, "DELETE", path, NULL, id, NULL);
 }
-bool server_admin_channel_move(history *h, const char *id, int from, int to)
+bool server_admin_channel_move(history *h, const char *id, int from, int to, const char *parent)
 {
-    if (!history_uuid(id) || from < 1 || to < 1 || from == to)
+    if (!history_uuid(id) || from < 1 || to < 1 || (from == to && !parent) ||
+        (parent && *parent && !history_uuid(parent)))
         return false;
     json_t *body = json_pack("{s:i,s:i}", "old_position", from, "new_position", to);
+    if (body && parent && json_object_set_new(body, "parent_id", json_string(parent))) {
+        json_decref(body);
+        body = NULL;
+    }
     char path[96];
     snprintf(path, sizeof(path), "/channels/%s/change_position", id);
     return body && enqueue(h, OP_CHANNEL_MOVE, "PUT", path, body, id, NULL);
@@ -653,7 +669,10 @@ bool server_admin_webhook_avatar(history *h, const char *id, char *base64, const
         g_free(base64);
         return false;
     }
-    json_t *body = json_pack("{s:s,s:s}", "avatar", base64, "avatar_format", format);
+    /* The contract names a webhook's formats in lower case, unlike a user's avatar. */
+    char *lower = g_ascii_strdown(format, -1);
+    json_t *body = json_pack("{s:s,s:s}", "avatar", base64, "avatar_format", lower);
+    g_free(lower);
     g_free(base64);
     char path[64];
     snprintf(path, sizeof(path), "/webhooks/%s", id);
@@ -820,6 +839,20 @@ static bool list_path(struct history_server_admin *a, admin_list list, char *pat
         memcpy(path, text->str, text->len + 1);
     g_string_free(text, TRUE);
     return ok;
+}
+void history_internal_server_admin_emoji_created(history *h)
+{
+    struct history_server_admin *a = h->server_admin;
+    if (!a)
+        return;
+    /* The list is read oldest first. Read whole, it goes on from its last
+     * item and so gets just the new one; with more pages still to read, the
+     * new one is on the last of them and comes with "Carregar mais". */
+    struct admin_page *page = &a->pages[ADMIN_LIST_EMOJIS];
+    if (!page->items || page->more || page->want || page->loading || page->failed)
+        return;
+    page->want = true;
+    changed(a);
 }
 bool history_internal_server_admin_dispatch(history *h)
 {
@@ -1000,6 +1033,58 @@ static void observe_ban(history *h, const char *user, bool banned)
         ++h->users_revision;
     }
 }
+/* The server confirmed a channel's move or its new name and topic. The list is
+ * read again, but until it arrives the panel and the conversation list would
+ * show the channel as it was, and a second move would start from the old place
+ * and be refused. So what was confirmed is applied to the list at once: a move
+ * shifts the channels between the two places by one, as the server does. */
+static void observe_channel(history *h, const struct admin_op *op)
+{
+    permissions *p = auth_permissions(h->auth);
+    const json_t *known = permissions_channels(p);
+    if (!op->body || !json_object_get(known, op->target))
+        return;
+    bool move = op->kind == OP_CHANNEL_MOVE;
+    json_int_t from = json_integer_value(json_object_get(op->body, "old_position")),
+               to = json_integer_value(json_object_get(op->body, "new_position"));
+    json_t *list = json_array();
+    bool ok = list != NULL;
+    const char *id;
+    json_t *channel;
+    json_object_foreach((json_t *)known, id, channel)
+    {
+        json_t *copy = ok ? json_copy(channel) : NULL;
+        if (!copy || json_array_append_new(list, copy)) {
+            ok = false;
+            break;
+        }
+        json_int_t place = json_integer_value(json_object_get(copy, "position"));
+        if (strcmp(id, op->target)) {
+            if (move && from < place && place <= to)
+                --place;
+            else if (move && to <= place && place < from)
+                ++place;
+        } else if (move) {
+            place = to;
+            /* Absent keeps the category; empty leaves the channel in none. */
+            const char *parent = json_string_value(json_object_get(op->body, "parent_id"));
+            if (parent)
+                ok = !json_object_set_new(copy, "parent_id",
+                                          *parent ? json_string(parent) : json_null());
+        } else {
+            ok = !json_object_set(copy, "name", json_object_get(op->body, "name"));
+            if (json_object_get(op->body, "topic"))
+                ok = ok && !json_object_set(copy, "topic", json_object_get(op->body, "topic"));
+        }
+        if (move)
+            ok = ok && !json_object_set_new(copy, "position", json_integer(place));
+    }
+    json_t *body = ok ? json_pack("{s:O}", "channels", list) : NULL;
+    if (body)
+        permissions_update(p, PERMISSIONS_CHANNELS, body);
+    json_decref(body);
+    json_decref(list);
+}
 static const char *success_notice(enum admin_kind kind)
 {
     switch (kind) {
@@ -1153,6 +1238,8 @@ static void mutation_response(history *h, struct history_server_admin *a, json_t
             observe_role(h, op, op->kind == OP_MEMBER_ROLE_ADD);
         if (op->kind == OP_MEMBER_BAN || op->kind == OP_MEMBER_UNBAN)
             observe_ban(h, op->target, op->kind == OP_MEMBER_BAN);
+        if (op->kind == OP_CHANNEL_MOVE || op->kind == OP_CHANNEL_SAVE)
+            observe_channel(h, op);
         a->state = ADMIN_SAVED;
         set_notice(a, success_notice(op->kind), NULL);
         if (op->kind == OP_WEBHOOK_CREATE && a->token_lost)

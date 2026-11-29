@@ -697,17 +697,24 @@ static void status_label(view *ui, WINDOW *w, const char *id, int y, int x, int 
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
     text_label(w, y, x + 2, width - 2, _(statuses[status]));
 }
+/* emoji: text people wrote, whose emoji are shown as pictures where the
+ * terminal shows them; the pictures belong to the card, under this scope. */
 static int wrapped(view *ui, WINDOW *w, const char *text, int y, int x, int width, int first,
-                   int limit)
+                   int limit, const char *emoji)
 {
     text_buffer buffer;
     if (!text_decode(&buffer, text))
         return 0;
+    if (emoji)
+        text_icons(&buffer, icons_resolve, icons_paint, ui->icons);
     text_layout *layout = &ui->measured;
     text_measure(&buffer, width, layout);
     int visible = MIN(limit, layout->rows - first);
-    if (visible > 0)
+    if (visible > 0) {
+        if (emoji)
+            icons_scope(ui->icons, emoji, 0);
         text_draw(w, &buffer, layout, first, visible, y, x);
+    }
     return layout->rows;
 }
 static unsigned role_color(const json_t *role)
@@ -789,11 +796,11 @@ static void draw_card(view *ui, WINDOW *w)
             break;
         }
     }
-    int total = wrapped(ui, w, body->str, y, 2, width - 4, 0, 0);
+    int total = wrapped(ui, w, body->str, y, 2, width - 4, 0, 0, "member:profile-text");
     int role_count = (int)json_array_size(user_roles);
     d->scroll = CLAMP(d->scroll, 0, MAX(0, total + MAX(1, role_count) - available));
     wattrset(w, COLOR_PAIR(THEME_PANEL));
-    wrapped(ui, w, body->str, y, 2, width - 4, d->scroll, available);
+    wrapped(ui, w, body->str, y, 2, width - 4, d->scroll, available, "member:profile-text");
     int row_y = y + total - d->scroll;
     if (!role_count && row_y >= y && row_y < y + available)
         text_label(w, row_y, 2, width - 4, _("Sem cargo"));
@@ -984,7 +991,7 @@ void conversation_members_draw(view *ui)
             : d->confirmation == MEMBER_UNBAN
                 ? _("Desbanir este membro?")
                 : _("Gerar link de reset de senha? O novo link invalida o anterior.");
-        wrapped(ui, w, question, 3, 2, modal_width - 4, 0, 5);
+        wrapped(ui, w, question, 3, 2, modal_width - 4, 0, 5, NULL);
         button_draw(w, modal_height - 2, 2, 14, _("Cancelar"),
                     !d->accept ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
         button_draw(w, modal_height - 2, modal_width - 17, 15, _("Confirmar"),
@@ -992,7 +999,7 @@ void conversation_members_draw(view *ui)
     } else if (d->panel == MEMBER_LINK) {
         wattrset(w, COLOR_PAIR(THEME_PANEL));
         text_label(w, 2, 2, modal_width - 4, _("Link de reset de senha (uso único)"));
-        wrapped(ui, w, history_member_reset_url(ui->model), 4, 2, modal_width - 4, 0, 3);
+        wrapped(ui, w, history_member_reset_url(ui->model), 4, 2, modal_width - 4, 0, 3, NULL);
         text_label(w, 8, 2, modal_width - 4, history_member_reset_expires(ui->model));
         text_label(w, 9, 2, modal_width - 4, d->notice);
         button_draw(w, modal_height - 2, 2, 18, _("Copiar · Enter"), BUTTON_FOCUSED, BUTTON_PANEL);

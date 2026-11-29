@@ -2057,7 +2057,7 @@ msgstr "Settings"
 msgid "Configurações da conta salvas."
 msgstr "Account settings saved."
 
-#: src/ui/components/help.c src/ui/screens/conversation/conversation.c src/ui/screens/conversation/interactions.c
+#: src/config/keymap.c src/ui/components/help.c src/ui/screens/conversation/conversation.c src/ui/screens/conversation/interactions.c
 msgid "Configurações do servidor"
 msgstr "Server settings"
 
@@ -4597,7 +4597,7 @@ msgstr "No DM available."
 msgid "Nenhuma DM encontrada."
 msgstr "No DM found."
 
-#: src/model/conversation/server_admin.c src/ui/components/settings.c
+#: src/model/conversation/server_admin.c src/ui/components/server_settings/channels.c src/ui/components/settings.c
 msgid "Nenhuma alteração para salvar."
 msgstr "No changes to save."
 
@@ -6499,6 +6499,10 @@ msgstr "Save and apply"
 msgid "Salvar em (pasta e nome do arquivo):"
 msgstr "Save to (folder and file name):"
 
+#: src/config/keymap.c
+msgid "Salvar o formulário aberto nas configurações do servidor"
+msgstr "Save the form open in the server settings"
+
 #: src/ui/components/settings.c
 msgid "Salvar perfil"
 msgstr "Save profile"
@@ -6610,6 +6614,10 @@ msgstr "No attachments"
 #: src/ui/screens/conversation/members.c
 msgid "Sem cargo"
 msgstr "No role"
+
+#: src/ui/components/server_settings/channels.c
+msgid "Sem categoria"
+msgstr "No category"
 
 #: src/ui/components/settings.c
 msgid "Sem conexão com o servidor; tente novamente."
@@ -6811,6 +6819,10 @@ msgstr "Shift+"
 msgid "Shift+Enter / Ctrl+N"
 msgstr "Shift+Enter / Ctrl+N"
 
+#: src/ui/components/server_settings/server_settings.c
+msgid "Shift+Enter ou Ctrl+N: nova linha"
+msgstr "Shift+Enter or Ctrl+N: new line"
+
 #: src/ui/components/help.c
 msgid "Shift+PgUp/PgDn"
 msgstr "Shift+PgUp/PgDn"
@@ -6915,7 +6927,7 @@ msgstr "Only whoever added the emoji or manages the server can delete it."
 msgid "Tab"
 msgstr "Tab"
 
-#: src/model/conversation/directory.c
+#: src/model/conversation/directory.c src/ui/components/mention_popup.c
 msgid "Tab / Enter / clique: mencionar"
 msgstr "Tab / Enter / click: mention"
 
@@ -7222,6 +7234,10 @@ msgstr "Use the server's VOICE_AUDIO_SLOTS value; it applies from the next join.
 #: src/ui/screens/profiles.c
 msgid "Use taxa positiva e finita; burst inteiro entre 1 e 4294967295."
 msgstr "Use a positive, finite rate; an integer burst between 1 and 4294967295."
+
+#: src/model/conversation/server_admin.c
+msgid "Use texto sem caracteres de controle."
+msgstr "Use text without control characters."
 
 #: src/net/auth/validation.c
 msgid "Use uma URL sem credenciais, query ou fragmento."
@@ -7893,7 +7909,7 @@ msgstr "is typing…"
 msgid "estão digitando…"
 msgstr "are typing…"
 
-#: src/ui/screens/conversation/conversation.c
+#: src/ui/media/message_blocks.c src/ui/screens/conversation/conversation.c
 msgid "falhou"
 msgstr "failed"
 
@@ -8022,6 +8038,10 @@ msgstr "{k1:conversation.logout} again signs out"
 #: src/ui/screens/conversation/drawing.c
 msgid "{k1:conversation.reconnect}: reconectar agora"
 msgstr "{k1:conversation.reconnect}: reconnect now"
+
+#: src/ui/components/server_settings/server_settings.c
+msgid "{k1:server_settings.save}: salvar"
+msgstr "{k1:server_settings.save}: save"
 
 #: src/ui/components/help.c
 msgid "{k:app.help_all}"

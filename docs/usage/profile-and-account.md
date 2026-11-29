@@ -12,6 +12,9 @@ and the server name, then:
 - **Frase de status** (Status phrase), up to 64 characters.
 - **Descrição** (Description), up to 512 characters. Shift+Enter starts a new
   line.
+  In this field and in **Frase de status**, typing `:` opens the
+  [emoji suggestions](mentions-and-emoji.md#emoji-suggestions); in the profile
+  others see, the emoji of both are shown as pictures.
 - **Frase de digitação** (Typing phrase), up to 64 characters, shown to others
   while you type.
 - **Status**: ←/→ or Enter chooses **Online**, **Ausente** (Away) or

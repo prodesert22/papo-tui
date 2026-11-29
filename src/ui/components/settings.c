@@ -1575,6 +1575,21 @@ static bool account_locked(app_settings *s)
     return (s->profile && history_password_waiting(s->profile)) ||
            (s->auth && auth_password_state(s->auth) == AUTH_PASSWORD_PENDING);
 }
+text_buffer *settings_emoji_field(app_settings *s)
+{
+    if (!s->open || s->section != SETTINGS_PROFILE || s->focus != 1 ||
+        !history_profile(s->profile) ||
+        (s->profile_item != PROFILE_FIELD_STATUS && s->profile_item != PROFILE_FIELD_DESCRIPTION))
+        return NULL;
+    return &s->fields[s->profile_item];
+}
+void settings_edited(app_settings *s)
+{
+    s->dirty = true;
+    s->error[0] = 0;
+    if (s->profile_bad == s->profile_item + 1)
+        s->profile_bad = 0;
+}
 bool settings_paste(app_settings *s, text_paste *paste)
 {
     if (s->open && s->section == SETTINGS_ACCOUNT && s->focus == 1) {

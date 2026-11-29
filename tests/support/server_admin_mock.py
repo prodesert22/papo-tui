@@ -234,7 +234,7 @@ class ServerAdminMock(ProfileMock):
         if "avatar" in body:
             webhook["avatar"] = bool(body["avatar"])
             if body["avatar"]:
-                assert body.get("avatar_format") in ("GIF", "JPEG", "PNG", "WEBP"), body
+                assert body.get("avatar_format") in ("gif", "jpeg", "jpg", "png", "webp"), body
         return 200, copy.deepcopy(webhook)
 
     @staticmethod
@@ -302,10 +302,30 @@ class ServerAdminMock(ProfileMock):
             self.channels.remove(channel)
             return 204, None
         if parts[2] == "change_position":
-            if channel["position"] != body["old_position"]:
+            # As the backend: the channels between the two places shift by one
+            # towards the gap, and the category changes in the same request.
+            assert set(body) <= {"old_position", "new_position", "parent_id"}, body
+            old, new = body["old_position"], body["new_position"]
+            if channel["position"] != old:
                 return 409, {"detail": "Posição desatualizada"}
-            target = next(c for c in self.channels if c["position"] == body["new_position"])
-            target["position"], channel["position"] = channel["position"], target["position"]
+            if not 1 <= new <= len(self.channels):
+                return 400, {"detail": "Posição inválida"}
+            parent = body.get("parent_id")
+            if parent:
+                if channel["type"] == "category":
+                    return 400, {"detail": "Categoria dentro de categoria"}
+                if not any(c["id"] == parent and c["type"] == "category" for c in self.channels):
+                    return 404, None
+            for other in self.channels:
+                if other is channel:
+                    continue
+                if old < other["position"] <= new:
+                    other["position"] -= 1
+                elif new <= other["position"] < old:
+                    other["position"] += 1
+            channel["position"] = new
+            if parent is not None:
+                channel["parent_id"] = parent or None
             return 200, copy.deepcopy(channel)
         entries = channel.setdefault("permissions", [])
         role = parts[3]

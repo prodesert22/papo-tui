@@ -8,7 +8,7 @@ import subprocess
 import time
 import unittest
 from realtime_mock import RealtimeMock
-from history_mock import CHANNEL, OTHER, uuid, STAMP
+from history_mock import CHANNEL, OTHER, VOICE, uuid, STAMP
 
 BINARY = argument(0)
 
@@ -299,6 +299,12 @@ class RealtimeTests(unittest.TestCase):
         with RealtimeMock() as server:
             client = self.observer(server)
             client.ready()
+            # The list is read again after a channel event, so the server's own
+            # list changes with each event, as a real server's does.
+            with server.lock:
+                server.channels.append(
+                    {"id": uuid(5), "name": "novo", "position": 0, "topic": None, "type": "text"}
+                )
             server.emit(
                 {
                     "type": "channel_create",
@@ -311,6 +317,10 @@ class RealtimeTests(unittest.TestCase):
             )
             result = client.wait(lambda r: len(r.get("channels", [])) == 5)
             self.assertEqual(result["channels"][result["selected"]]["id"], CHANNEL)
+            with server.lock:
+                next(c for c in server.channels if c["id"] == CHANNEL).update(
+                    name="renomeado", position=8
+                )
             server.emit(
                 {
                     "type": "channel_update",
@@ -323,12 +333,72 @@ class RealtimeTests(unittest.TestCase):
             self.assertIn("Tópico remoto", result["channels"][-1]["topic"])
             server.emit({"type": "message_delete", "channel_id": OTHER, "id": uuid(101)})
             self.assertEqual(len(client.ready()["messages"]), 3)
+            with server.lock:
+                server.channels[:] = [c for c in server.channels if c["id"] != CHANNEL]
             server.emit({"type": "channel_delete", "channel_id": CHANNEL})
             result = client.wait(
                 lambda r: not r.get("messages") and len(r.get("channels", [])) == 4
             )
             self.assertIn("Canal removido", result["status"])
             self.assertTrue(all(OTHER not in r[1] for r in server.requests if "/messages" in r[1]))
+
+    def test_a_channel_is_listed_under_the_category_it_names(self):
+        first, games = uuid(9), uuid(20)
+
+        def order(result):
+            return [c["id"] for c in result.get("channels", [])]
+
+        def update(channel):
+            return {
+                "type": "channel_update",
+                "channel_id": channel["id"],
+                "name": channel["name"],
+                "position": channel["position"],
+                "topic": None,
+                "parent_id": channel.get("parent_id"),
+            }
+
+        with RealtimeMock() as server:
+            by_id = {c["id"]: c for c in server.channels}
+            server.channels.append(
+                {"id": games, "name": "Jogos", "position": 5, "topic": None, "type": "category"}
+            )
+            # By position voz comes before Jogos; it names Jogos as its category.
+            by_id[VOICE]["parent_id"] = games
+            client = self.observer(server)
+            self.assertEqual(order(client.ready()), [first, CHANNEL, OTHER, games, VOICE])
+            # Another client changes the category of outro and leaves its position alone.
+            with server.lock:
+                by_id[OTHER]["parent_id"] = games
+            server.emit(update(by_id[OTHER]))
+            result = client.wait(lambda r: order(r) == [first, CHANNEL, games, OTHER, VOICE])
+            self.assertEqual(result["channels"][result["selected"]]["id"], CHANNEL)
+            # A move renumbers the channels between the two places, and the event
+            # names only the moved one: the others come from reading the list again.
+            with server.lock:
+                by_id[CHANNEL].update(position=4, parent_id=games)
+                by_id[OTHER]["position"], by_id[VOICE]["position"] = 2, 3
+            server.emit(update(by_id[CHANNEL]))
+            positions = {first: 1, OTHER: 2, VOICE: 3, CHANNEL: 4, games: 5}
+            result = client.wait(
+                lambda r: {c["id"]: c["position"] for c in r.get("channels", [])} == positions
+            )
+            self.assertEqual(order(result), [first, games, OTHER, VOICE, CHANNEL])
+            self.assertEqual(result["channels"][result["selected"]]["id"], CHANNEL)
+            # Removing the category leaves its channels in none on the server, with
+            # no event for them: they go back to the category before them.
+            with server.lock:
+                server.channels[:] = [c for c in server.channels if c["id"] != games]
+                for channel in server.channels:
+                    channel["parent_id"] = None
+            server.emit({"type": "channel_delete", "channel_id": games})
+            result = client.wait(
+                lambda r: (
+                    order(r) == [first, OTHER, VOICE, CHANNEL]
+                    and all(c.get("parent_id") is None for c in r["channels"])
+                )
+            )
+            self.assertEqual(result["channels"][result["selected"]]["id"], CHANNEL)
 
     def test_reconnect_recovers_offline_edits_deletions_and_new_pages(self):
         with RealtimeMock(count=250) as server:

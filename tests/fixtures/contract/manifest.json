@@ -1023,6 +1023,28 @@
     "file": "channel_position_request.json"
   },
   {
+    "name": "channel_category_request",
+    "path": "/channels/{channel_id}/change_position",
+    "method": "put",
+    "status": 200,
+    "kind": "request",
+    "media": "application/json",
+    "valid": true,
+    "purpose": "Exemplo sintético conforme contrato",
+    "file": "channel_category_request.json"
+  },
+  {
+    "name": "channel_uncategorized_request",
+    "path": "/channels/{channel_id}/change_position",
+    "method": "put",
+    "status": 200,
+    "kind": "request",
+    "media": "application/json",
+    "valid": true,
+    "purpose": "Exemplo sintético conforme contrato",
+    "file": "channel_uncategorized_request.json"
+  },
+  {
     "name": "channel_role_request",
     "path": "/channels/{channel_id}/permissions/{role_id}",
     "method": "put",

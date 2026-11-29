@@ -64,6 +64,7 @@ that do not report Ctrl+/ can reach global help through contextual help's
 | Ctrl+T | Open the account screen |
 | Ctrl+X | Go back to the message of the audio playing in the background and reopen its player |
 | Ctrl+S | Open application settings |
+| Ctrl+S in the server settings | Save the open form of **Visão geral**, **Cargos** or **Canais** |
 | Ctrl+L in a conversation | Sign out of the current account |
 | Ctrl+U / 👤 beside 📌/🖈 | Open or close the server member drawer |
 | Ctrl+D | Open the notification center and preferences |

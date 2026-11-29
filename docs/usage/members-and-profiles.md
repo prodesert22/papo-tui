@@ -50,7 +50,9 @@ Enter, or click an option:
 
 - **Ver perfil** (View profile) opens their profile. Enter on a member also
   opens it directly. The modal shows their banner, avatar, nickname, @username,
-  roles, description, presence and status message when available. Avatars and
+  roles, description, presence and status message when available. Emoji in the
+  status message and in the description, the server's own included, are shown
+  as pictures where the terminal supports them, as in messages. Avatars and
   banners retain their full image, with padding when their shape differs from
   the available space. Use ↑/↓ or
   the mouse wheel to scroll, Ctrl+R to refresh and Esc to return.

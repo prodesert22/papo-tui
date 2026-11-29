@@ -59,6 +59,7 @@ add_library(
     src/model/conversation/user_settings.c
     src/model/conversation/server_admin.c
     src/model/conversation/directory.c
+    src/model/conversation/channel_order.c
     src/model/conversation/events.c
     src/model/conversation/history.c
     src/model/conversation/channel_settings.c

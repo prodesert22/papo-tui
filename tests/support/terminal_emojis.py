@@ -104,8 +104,10 @@ class EmojiTerminal(unittest.TestCase):
             if url.path.endswith("/emojis"):
                 if status != 200:
                     return status, None
+                # The contract's cursor: the page goes on after the emoji named.
                 cursor = parse_qs(url.query).get("last_id", [""])[0]
-                first = 25 if cursor else 0
+                ids = [emoji["id"] for emoji in s.emojis]
+                first = ids.index(cursor) + 1 if cursor in ids else 0
                 return 200, {
                     "emojis": s.emojis[first : first + 25],
                     "has_more": first + 25 < len(s.emojis),

@@ -29,7 +29,11 @@ Shift+Tab move between the tabs, the list on the left, the form on the right
 and **Fechar** (Close). In the list, ↑/↓, PageUp/PageDown and Home/End choose an
 item and Enter opens it in the form. In the form, ↑/↓ move between fields,
 Enter in a text field saves, Space or Enter toggles a box or presses a button,
-and ←/→ change an option shown as **< … >**. Buttons that delete, revoke, remove an avatar or ban ask
+and ←/→ change an option shown as **< … >**. In **Visão geral**, **Cargos** and
+**Canais**, **Ctrl+S** saves the open form from any field, as the bottom of the
+panel shows, and the save button is highlighted and marked with **\*** while the
+form has changes that were not saved; you can
+[change this key](shortcuts.md). Buttons that delete, revoke, remove an avatar or ban ask
 for a second press: the first one changes the label to **Confirmar: …**
 (Confirm). Esc closes the panel without saving the open form.
 
@@ -50,7 +54,29 @@ for a second press: the first one changes the label to **Confirmar: …**
   no color. **Excluir cargo** (Delete role) removes the role from the server.
 - **Canais**: choose **+ Novo canal** (New channel) to create a text, voice or
   category channel, or choose a channel to rename it, change its topic (up to
-  512 characters; categories have none), move it up or down, or delete it.
+  512 characters; categories have none), move it or delete it. The list is
+  grouped as the conversation list is: each category followed by its channels.
+  **Mover para cima** (Move up) and **Mover para baixo** (Move down) move a
+  channel one place within its category; from the first or the last place they
+  take it to the end of the category before or to the start of the one after.
+  To move it further at once, change **Categoria** (Category) to the
+  destination, or to **Sem categoria** (No category): the channel goes to the
+  end of that group. For a category, the two buttons move it past the
+  neighbouring category. On a server older than this feature, a channel that
+  was never given a category belongs to the category above it: there a
+  category moves past one such channel at a time, and the channel it passes
+  changes group.
+  **Tópico** (Topic) is a box of three rows that scrolls: **Shift+Enter** or
+  **Ctrl+N** starts a new line in it, while Enter saves as in the other fields.
+  Typing `:` there opens the
+  [emoji suggestions](mentions-and-emoji.md#emoji-suggestions).
+  A topic you did not edit is never sent again, so one written in another app
+  stays exactly as it is when you only rename or move the channel.
+  A new name, topic, place or category is only sent by **Salvar canal** (Save
+  channel) or **Ctrl+S**. Until then the list shows the channel where it will
+  go, and the button is highlighted and marked **Salvar canal \*** while there
+  is something to save. Choosing another channel, or closing the panel,
+  discards what was not saved.
   Under **Permissões por cargo** (Permissions per role), each box is saved as
   soon as you change it. **Novo vínculo** (New link) and **Vincular cargo**
   (Link role) add a role to the channel, starting with reading and sending

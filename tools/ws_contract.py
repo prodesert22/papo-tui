@@ -49,6 +49,7 @@ def schemas():
                 "channel_type": {"enum": ["text", "category", "voice"]},
                 "position": {"type": "integer"},
                 "topic": {"type": "string", "nullable": True},
+                "parent_id": {"type": "string", "format": "uuid", "nullable": True},
             },
             ["channel_id", "name", "channel_type", "position"],
         ),
@@ -59,10 +60,32 @@ def schemas():
                 "name": {"type": "string"},
                 "position": {"type": "integer"},
                 "topic": {"type": "string", "nullable": True},
+                "parent_id": {"type": "string", "format": "uuid", "nullable": True},
             },
             ["channel_id", "name", "position"],
         ),
         "channel_delete": shape("channel_delete", {"channel_id": uuid()}, ["channel_id"]),
+        # An item of GET /emojis without its image, which never comes by the socket.
+        "emoji_created": shape(
+            "emoji_created",
+            {
+                "emoji": {
+                    "type": "object",
+                    "properties": {
+                        "id": uuid(),
+                        "name": {"type": "string"},
+                        "format": {
+                            "$ref": SPEC_URI + "#/components/schemas/Emoji/properties/format"
+                        },
+                        "created_by": uuid(),
+                        "created_at": {"type": "string", "format": "date-time"},
+                    },
+                    "required": ["id", "name", "format", "created_by", "created_at"],
+                    "not": {"required": ["image_blob"]},
+                }
+            },
+            ["emoji"],
+        ),
         "dm_update": shape(
             "dm_update",
             {"dm": {"$ref": SPEC_URI + "#/components/schemas/DirectConversation"}},

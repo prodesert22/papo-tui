@@ -208,6 +208,20 @@ bool history_event(history *h, const json_t *event, uint64_t generation)
         h->users_complete = h->users_failed = false;
         return true;
     }
+    if (!strcmp(type, "emoji_created")) {
+        /* The emoji as GET /emojis lists it, without its image. */
+        json_t *emoji = json_object_get(event, "emoji");
+        uint64_t created;
+        if (!json_is_object(emoji) || !history_uuid(history_internal_str(emoji, "id")) ||
+            !history_internal_string_field(emoji, "name", 128, false) ||
+            !*history_internal_str(emoji, "name") ||
+            !history_internal_string_field(emoji, "created_at", 63, false) ||
+            !session_time_parse(history_internal_str(emoji, "created_at"), &created))
+            goto invalid;
+        chat_assets_emoji_created(h->assets);
+        history_internal_server_admin_emoji_created(h);
+        return true;
+    }
     if (!strcmp(type, "avatar_update")) {
         if (!history_internal_string_field((json_t *)event, "user_id", 36, false) ||
             !history_uuid(history_internal_str((json_t *)event, "user_id")))
@@ -354,6 +368,11 @@ bool history_event(history *h, const json_t *event, uint64_t generation)
         if (!history_internal_remember(h, event))
             return false;
     if (create || update || remove) {
+        /* The event carries one channel. A move renumbers the channels between
+         * its two places and removing a category frees its channels, without an
+         * event for any of them, so the list is read again. */
+        if (!h->replaying)
+            auth_permissions_refresh_channels(h->auth);
         size_t index = history_internal_find(h->channels, channel);
         json_t *next = h->channels ? json_deep_copy(h->channels) : json_array();
         if (!next)
@@ -375,6 +394,10 @@ bool history_event(history *h, const json_t *event, uint64_t generation)
                       !json_object_set(c, "position", json_object_get(event, "position"));
             if (json_object_get(event, "topic"))
                 ok &= !json_object_set(c, "topic", json_object_get(event, "topic"));
+            /* The category: null for none. Anything else is not from this contract. */
+            json_t *parent = json_object_get(event, "parent_id");
+            if (json_is_null(parent) || history_uuid(json_string_value(parent)))
+                ok &= !json_object_set(c, "parent_id", parent);
             if (create)
                 ok &= !json_object_set_new(c, "type", json_string(ctype));
             if (index == SIZE_MAX) {

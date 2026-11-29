@@ -14,6 +14,19 @@ Type `:` to open emoji suggestions, then keep typing to filter Unicode and
 server emojis by name or keyword. Use ↑/↓ to choose, Tab or Enter to insert,
 and Esc to dismiss. Confirming a suggestion inserts it without sending the
 message. Suggestions place your most frequently inserted emojis first.
+
+An emoji someone adds to the server shows in the suggestions and in the
+picker as soon as it is created, without reloading. One that is removed
+disappears at the next full reading of the server's emojis, within five
+minutes, or at once with Ctrl+R in the picker.
+
+The same suggestions open when you type `:` in the three other places where
+emoji are shown: a channel's **Tópico** (Topic) in
+[the server settings](server-settings.md), and your **Frase de status** (Status
+phrase) and **Descrição** (Description) in
+[Ctrl+S → Perfil](profile-and-account.md). There, Enter takes the suggestion
+instead of saving the form, and Esc closes the suggestions and leaves the
+window open.
 Counts are saved per account and instance in the user configuration directory,
 under `papo-tui/emoji-usage/`; if it cannot be written, ranking lasts for the
 current run.

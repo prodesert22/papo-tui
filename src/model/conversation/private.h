@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "config/read_state.h"
+#include "model/conversation/channel_order.h"
 #include "model/conversation/history.h"
 #include "model/text/mentions.h"
 #include "net/auth/session_time.h"
@@ -134,6 +135,8 @@ struct history {
     /* Periodic channel list refresh for preferences changed on other devices. */
     uint64_t settings_refresh_at;
     bool background_channels, request_background;
+    /* Set while the list comes from the permission snapshot, not from a request. */
+    bool quiet_channels;
     enum request_kind pending;
     bool retry_requested;
     bool want_channels, want_messages, want_authors, older, newer, more, newer_more, evicted;
@@ -212,6 +215,8 @@ void history_internal_user_settings_response(history *h, json_t *body, long code
 void history_internal_server_admin_destroy(history *h);
 bool history_internal_server_admin_mutating(history *h);
 bool history_internal_server_admin_dispatch(history *h);
+/* An emoji was created: the settings' emoji list, when read whole, gets it. */
+void history_internal_server_admin_emoji_created(history *h);
 void history_internal_server_admin_response(history *h, json_t *body, long code, bool uncertain);
 void history_internal_discovery_destroy(history *h);
 void history_internal_discovery_recover(history *h);

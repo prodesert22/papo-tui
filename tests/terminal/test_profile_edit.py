@@ -15,7 +15,7 @@ from profile_mock import ME, ProfileMock
 from terminal_support import VERTICAL, Terminal
 import terminal_interactions as interactions
 
-DOWN, RIGHT = "\x1bOB", "\x1bOC"
+UP, DOWN, RIGHT = "\x1bOA", "\x1bOB", "\x1bOC"
 
 
 def png(width, height):
@@ -126,6 +126,46 @@ class ProfileEdit(unittest.TestCase):
             self.wait(t, "Nenhuma alteração para salvar.")
             t.read(0.5)
             self.assertEqual(len(server.profile_puts), 2)
+
+    def test_typing_a_colon_in_the_status_phrase_and_description_offers_emoji(self):
+        def suggesting():
+            return "Emojis ·" in self.screen(t)
+
+        with ProfileMock() as server:
+            t = self.open(server)
+            self.perfil(t)
+            self.wait(t, "Frase de status")
+            # The status phrase, the second field: Enter takes the suggestion and
+            # does not save the form.
+            t.send(DOWN * 2 + "\x15Foco :")
+            self.wait(t, "Emojis · mais usados")
+            t.send("rocket")
+            self.wait(t, "rocket")
+            t.send("\n")
+            self.settled(t, lambda: not suggesting())
+            self.wait(t, "Foco 🚀")
+            self.assertEqual(server.profile_puts, [])
+            # The description: the closing colon of a whole name puts the emoji.
+            t.send(DOWN + "\x15Gosto de :+1:")
+            self.wait(t, "Gosto de 👍")
+            self.settled(t, lambda: not suggesting())
+            # Esc closes the suggestions and leaves the window open.
+            t.send(" :")
+            self.wait(t, "Emojis · mais usados")
+            t.send("\x1b")
+            self.settled(t, lambda: not suggesting())
+            self.assertIn("Seu perfil em", self.screen(t))
+            # A name is not text for emoji: the nickname offers none.
+            t.send(UP * 2 + "\x15Ana :")
+            self.wait(t, "Ana :")
+            t.read(0.4)
+            self.assertFalse(suggesting())
+            t.send("\t\n")
+            puts = self.puts(server, 1)
+            self.assertEqual(
+                puts[0],
+                ("", {"nickname": "Ana :", "status": "Foco 🚀", "description": "Gosto de 👍 :"}),
+            )
 
     def window_rows(self, terminal):
         """Rows of the settings window, from its top border to its bottom one.

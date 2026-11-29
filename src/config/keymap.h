@@ -44,6 +44,7 @@ typedef enum {
     KEYMAP_SCOPE_SWITCHER,
     KEYMAP_SCOPE_HELP,
     KEYMAP_SCOPE_SETTINGS,
+    KEYMAP_SCOPE_SERVER_SETTINGS,
     KEYMAP_SCOPE_LOGIN,
     KEYMAP_SCOPE_ACCOUNT,
     KEYMAP_SCOPE_PROFILES,
@@ -104,6 +105,7 @@ typedef enum {
     KEYMAP_PROFILE_REMOVE,
     KEYMAP_PROFILE_LIMITS,
     KEYMAP_PROFILE_VERIFY,
+    KEYMAP_SERVER_SAVE,
     KEYMAP_ACTIONS
 } keymap_action;
 
@@ -158,7 +160,7 @@ bool keymap_overrides_decode(keymap_overrides *overrides, const json_t *object);
 json_t *keymap_overrides_encode(const keymap_overrides *overrides);
 
 /* Areas of the Atalhos list, in display order. */
-#define KEYMAP_GROUPS 8
+#define KEYMAP_GROUPS 9
 /* Translated name of the area a command is listed under; commands of one area
  * are consecutive and share the same pointer. */
 const char *keymap_action_group(keymap_action action);

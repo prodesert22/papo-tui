@@ -40,6 +40,14 @@ typedef struct {
     char draft_action[129], draft_actor[37];
     bool flags[8];
     int choice, choice2;
+    /* Canais: where the selected channel goes when its form is saved, shown in
+     * the list meanwhile. move_to is its position then, 0 while it stays, and
+     * move_parent its category, as server_admin_channel_move takes it when
+     * move_category is set. move_after: the move follows the name and topic,
+     * which were sent first. */
+    int move_to;
+    char move_parent[40];
+    bool move_category, move_after;
     bool dirty, awaiting; /* awaiting: a draft was sent; keep it until confirmed. */
     char draft_for[40];
     admin_tab draft_tab;
@@ -58,6 +66,9 @@ typedef struct {
     int field_y[SERVER_SETTINGS_FIELDS], field_index[SERVER_SETTINGS_FIELDS], field_rows;
     int field_x[SERVER_SETTINGS_FIELDS];
     int cursor_y, cursor_x;
+    /* Where the focused FIELD_AREA was last drawn, for its keys and clicks. */
+    int area_x, area_width;
+    bool area_focused; /* In this frame. */
     bool cursor;
 } server_settings;
 /* Opens on the first tab the account may use. */
@@ -72,4 +83,10 @@ void server_settings_key(server_settings *s, int type, uint32_t key);
 bool server_settings_poll(server_settings *s);
 bool server_settings_cursor(const server_settings *s);
 bool server_settings_paste(server_settings *s, text_paste *paste);
+/* The text being typed in a field that takes emoji suggestions, such as a
+ * channel's topic, or NULL; borrowed until the next key. The caret is at
+ * cursor_y, cursor_x once the window was drawn with it. */
+text_buffer *server_settings_emoji_field(server_settings *s);
+/* That text was changed by something other than the window's own keys. */
+void server_settings_edited(server_settings *s);
 #endif

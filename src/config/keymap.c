@@ -259,6 +259,11 @@ static const action_definition actions[KEYMAP_ACTIONS] = {
                                SCOPE(PROFILES),
                                KEYMAP_TEXT_SAFE,
                                {CTRL('y')}},
+    [KEYMAP_SERVER_SAVE] = {"server_settings.save",
+                            N_("Salvar o formulário aberto nas configurações do servidor"),
+                            SCOPE(SERVER_SETTINGS),
+                            KEYMAP_TEXT_SAFE,
+                            {CTRL('s')}},
 };
 
 static bool valid_action(keymap_action action)
@@ -465,10 +470,15 @@ const char *keymap_action_group(keymap_action action)
         keymap_action last;
         const char *name;
     } groups[KEYMAP_GROUPS] = {
-        {KEYMAP_REFRESH, N_("Aplicativo")}, {KEYMAP_CLOSE_DM, N_("Conversas")},
-        {KEYMAP_CALL_LEAVE, N_("Chamada")}, {KEYMAP_REACTORS, N_("Listas e seleção")},
-        {KEYMAP_COPY_LINK, N_("Membros")},  {KEYMAP_STOP, N_("Mídia e player")},
-        {KEYMAP_MARK_ALL, N_("Arquivos")},  {KEYMAP_PROFILE_VERIFY, N_("Login e perfis")},
+        {KEYMAP_REFRESH, N_("Aplicativo")},
+        {KEYMAP_CLOSE_DM, N_("Conversas")},
+        {KEYMAP_CALL_LEAVE, N_("Chamada")},
+        {KEYMAP_REACTORS, N_("Listas e seleção")},
+        {KEYMAP_COPY_LINK, N_("Membros")},
+        {KEYMAP_STOP, N_("Mídia e player")},
+        {KEYMAP_MARK_ALL, N_("Arquivos")},
+        {KEYMAP_PROFILE_VERIFY, N_("Login e perfis")},
+        {KEYMAP_SERVER_SAVE, N_("Configurações do servidor")},
     };
     for (int i = 0; i < KEYMAP_GROUPS; ++i)
         if (action <= groups[i].last)
@@ -537,6 +547,7 @@ static const keymap_scope parents[KEYMAP_SCOPES] = {
     [KEYMAP_SCOPE_SWITCHER] = KEYMAP_SCOPE_APP,
     [KEYMAP_SCOPE_HELP] = KEYMAP_SCOPE_APP,
     [KEYMAP_SCOPE_SETTINGS] = KEYMAP_SCOPE_APP,
+    [KEYMAP_SCOPE_SERVER_SETTINGS] = KEYMAP_SCOPE_APP,
     [KEYMAP_SCOPE_LOGIN] = KEYMAP_SCOPE_APP,
     [KEYMAP_SCOPE_ACCOUNT] = KEYMAP_SCOPE_LOGIN,
     [KEYMAP_SCOPE_PROFILES] = KEYMAP_SCOPE_APP,

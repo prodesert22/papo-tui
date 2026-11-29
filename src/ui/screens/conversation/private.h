@@ -380,6 +380,13 @@ bool conversation_layout(view *ui);
 bool conversation_hit(click_range range, int x);
 int conversation_tab_width(view *ui, size_t index, int available);
 /* A floating settings panel (application or server) holds the keyboard. */
+/* The text being typed in a settings window where ":" offers the emoji
+ * suggestions of the message box: a channel's topic, or the account's status
+ * phrase or description. NULL elsewhere. window is that settings window. */
+text_buffer *conversation_modal_emoji_field(view *ui, WINDOW **window, int *y, int *x);
+/* A key or a click for those suggestions while they are shown over a settings
+ * window; true when it was theirs and the window must not get it. */
+bool conversation_modal_emoji_input(view *ui, int type, uint32_t key);
 static inline bool conversation_panel_open(const view *ui)
 {
     return ui->settings.open || ui->server_settings.open;

@@ -4,7 +4,8 @@ Press **Ctrl+S** and go to **Atalhos** (Shortcuts) for every key of the
 application. Commands are grouped by area: **Aplicativo** (Application),
 **Conversas** (Conversations), **Listas e seleção** (Lists and selection),
 **Membros** (Members), **Mídia e player** (Media and player), **Arquivos**
-(Files) and **Login e perfis** (Sign-in and profiles). Below them come
+(Files), **Login e perfis** (Sign-in and profiles) and **Configurações do
+servidor** (Server settings). Below them come
 **Pressionar para falar** (Push-to-talk), when the build supports voice, and
 **Teclas fixas** (Fixed keys): the arrows, Enter, Esc, Tab, Space, Delete and
 the text editing keys. Fixed keys are listed for reference and never change, so

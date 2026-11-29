@@ -278,6 +278,55 @@ class EmojiTerminal(support.EmojiTerminal):
             finally:
                 self.assertTrue(t.close())
 
+    def test_an_emoji_created_elsewhere_is_read_without_the_whole_list(self):
+        with self.server(realtime=True) as s:
+            t = self.open(s, protocol="kitty")
+            try:
+                self.wait(t, "Mensagem 0001")
+                t.send(":gato_")
+                self.wait(t, "gato 界")
+                t.send("\x1b" + "\x7f" * len(":gato_"))
+                self.until(t, lambda: "Emojis ·" not in "\n".join(t.screen.display))
+                self.until(t, lambda: ":gato_" not in "\n".join(t.screen.display))
+
+                def reads():
+                    return [r[1] for r in s.requests if r[1].split("?")[0].endswith("/emojis")]
+
+                before = len(reads())
+                # Someone else creates one: the event has no image, which comes
+                # from the list, read on from the newest emoji already known.
+                created = dict(
+                    s.emojis[0],
+                    id=uuid(950),
+                    name="papo_mascote",
+                    created_at="2026-10-14T11:00:00Z",
+                )
+                s.emojis.append(created)
+                s.emit(
+                    {
+                        "type": "emoji_created",
+                        "emoji": {k: v for k, v in created.items() if k != "image_blob"},
+                    }
+                )
+                self.until(t, lambda: len(reads()) == before + 1)
+                path = reads()[-1]
+                self.assertIn("last_id=" + s.emojis[0]["id"], path)
+                self.assertIn("since=", path)
+                t.send(":papo_masc")
+                self.wait(t, "papo_mascote")
+                t.send("\t")
+                self.until(t, lambda: "Emojis ·" not in "\n".join(t.screen.display))
+                t.send("\n")
+                self.until(t, lambda: s.message_count == 1)
+                self.assertEqual(s.sent_messages[0]["content"], ":papo_mascote:")
+                screen = "\n".join(t.screen.display)
+                self.assertNotIn("Evento ignorado", screen)
+                self.assertNotIn("não suportado", screen)
+                # Only the newer ones were read: one request, after the first emoji.
+                self.assertEqual(len(reads()), before + 1)
+            finally:
+                self.assertTrue(t.close())
+
     def test_participants_render_custom_emoji_above_the_modal_background(self):
         self.check_participant_images(custom=True)
 
@@ -348,6 +397,54 @@ class EmojiTerminal(support.EmojiTerminal):
                 self.assertEqual(len(t.stream.frames), uploads)
             finally:
                 self.assertTrue(t.close())
+
+    def test_channel_topic_shows_its_emoji_as_pictures(self):
+        for protocol in protocols("kitty", "sixel", "iterm2", "chafa"):
+            with self.subTest(protocol=protocol), self.server() as s:
+                channel = next(c for c in s.channels if c["id"] == CHANNEL)
+                # Written in another app: a line break, a standard emoji and one of
+                # the server's.
+                channel["topic"] = "Avisos 😀 e\n:gato 界: aqui"
+                t = self.open(s, protocol=protocol, sixel=protocol != "chafa", size=(32, 100))
+                try:
+                    self.wait(t, "Mensagem 0001")
+                    self.wait(t, "Avisos")
+                    row = next(i for i, line in enumerate(t.screen.display) if "Avisos" in line)
+
+                    def pictures():
+                        return {
+                            (int(p[b"i"]), int(p[b"p"]))
+                            for p, point in zip(t.stream.placements, t.stream.placement_positions)
+                            if point[0] == row
+                        } & t.stream.live_placements
+
+                    if protocol == "kitty":
+                        self.until(t, lambda: len({image for image, _ in pictures()}) >= 2)
+                    elif protocol != "chafa":
+                        self.until(
+                            t, lambda: sum(y == row for y, _ in t.stream.frame_positions) >= 2
+                        )
+                    # Each picture stands where its text was; the line break is a space.
+                    self.until(t, lambda: ":gato 界:" not in t.screen.display[row])
+                    line = t.screen.display[row]
+                    self.assertNotIn(":emoji:", line)
+                    self.assertIn("Avisos", line)
+                    self.assertIn("aqui", line)
+                    self.assertEqual(sum("aqui" in text for text in t.screen.display), 1)
+                    if protocol != "kitty":
+                        continue
+                    self.assertNotIn("😀", line)
+                    # A window over the header hides the topic's pictures, and they
+                    # come back with it.
+                    shown = pictures()
+                    t.send("\x13")
+                    self.wait(t, "Configurações")
+                    self.until(t, lambda: not shown & t.stream.live_placements)
+                    t.send("\x1b")
+                    self.until(t, lambda: "Avisos" in t.screen.display[row])
+                    self.until(t, lambda: len({image for image, _ in pictures()}) >= 2)
+                finally:
+                    self.assertTrue(t.close())
 
     def test_custom_and_avatar_gifs_animate_only_while_visible(self):
         with self.server(content="Emoji :gato 界:", animated=True) as s:

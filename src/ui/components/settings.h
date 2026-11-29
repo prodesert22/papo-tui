@@ -126,4 +126,10 @@ bool settings_poll(app_settings *settings);
 bool settings_cursor(const app_settings *settings);
 /* Inserts pasted text into the focused Perfil or Conta field; false when none is focused. */
 bool settings_paste(app_settings *settings, text_paste *paste);
+/* The status phrase or the description while it is being typed in Perfil,
+ * where ":" offers emoji suggestions, or NULL; borrowed until the next key.
+ * The caret is at cursor_y, cursor_x once the window was drawn with it. */
+text_buffer *settings_emoji_field(app_settings *settings);
+/* That text was changed by something other than the window's own keys. */
+void settings_edited(app_settings *settings);
 #endif
