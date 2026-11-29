@@ -59,7 +59,12 @@ int main(void)
     event = json_pack("{s:s}", "type", "heartbeat");
     CHECK(event && ws_send(&client, event));
     json_decref(event);
-    flush(&client, now + 10001);
+    /* The queue stamps the item with the clock at that moment, which may be
+     * later than the reading above by however long this process was kept off
+     * the processor: read it again, so the deadline is certainly behind. */
+    uint64_t later;
+    CHECK(net_now_ms(&later));
+    flush(&client, later + 10001);
     CHECK(client.state == WS_ERROR && !client.output_count && !client.output_bytes &&
           !client.ack_deadline);
     client.state = WS_OPEN;

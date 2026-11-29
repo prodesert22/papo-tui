@@ -718,7 +718,12 @@ class Persistence(unittest.TestCase):
             self.wait(t, "Remover servidor?")
             t.send("\x1b[C\n")
             deadline = time.monotonic() + 8
-            while "(offline)" in t.screen.display[0] and time.monotonic() < deadline:
+            # The row of tabs is erased and painted again: a read between the two
+            # finds it empty, so wait for the tab that stays, not only for the
+            # one that goes.
+            while (
+                "(offline)" in t.screen.display[0] or "[Comunidade]" not in t.screen.display[0]
+            ) and time.monotonic() < deadline:
                 t.read(0.05)
             self.assertNotIn("(offline)", t.screen.display[0])
             self.assertIn("[Comunidade]", t.screen.display[0])
