@@ -94,6 +94,57 @@ class WorkflowParity(unittest.TestCase):
             for name in re.findall(r"tools/ci\.py run ([\w-]+)", str(step.get("run", ""))):
                 self.assertIn(name, ci.WINDOWS_JOBS)
 
+    def test_release_packages_on_demand_use_the_ci_commands_for_a_checked_tag(self):
+        """The release's packages come from the same commands and runners as CI."""
+        packages = YAML(typ="safe").load(
+            (ROOT / ".github/workflows/release-packages.yml").read_text(encoding="utf-8")
+        )
+        self.assertEqual(set(packages["on"]), {"workflow_dispatch"})
+        self.assertEqual(packages["permissions"], {"contents": "read", "packages": "read"})
+
+        def rows(job):
+            return {(row["runner"], row["arch"]) for row in job["strategy"]["matrix"]["include"]}
+
+        for name in ("linux", "windows"):
+            steps = packages["jobs"][name]["steps"]
+            checkout = next(
+                i
+                for i, step in enumerate(steps)
+                if step.get("uses", "").startswith("actions/checkout@")
+            )
+            # The tag is checked before anything uses it, and only through the environment.
+            self.assertIn("=~", steps[0]["run"], name)
+            self.assertLess(0, checkout, name)
+            self.assertNotIn("inputs.", str(steps[checkout]["with"]["ref"]), name)
+            for step in steps:
+                self.assertNotIn("${{", str(step.get("run", "")), (name, step.get("name")))
+        windows = packages["jobs"]["windows"]
+        self.assertEqual(rows(windows), rows(WORKFLOW["jobs"]["windows"]))
+        for step in windows["steps"][1:]:
+            text = str(step.get("run", "")) + str(step.get("uses", ""))
+            self.assertNotIn("setup-msys2", text, step.get("name"))
+            self.assertNotIn("actions/cache", text, step.get("name"))
+            self.assertNotIn("pip install", text, step.get("name"))
+            if "run" in step:
+                self.assertIn("tools/ci.py", step["run"], step.get("name"))
+        for name in re.findall(r"tools/ci\.py run ([\w-]+)", str(windows["steps"])):
+            self.assertIn(name, ci.WINDOWS_JOBS)
+        # Linux repeats the release package job of CI step for step, caches included; the
+        # tag comes from the job's environment once checked instead of the step's.
+        linux, package = packages["jobs"]["linux"], WORKFLOW["jobs"]["package"]
+        self.assertEqual(rows(linux), rows(package))
+
+        def same(steps):
+            return [
+                {key: value for key, value in step.items() if key != "env"}
+                for step in steps
+                if "upload-artifact" not in step.get("uses", "")
+            ]
+
+        self.assertEqual(same(linux["steps"][2:]), same(package["steps"][1:]))
+        build = next(step for step in package["steps"] if step.get("id") == "release-build")
+        self.assertEqual(build["env"], {"RELEASE_REF": "${{ inputs.ref }}"})
+
 
 class WindowsToolchain(unittest.TestCase):
     def test_the_archive_is_named_after_every_file_the_recipe_reads(self):

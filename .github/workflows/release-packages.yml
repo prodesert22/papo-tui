@@ -1,0 +1,168 @@
+name: Release packages
+run-name: Release packages for ${{ inputs.tag }}
+# Builds, tests and packages every Linux and Windows target from an existing release tag, on
+# demand, on native x86_64 and ARM64 runners. The packages are uploaded as artifacts, to be
+# signed and published with the other release assets; this workflow publishes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to package, such as v1.0.0
+        required: true
+        type: string
+permissions:
+  contents: read
+  packages: read
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
+  TZ: UTC
+  PAPO_TEST_REQUIRED: '1'
+jobs:
+  # The same steps as the package job of ci.yml: each distribution builds, tests and packages
+  # in its own container, started from the host.
+  linux:
+    name: Package (linux, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      BUILD_ARCH: ${{ matrix.arch }}
+      RELEASE_REF: ${{ inputs.tag }}
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - name: Require a release tag
+        shell: bash
+        run: |
+          [[ "$RELEASE_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || {
+            echo "Not a release tag: $RELEASE_REF"
+            exit 1
+          }
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_REF }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: requirements/ci-linux-py313.txt
+      - name: Linux release environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder python3-venv libarchive-tools
+          python3 dist/ci_linux.py --prepare
+          python3 -m venv build/test-env
+          build/test-env/bin/pip install --require-hashes -r requirements/ci-linux-py313.txt
+      - uses: actions/cache/restore@v4
+        id: release-cache
+        with:
+          path: |
+            build/release-tasks/*/source/build/source-cache
+            build/release-tasks/*/source/build/resources
+            build/release-tasks/*/source/build/release-deps
+          key: release-native-v2-${{ matrix.arch }}-${{ hashFiles('dist/dependencies.json', 'dist/bootstrap.py', 'dist/voice_dependencies.py', 'dist/patches/**', 'dist/resources.json', 'tests/fixtures/resources.json') }}
+          restore-keys: |
+            release-native-v2-${{ matrix.arch }}-
+      - uses: actions/cache/restore@v4
+        id: flatpak-cache
+        with:
+          path: |
+            ~/.local/share/flatpak
+            build/release-tasks/flatpak/source/.flatpak-builder/downloads
+          key: flatpak-${{ matrix.arch }}-26.08-${{ hashFiles('dist/dependencies.json', 'dist/flatpak/build-dependencies.json', 'dist/resources.json') }}
+          restore-keys: |
+            flatpak-${{ matrix.arch }}-26.08-
+      - name: Build, test and package Linux targets concurrently
+        id: release-build
+        run: |
+          version="$(build/test-env/bin/python dist/release.py "$RELEASE_REF" --require-head)"
+          build/test-env/bin/python dist/ci_linux.py --arch "$BUILD_ARCH" --version "$version"
+      - uses: actions/cache/save@v4
+        if: always() && !cancelled() && steps.release-cache.outcome == 'success' && steps.release-cache.outputs.cache-hit != 'true' && steps.release-build.outputs.dependencies-ready == 'true'
+        with:
+          path: |
+            build/release-tasks/*/source/build/source-cache
+            build/release-tasks/*/source/build/resources
+            build/release-tasks/*/source/build/release-deps
+          key: ${{ steps.release-cache.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v4
+        if: always() && !cancelled() && steps.flatpak-cache.outcome == 'success' && steps.flatpak-cache.outputs.cache-hit != 'true' && steps.release-build.outputs.flatpak-sdk-ready == 'true'
+        with:
+          path: |
+            ~/.local/share/flatpak
+            build/release-tasks/flatpak/source/.flatpak-builder/downloads
+          key: ${{ steps.flatpak-cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-linux-${{ matrix.arch }}
+          path: build/artifacts/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-results-linux-${{ matrix.arch }}
+          path: |
+            build/**/ci-logs/*
+            build/**/Testing/Temporary/**
+            build/release-tasks/logs/*
+
+  windows:
+    name: Package (windows, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x86_64
+          - runner: windows-11-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      BUILD_ARCH: ${{ matrix.arch }}
+      RELEASE_REF: ${{ inputs.tag }}
+    steps:
+      - name: Require a release tag
+        shell: bash
+        run: |
+          [[ "$RELEASE_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || {
+            echo "Not a release tag: $RELEASE_REF"
+            exit 1
+          }
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_REF }}
+      # Windows builds and tests in the toolchain archive, through the command a developer uses.
+      # setup-python only starts tools/ci.py; the toolchain brings the Python the jobs use.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Windows toolchain
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: python tools/ci.py image --windows
+      - name: Build Windows
+        run: python tools/ci.py run windows-release --stage build
+      - name: Test Windows
+        run: python tools/ci.py run windows-release --stage test
+      - name: ZIP, installer and installation lifecycle
+        run: python tools/ci.py exec dist/windows/package-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-windows-${{ matrix.arch }}
+          path: build/artifacts/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-results-windows-${{ matrix.arch }}
+          path: |
+            build/**/ci-logs/*
+            build/**/Testing/Temporary/**

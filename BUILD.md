@@ -1025,6 +1025,22 @@ both ZIP and installer. For ARM64, use the CLANGARM64 build and `aarch64` in
 both commands. The package tool also writes the application and dependency
 source archives.
 
+To build every Linux and Windows package of an existing release tag on
+GitHub's native x86_64 and ARM64 runners, which also covers Windows on ARM64
+that a x86_64 host cannot emulate, run the **Release packages** workflow by
+hand:
+
+```sh
+gh workflow run release-packages.yml -f tag=v1.0.0
+gh run download <run-id> --pattern 'packages-*'
+```
+
+Linux runs the same steps as a release in CI, `dist/ci_linux.py` included.
+Each Windows architecture builds and tests in its pinned toolchain, as in CI,
+then runs `dist/windows/package-release.sh`. Both check that the tag names the
+checked-out version. The packages come back as the `packages-<system>-<arch>`
+artifacts, unsigned; the workflow publishes nothing.
+
 ### Complete Linux release matrix and checksums
 
 On a native Ubuntu runner, install **Docker Engine**, enable access to its
