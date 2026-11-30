@@ -174,7 +174,7 @@ class MarkRead(unittest.TestCase):
             self.assert_menu(
                 terminal, "Configurações do servidor", "Marcar como lido", "Remover servidor"
             )
-            terminal.send("\x1b[B\r")
+            terminal.send("\x1bOB\r")
             wait_for_screen(
                 terminal,
                 lambda: {(OTHER, first["id"]), (DM, mention["id"])} <= set(server.channel_reads),
