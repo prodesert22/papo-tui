@@ -1219,8 +1219,12 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
     if (attachment_overlay) {
         icons_overlay(ui->icons, getbegy(attachment_overlay), getbegx(attachment_overlay),
                       getmaxy(attachment_overlay), getmaxx(attachment_overlay));
-        caret = false;
-        setsyx(-1, -1);
+        int cy, cx;
+        caret = !ui->remove_confirm && file_picker_cursor(ui->files, &cy, &cx);
+        if (caret)
+            setsyx(cy, cx);
+        else
+            setsyx(-1, -1);
     }
     WINDOW *help_window = help_draw(&ui->help);
     if (help_window) {

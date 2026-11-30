@@ -922,11 +922,10 @@ void emoji_picker_draw(emoji_picker *p)
         : p->reaction ? K_("↑↓←→ escolher · Enter reagir · {k1:app.refresh} atualizar")
                       : K_("↑↓←→ escolher · Enter inserir · {k1:app.refresh} atualizar"));
     wnoutrefresh(w);
-    if (p->focus == 0) {
-        curs_set(1);
+    /* Where the caret goes; the frame shows it once doupdate is done, as
+     * emoji_picker_cursor says, so it never blinks mid-frame. */
+    if (p->focus == 0)
         setsyx(top + 1, left + 9 + search.cursor_column);
-    } else
-        curs_set(0);
 }
 
 void emoji_picker_draw_suggestions(emoji_picker *p, int cy, int cx, int left, int available)

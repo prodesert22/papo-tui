@@ -44,6 +44,24 @@ class Attachments(unittest.TestCase):
             finally:
                 self.assertTrue(terminal.close())
 
+    def test_the_path_field_shows_the_terminal_cursor(self):
+        with HistoryMock(count=0) as server:
+            terminal = self.open(server)
+            try:
+                terminal.send("\x0f")
+                self.wait(terminal, "Anexar arquivos")
+                terminal.send("\x03/tmp/abc")
+                self.wait(terminal, "/tmp/abc")
+                row = next(
+                    i for i, line in enumerate(terminal.screen.display) if "/tmp/abc" in line
+                )
+                column = terminal.screen.display[row].index("/tmp/abc") + len("/tmp/abc")
+                # The field has the focus when the picker opens: the caret follows the text.
+                self.assertEqual(terminal.wait_cursor(row, column), (row, column))
+                self.assertFalse(terminal.screen.cursor.hidden)
+            finally:
+                self.assertTrue(terminal.close())
+
     def test_tab_visual_order_removal_confirmation_and_resize(self):
         with tempfile.TemporaryDirectory() as folder, HistoryMock(count=0) as server:
             first, second = Path(folder, "one.txt"), Path(folder, "two.txt")

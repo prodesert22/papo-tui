@@ -33,6 +33,9 @@ struct file_picker {
     text_buffer path;
     int focus, cursor, first, path_first;
     bool path_refused; /* The empty path was refused: shown in red until edited. */
+    /* The caret of the focused path field on screen, from the last draw. */
+    bool caret;
+    int caret_y, caret_x;
 };
 static void free_entry(gpointer data)
 {
@@ -329,6 +332,14 @@ char *file_picker_take_save(file_picker *p)
     char *path = p->save_result;
     p->save_result = NULL;
     return path;
+}
+bool file_picker_cursor(const file_picker *p, int *y, int *x)
+{
+    if (!p || !p->open || !p->window || !p->caret)
+        return false;
+    *y = p->caret_y;
+    *x = p->caret_x;
+    return true;
 }
 bool file_picker_open(const file_picker *p)
 {
@@ -631,7 +642,13 @@ WINDOW *file_picker_draw(file_picker *p)
         wattrset(w, COLOR_PAIR(p->focus == 0 ? THEME_FOCUSED : THEME_PANEL));
         mvwhline(w, 2, 2, ' ', width - 4);
         text_draw_field(w, &p->path, &p->path_first, 2, 2, width - 4, false);
-    }
+        int cy, cx;
+        getyx(w, cy, cx);
+        p->caret = p->focus == 0;
+        p->caret_y = getbegy(w) + cy;
+        p->caret_x = getbegx(w) + cx;
+    } else
+        p->caret = false;
     int rows = height - 8;
     if (p->cursor < p->first)
         p->first = p->cursor;

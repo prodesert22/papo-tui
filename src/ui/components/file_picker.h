@@ -23,6 +23,9 @@ bool file_picker_saving(const file_picker *picker);
 char *file_picker_take_save(file_picker *picker);
 void file_picker_close(file_picker *picker);
 bool file_picker_open(const file_picker *picker);
+/* Where the caret of the focused path field is on screen, after a draw;
+ * false when no field has the focus. */
+bool file_picker_cursor(const file_picker *picker, int *y, int *x);
 bool file_picker_poll(file_picker *picker);
 bool file_picker_key(file_picker *picker, int type, uint32_t key);
 bool file_picker_mouse(file_picker *picker, const MEVENT *event);
