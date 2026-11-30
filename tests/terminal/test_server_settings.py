@@ -548,6 +548,27 @@ class ServerSettings(unittest.TestCase):
             self.settled(t, lambda: listed() == start)
             self.assertEqual([c for c in server.admin_calls if c[0] == "PUT"], [])
 
+    def test_page_keys_and_end_move_through_a_long_form(self):
+        with ServerAdminMock() as server:
+            t = self.open(server)
+            self.tab(t, "Cargos")
+            self.wait(t, "Criar cargo")
+            self.click(t, "Nome:")
+            # Half a form down from the name: past the permissions of this short
+            # form to its last button, which Space presses; the name is missing.
+            t.send("\x1b[6~")
+            t.read(0.3)
+            t.send(" ")
+            self.wait(t, "Preencha o campo Nome.")
+            # Home from the button goes back to the first field, where typing goes.
+            t.send("\x1bOH")
+            t.read(0.3)
+            t.send("Abc")
+            self.settled(
+                t, lambda: any("Nome:" in line and "Abc" in line for line in t.screen.display)
+            )
+            self.assertEqual([c for c in server.admin_calls if c[0] == "POST"], [])
+
     def test_a_topic_keeps_its_lines_and_is_sent_only_when_edited(self):
         path = f"/channels/{OTHER}"
 

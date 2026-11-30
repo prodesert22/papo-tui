@@ -31,6 +31,8 @@ right and **Fechar** (Close), and **Alt+↑** and **Alt+↓** step through them
 upwards or downwards. On the Linux console, where Alt+← and Alt+→ switch
 virtual consoles, use Tab and Shift+Tab. In the list, ↑/↓, PageUp/PageDown and Home/End choose an
 item and Enter opens it in the form. In the form, ↑/↓ move between fields,
+PageUp/PageDown move half a form at a time and Home/End, outside a text field,
+go to its first or last field,
 Enter in a text field saves, Space or Enter toggles a box or presses a button,
 and ←/→ change an option shown as **< … >**. In **Visão geral**, **Cargos** and
 **Canais**, **Ctrl+S** saves the open form from any field, as the bottom of the

@@ -1186,6 +1186,22 @@ static void form_key(server_settings *s, GArray *fields, int type, uint32_t key)
         move_field(s, fields, up ? -1 : 1);
         return;
     }
+    /* Long forms, as a role's permissions: PgUp/PgDn go half a form at a
+     * time and Home/End to its ends, never out of it; text fields keep Home
+     * and End for their line. */
+    bool page = type == KEY_CODE_YES && (key == KEY_PPAGE || key == KEY_NPAGE);
+    bool edge = type == KEY_CODE_YES && (key == KEY_HOME || key == KEY_END) && !typed(f);
+    if (page || edge) {
+        int step = key == KEY_PPAGE || key == KEY_HOME ? -1 : 1;
+        int moves = edge ? (int)fields->len : MAX(1, (s->bottom - s->top) / 2);
+        for (int i = s->field + step; moves > 0 && i >= 0 && i < (int)fields->len; i += step)
+            if (focusable(&g_array_index(fields, admin_field, i))) {
+                s->field = i;
+                --moves;
+            }
+        s->confirm = -1;
+        return;
+    }
     if (typed(f)) {
         if (enter) {
             const admin_tab_ops *ops = ops_of(s->tab);
