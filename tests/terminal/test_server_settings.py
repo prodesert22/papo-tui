@@ -528,6 +528,26 @@ class ServerSettings(unittest.TestCase):
             self.settled(t, lambda: "Configurações do servidor ·" not in self.screen(t))
             self.assertEqual([c for c in server.admin_calls if c[0] == "PUT"], [])
 
+    def test_the_focus_stays_off_save_when_a_move_button_goes_away(self):
+        def listed():
+            rows = (line[2:41].strip() for line in t.screen.display)
+            return [row for row in rows if row.startswith(("# ", "♪ ", "── "))]
+
+        with ServerAdminMock() as server:
+            t = self.open(server)
+            self.tab(t, "Canais")
+            start = listed()
+            self.click(t, "# outro")
+            self.wait(t, "Editar canal")
+            # At the end of the list Mover para baixo goes away: the focus moves
+            # to Mover para cima, before it, not to what took its place.
+            self.click(t, "Mover para baixo")
+            self.settled(t, lambda: listed()[-1] == "# outro")
+            self.settled(t, lambda: "Mover para baixo" not in self.screen(t))
+            t.send("\n")
+            self.settled(t, lambda: listed() == start)
+            self.assertEqual([c for c in server.admin_calls if c[0] == "PUT"], [])
+
     def test_a_topic_keeps_its_lines_and_is_sent_only_when_edited(self):
         path = f"/channels/{OTHER}"
 

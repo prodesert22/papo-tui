@@ -132,6 +132,7 @@ unsigned admin_color(const char *hex)
 void admin_select(server_settings *s, const char *id)
 {
     snprintf(s->selected, sizeof(s->selected), "%s", id ? id : "");
+    s->focus_known = false;
     s->invalid = false;
     s->draft_for[0] = 1; /* Forces a refill on the next sync. */
     s->dirty = false;
@@ -211,6 +212,7 @@ static void enter_tab(server_settings *s, admin_tab tab)
     s->confirm = -1;
     s->query[0] = 0;
     s->error[0] = 0;
+    s->focus_known = false;
     const admin_tab_ops *ops = ops_of(tab);
     if (ops->enter)
         ops->enter(s);
@@ -342,7 +344,26 @@ static GArray *build_fields(server_settings *s)
                 s->field = i;
                 s->focus = 2;
                 s->confirm = -1;
+                s->focus_known = false; /* It takes the focus from the button pressed. */
             }
+        }
+    }
+    /* The focused field again, wherever it is now. When it went away, the one
+     * before it keeps the focus rather than whatever took its place, which
+     * may save or delete: a repeated Enter must not reach them. */
+    if (s->focus == 2 && s->focus_known) {
+        int found = -1;
+        for (int i = 0; i < count && found < 0; ++i) {
+            const admin_field *f = &g_array_index(fields, admin_field, i);
+            if (f->id == s->focus_id && f->arg == s->focus_arg && !strcmp(f->key, s->focus_key))
+                found = i;
+        }
+        if (found >= 0)
+            s->field = found;
+        else if (s->field > 0 && s->field - 1 < count) {
+            const admin_field *before = &g_array_index(fields, admin_field, s->field - 1);
+            if (focusable(before) && !typed(before))
+                --s->field;
         }
     }
     /* Keep the focus on a control. */
@@ -354,6 +375,17 @@ static GArray *build_fields(server_settings *s)
          ++step)
         s->field = (s->field + 1) % count;
     return fields;
+}
+/* After a key or a click: what the focus is on, for the next build_fields. */
+static void remember_focus(server_settings *s, GArray *fields)
+{
+    s->focus_known = s->focus == 2 && s->field >= 0 && s->field < (int)fields->len;
+    if (!s->focus_known)
+        return;
+    const admin_field *f = &g_array_index(fields, admin_field, s->field);
+    s->focus_id = f->id;
+    s->focus_arg = f->arg;
+    snprintf(s->focus_key, sizeof(s->focus_key), "%s", f->key);
 }
 static bool any_focusable(GArray *fields)
 {
@@ -1294,6 +1326,8 @@ void server_settings_key(server_settings *s, int type, uint32_t key)
         break;
     }
 done:
+    if (s->open)
+        remember_focus(s, fields);
     g_array_unref(fields);
     g_array_unref(rows);
 }

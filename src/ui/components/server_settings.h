@@ -53,6 +53,11 @@ typedef struct {
      * leave_to is the tab asked for, plus one; closing the same with Esc. */
     int leave_to;
     bool close_asked;
+    /* The focused field by what it is, not where it is: fields come and go,
+     * as the move buttons at either end of the list. */
+    int focus_id, focus_arg;
+    char focus_key[40];
+    bool focus_known;
     char draft_for[40];
     admin_tab draft_tab;
     char query[129];
