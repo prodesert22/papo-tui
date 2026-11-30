@@ -507,7 +507,7 @@ msgstr "The real-time event queue exceeded its limit."
 
 #: src/ui/components/settings.c
 msgid "A fonte é a do terminal; a densidade do histórico fica em Aparência."
-msgstr "The font is the terminal's; history density is in Aparência."
+msgstr "The font is the terminal's; history density is in Appearance."
 
 #: src/net/auth/responses.c
 msgid "A identidade da sessão não pôde ser confirmada. Entre novamente."
@@ -1115,11 +1115,11 @@ msgstr "Invalid shortcuts."
 
 #: src/ui/components/help.c
 msgid "Atalhos: Enter"
-msgstr "Atalhos: Enter"
+msgstr "Shortcuts: Enter"
 
 #: src/ui/components/help.c
 msgid "Atalhos: digitar / ↑↓"
-msgstr "Atalhos: type / ↑↓"
+msgstr "Shortcuts: type / ↑↓"
 
 #: src/ui/components/settings.c
 msgid "Ativado"
@@ -1833,11 +1833,15 @@ msgstr "Terminal chat client"
 msgid "Clipboard indisponível"
 msgstr "Clipboard unavailable"
 
+#: src/platform/windows/file_transfer.c
+msgid "Clipboard indisponível."
+msgstr "Clipboard unavailable."
+
 #: src/platform/linux/file_transfer.c
 msgid "Clipboard indisponível; use Anexar/{k1:conversation.attach} ou a colagem do terminal."
 msgstr "Clipboard unavailable; use Attach/{k1:conversation.attach} or the terminal's paste."
 
-#: src/platform/linux/file_transfer.c
+#: src/platform/linux/file_transfer.c src/platform/windows/file_transfer.c
 msgid "Clipboard sem arquivos, imagem ou texto compatível."
 msgstr "The clipboard has no compatible files, image or text."
 
@@ -6599,6 +6603,10 @@ msgstr "Emoji picker"
 msgid "Seletor nativo fechado."
 msgstr "Native picker closed."
 
+#: src/platform/windows/file_transfer.c
+msgid "Seletor nativo indisponível ou fechado."
+msgstr "Native picker unavailable or closed."
+
 #: src/platform/linux/file_transfer.c
 msgid "Seletor nativo indisponível."
 msgstr "Native picker unavailable."
@@ -7755,7 +7763,7 @@ msgstr "[Any / clear filter]"
 msgid "[Reconectar]"
 msgstr "[Reconnect]"
 
-#: src/ui/components/help.c
+#: src/ui/components/help.c src/ui/screens/login.c
 msgid "[Redefinir senha]"
 msgstr "[Reset password]"
 
@@ -7806,6 +7814,10 @@ msgstr "[Save]"
 #: src/ui/screens/conversation/drawing.c
 msgid "[Segure para falar]"
 msgstr "[Hold to talk]"
+
+#: src/ui/screens/login.c
+msgid "[Selecionar perfil]"
+msgstr "[Select profile]"
 
 #: src/ui/screens/profiles.c
 msgid "[Selecionar]"
@@ -8014,6 +8026,10 @@ msgstr "no date"
 #: src/config/keymap.c src/ui/components/settings.c
 msgid "sem tecla"
 msgstr "no key"
+
+#: src/ui/components/server_settings/server_settings.c
+msgid "servidor"
+msgstr "server"
 
 #: src/ui/media/message_blocks.c
 msgid "tamanho desconhecido"

@@ -132,16 +132,24 @@ json_t *history_dm_participant(history *h, size_t index)
     return ok ? json_object_get(h->users, id) : NULL;
 }
 
+bool history_users_ready(const history *h)
+{
+    /* A revalidation keeps the loaded list usable while it runs. */
+    return !h->users_failed && !h->users_partial &&
+           (h->users_complete || (h->users_refreshing && json_array_size(h->directory)));
+}
+bool history_users_loading(const history *h)
+{
+    return !h->users_failed && !h->users_partial && !history_users_ready(h);
+}
 const char *history_users_notice(const history *h)
 {
     if (h->users_failed)
         return K_("Falha ao listar usuários. {k1:app.refresh}: tentar novamente.");
     if (h->users_partial)
         return _("Lista parcial: limite local atingido.");
-    /* A revalidation keeps the loaded list usable while it runs. */
-    return h->users_complete || (h->users_refreshing && json_array_size(h->directory))
-               ? _("Tab / Enter / clique: mencionar")
-               : _("Carregando usuários…");
+    return history_users_ready(h) ? _("Tab / Enter / clique: mencionar")
+                                  : _("Carregando usuários…");
 }
 
 const char *history_mention_name(void *context, const char *id)

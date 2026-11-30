@@ -183,6 +183,9 @@ json_t *history_user(const history *h, size_t index);
  * the DM or the session, without reading the server directory. */
 json_t *history_dm_participant(history *h, size_t index);
 const char *history_users_notice(const history *h);
+/* The user list is loaded and usable, or still loading; neither after a failure. */
+bool history_users_ready(const history *h);
+bool history_users_loading(const history *h);
 const char *history_mention_name(void *context, const char *id);
 const char *history_author(const history *h, const char *id);
 unsigned history_member_color(const history *h, const char *id);

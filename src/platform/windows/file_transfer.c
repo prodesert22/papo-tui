@@ -1,6 +1,7 @@
 #define COBJMACROS
 #include <windows.h>
 
+#include "model/text/translation.h"
 #include "platform/file_transfer.h"
 #include <shellapi.h>
 #include <shobjidl.h>
@@ -80,7 +81,7 @@ GPtrArray *platform_pick_files(GCancellable *cancel, GError **error)
                                     g_cancellable_is_cancelled(cancel)
                                 ? G_IO_ERROR_CANCELLED
                                 : G_IO_ERROR_NOT_SUPPORTED,
-                            "Seletor nativo indisponível ou fechado.");
+                            _("Seletor nativo indisponível ou fechado."));
     return paths;
 }
 
@@ -149,7 +150,7 @@ char *platform_pick_save(const char *name, GCancellable *cancel, GError **error)
                                     g_cancellable_is_cancelled(cancel)
                                 ? G_IO_ERROR_CANCELLED
                                 : G_IO_ERROR_NOT_SUPPORTED,
-                            "Seletor nativo indisponível ou fechado.");
+                            _("Seletor nativo indisponível ou fechado."));
     return path;
 }
 
@@ -221,7 +222,7 @@ clipboard_content *platform_read_clipboard(GCancellable *cancel, GError **error)
         g_usleep(10000);
     }
     if (!opened) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_BUSY, "Clipboard indisponível.");
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_BUSY, _("Clipboard indisponível."));
         return NULL;
     }
     clipboard_content *content = g_new0(clipboard_content, 1);
@@ -282,7 +283,7 @@ clipboard_content *platform_read_clipboard(GCancellable *cancel, GError **error)
     if (!content->paths && !content->image && !content->text) {
         clipboard_content_free(content);
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-                            "Clipboard sem arquivos, imagem ou texto compatível.");
+                            _("Clipboard sem arquivos, imagem ou texto compatível."));
         return NULL;
     }
     return content;

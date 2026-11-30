@@ -914,7 +914,8 @@ static void draw_list(view *ui)
     }
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
     const char *users_notice = history_users_notice(ui->model);
-    text_label(w, height - 3, 2, width - 4, !strncmp(users_notice, "Tab /", 5) ? "" : users_notice);
+    /* The mention hint belongs to the message box, not to this list. */
+    text_label(w, height - 3, 2, width - 4, history_users_ready(ui->model) ? "" : users_notice);
     text_label(w, height - 2, 2, width - 4, _("m / botão direito: opções"));
     wnoutrefresh(w);
 }

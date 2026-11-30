@@ -802,7 +802,7 @@ void server_settings_draw(server_settings *s)
     box(w, 0, 0);
     char title[200];
     snprintf(title, sizeof(title), _("Configurações do servidor · %s"),
-             *s->server ? s->server : "servidor");
+             *s->server ? s->server : _("servidor"));
     wattrset(w, COLOR_PAIR(THEME_PANEL_ACCENT) | A_BOLD);
     text_label(w, 1, 2, width - 4, title);
     const char *labels[ADMIN_TABS];

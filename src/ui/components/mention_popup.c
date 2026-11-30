@@ -671,9 +671,8 @@ WINDOW *mention_popup_draw(mention_popup *p, int cy, int cx, int left, int avail
             text_label(p->window, row + 1, 1, width - 2, label);
         } else
             text_label(p->window, row + 1, 1, width - 2,
-                       !p->dm && !strncmp(history_users_notice(p->h), "Carregando", 10)
-                           ? _("Carregando…")
-                           : _("Nenhum usuário encontrado."));
+                       !p->dm && history_users_loading(p->h) ? _("Carregando…")
+                                                             : _("Nenhum usuário encontrado."));
     }
     wattrset(p->window, COLOR_PAIR(THEME_PANEL_MUTED));
     text_label(p->window, height - 2, 1, width - 2,

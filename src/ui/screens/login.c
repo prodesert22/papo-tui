@@ -50,8 +50,8 @@
 #define TABS_FOCUS (FIELD_COUNT + 4)
 #define RESET_FOCUS (FIELD_COUNT + 5)
 #define FOCUS_COUNT (FIELD_COUNT + 6)
-#define PROFILE_BUTTON "[Selecionar perfil]"
-#define RESET_BUTTON "[Redefinir senha]"
+#define PROFILE_BUTTON _("[Selecionar perfil]")
+#define RESET_BUTTON _("[Redefinir senha]")
 #define CARD_HEIGHT 22
 #define MIN_COLS 44
 #define KEY_PASTE_START TEXT_PASTE_START
@@ -735,8 +735,8 @@ static void draw(login_ui *ui, auth_client *client)
     mvwhline(ui->header, 0, 0, ' ', ui->width - 4);
     wattrset(ui->header, COLOR_PAIR(THEME_ACCENT) | A_BOLD);
     mvwaddstr(ui->header, 0, 2, "papo");
-    button_draw(ui->header, 0, ui->width - 6 - (int)strlen(PROFILE_BUTTON),
-                (int)strlen(PROFILE_BUTTON), PROFILE_BUTTON,
+    button_draw(ui->header, 0, ui->width - 6 - text_label(NULL, 0, 0, 128, PROFILE_BUTTON),
+                text_label(NULL, 0, 0, 128, PROFILE_BUTTON), PROFILE_BUTTON,
                 ui->focus == THEME_PROFILE_FOCUS ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_CANVAS);
     wattrset(ui->header, COLOR_PAIR(THEME_NORMAL));
     mvwhline(ui->header, 1, 2, ' ', ui->width - 8);
@@ -908,9 +908,9 @@ static void draw(login_ui *ui, auth_client *client)
                     ui->focus == CHAT_FOCUS ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_CANVAS);
         hint_x = 15;
     } else if (!busy && !ui->resetting) {
-        button_draw(ui->footer, 4, 0, (int)strlen(RESET_BUTTON), RESET_BUTTON,
+        button_draw(ui->footer, 4, 0, text_label(NULL, 0, 0, 128, RESET_BUTTON), RESET_BUTTON,
                     ui->focus == RESET_FOCUS ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_CANVAS);
-        hint_x = (int)strlen(RESET_BUTTON) + 2;
+        hint_x = text_label(NULL, 0, 0, 128, RESET_BUTTON) + 2;
     }
     wattrset(ui->footer, COLOR_PAIR(THEME_MUTED));
     text(ui->footer, 4, hint_x, ui->width - 4 - hint_x, UI_HELP_HINT);
@@ -1267,7 +1267,7 @@ static bool click_event(login_ui *ui, auth_client *client, MEVENT event)
                 }
         return false;
     }
-    int profile_width = (int)strlen(PROFILE_BUTTON);
+    int profile_width = text_label(NULL, 0, 0, 128, PROFILE_BUTTON);
     int profile_x = ui->width - 4 - profile_width;
     if (y == 1 && x >= profile_x && x < profile_x + profile_width) {
         select_focus(ui, THEME_PROFILE_FOCUS);
@@ -1279,7 +1279,7 @@ static bool click_event(login_ui *ui, auth_client *client, MEVENT event)
         return true;
     }
     if (!ready && !auth_busy(client) && !ui->resetting && y == 20 && x >= 2 &&
-        x < 2 + (int)strlen(RESET_BUTTON)) {
+        x < 2 + text_label(NULL, 0, 0, 128, RESET_BUTTON)) {
         select_focus(ui, RESET_FOCUS);
         reset_action(ui, client);
         return false;
