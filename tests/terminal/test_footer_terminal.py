@@ -142,6 +142,31 @@ class FooterTerminal(unittest.TestCase):
             finally:
                 self.assertTrue(terminal.close())
 
+    def test_alt_hints_follow_the_window_on_top(self):
+        with RealtimeMock(count=0) as server:
+            terminal = self.open(server)
+            try:
+                self.resize(terminal, 24, 200)
+                self.wait_footer(terminal, "Alt + ")
+                # The settings windows take the arrows for their tabs and areas.
+                terminal.send("\x13")
+                self.wait(terminal, "Configurações")
+                self.wait_footer(terminal, "abas")
+                self.assertIn("áreas", self.footer(terminal))
+                terminal.send("\x1b")
+                self.wait_footer(terminal, "Alt + ")
+                # The conversation switcher takes none: no hint names a conversation area.
+                terminal.send("\x0b")
+                self.wait(terminal, "Ir para conversa")
+                wait_for_screen(
+                    terminal,
+                    lambda: "Alt + " not in terminal.screen.display[-2],
+                    "The footer kept the conversation's Alt hints under Ctrl+K",
+                )
+                self.footer(terminal)
+            finally:
+                self.assertTrue(terminal.close())
+
     def test_unread_indicator_is_clickable_in_the_notification_area(self):
         with RealtimeMock(count=30) as server:
             terminal = self.open(server)

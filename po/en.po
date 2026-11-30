@@ -865,6 +865,10 @@ msgstr "Adjusted lightens or darkens each role's color until it reads well on th
 msgid "Alerta visual: < %s >"
 msgstr "Visual alert: < %s >"
 
+#: src/ui/screens/conversation/drawing.c
+msgid "Alt + %s %s abas%sAlt + %s %s áreas"
+msgstr "Alt + %s %s tabs%sAlt + %s %s areas"
+
 #: src/config/key_binding.c
 msgid "Alt+"
 msgstr "Alt+"

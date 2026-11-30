@@ -195,6 +195,7 @@ static const translation_entry translation_entries[] = {
     {"", "Ajuda global", NULL, {"Global help", NULL}},
     {"", "Ajustado clareia ou escurece a cor de cada cargo até ler bem sobre o fundo; desativadas mostra todos os nomes na cor do texto.", NULL, {"Adjusted lightens or darkens each role's color until it reads well on the background; off shows every name in the text color.", NULL}},
     {"", "Alerta visual: < %s >", NULL, {"Visual alert: < %s >", NULL}},
+    {"", "Alt + %s %s abas%sAlt + %s %s áreas", NULL, {"Alt + %s %s tabs%sAlt + %s %s areas", NULL}},
     {"", "Alt+", NULL, {"Alt+", NULL}},
     {"", "Alt+← / →", NULL, {"Alt+← / →", NULL}},
     {"", "Alt+← / → / ↑ / ↓", NULL, {"Alt+← / → / ↑ / ↓", NULL}},

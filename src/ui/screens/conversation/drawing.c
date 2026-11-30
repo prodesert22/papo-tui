@@ -173,6 +173,18 @@ static void alt_hint(view *ui, char *hint, size_t size)
         g_strlcpy(hint, _("Tab / Shift+Tab: mudar foco"), size);
         return;
     }
+    /* Over the conversation, the arrows belong to the window on top: the
+     * settings windows change tabs and areas, the others take none. */
+    if (conversation_panel_open(ui)) {
+        snprintf(hint, size, _("Alt + %s %s abas%sAlt + %s %s áreas"), "🡰", "🡲", HINT_SEPARATOR,
+                 "🡱", "🡳");
+        return;
+    }
+    if (conversation_overlay_open(ui) || r8_modal_is_open(ui->r8) || ui->duplicate_modal ||
+        ui->context_open || ui->reactors_open || ui->remove_confirm ||
+        file_picker_open(ui->files) || emoji_picker_open(ui->emojis) ||
+        media_view_modal(ui->media) || conversation_members_modal(ui))
+        return;
     for (size_t i = 0; i < sizeof(arrows) / sizeof(arrows[0]); ++i) {
         int target = conversation_focus_target(ui, arrows[i].dx, arrows[i].dy);
         if (target < 0 || used >= size)
