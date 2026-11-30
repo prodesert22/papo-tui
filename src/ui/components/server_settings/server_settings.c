@@ -910,8 +910,44 @@ void server_settings_edited(server_settings *s)
     if (s->invalid_tab == s->tab)
         s->invalid = false;
 }
+/* A paste into the list's search: one line of printable text, cut at a
+ * whole character where the search ends. */
+static bool paste_search(server_settings *s, text_paste *paste)
+{
+    char utf8[TEXT_UTF8_BYTES];
+    if (!text_encode(&paste->text, utf8))
+        return true;
+    size_t length = strlen(s->query);
+    for (const char *p = utf8; *p;) {
+        gunichar c = g_utf8_get_char_validated(p, -1);
+        if (c == (gunichar)-1 || c == (gunichar)-2)
+            break;
+        const char *next = g_utf8_next_char(p);
+        size_t bytes = (size_t)(next - p);
+        if (c == '\n' || c == '\r' || c == '\t')
+            c = ' ', bytes = 1;
+        else if (!g_unichar_isprint(c)) {
+            p = next;
+            continue;
+        }
+        if (length + bytes >= sizeof(s->query))
+            break;
+        if (c == ' ' && bytes == 1)
+            s->query[length] = ' ';
+        else
+            memcpy(s->query + length, p, bytes);
+        length += bytes;
+        p = next;
+    }
+    s->query[length] = 0;
+    s->list_selected = 0;
+    s->selected[0] = 0;
+    return true;
+}
 bool server_settings_paste(server_settings *s, text_paste *paste)
 {
+    if (s->open && s->model && s->focus == 1 && ops_of(s->tab)->search)
+        return paste_search(s, paste);
     if (!s->open || s->focus != 2)
         return false;
     GArray *rows = build_rows(s);
@@ -1136,6 +1172,21 @@ static bool list_key(server_settings *s, GArray *rows, int type, uint32_t key)
     if (!ops->search)
         return false;
     size_t length = strlen(s->query);
+    /* The editing keys of the other fields: Ctrl+U or Ctrl+C clear the search,
+     * Ctrl+W takes its last word away. */
+    if (type == OK && (key == 21 || key == 3 || key == 23)) {
+        if (key == 23) {
+            while (length && s->query[length - 1] == ' ')
+                --length;
+            while (length && s->query[length - 1] != ' ')
+                --length;
+        } else
+            length = 0;
+        s->query[length] = 0;
+        s->list_selected = 0;
+        s->selected[0] = 0;
+        return true;
+    }
     if ((type == KEY_CODE_YES && key == KEY_BACKSPACE) ||
         (type == OK && (key == 127 || key == 8))) {
         while (length && (s->query[length - 1] & 0xc0) == 0x80)

@@ -569,6 +569,24 @@ class ServerSettings(unittest.TestCase):
             )
             self.assertEqual([c for c in server.admin_calls if c[0] == "POST"], [])
 
+    def test_the_list_search_takes_editing_keys_and_pastes(self):
+        def search(text):
+            self.settled(t, lambda: f"Buscar: {text}▏" in self.screen(t))
+
+        with ServerAdminMock() as server:
+            t = self.open(server)
+            self.tab(t, "Membros")
+            t.send("\x1bOB")
+            t.send("bia zed")
+            search("bia zed")
+            t.send("\x17")  # Ctrl+W: the last word goes.
+            search("bia ")
+            t.send("\x15")  # Ctrl+U: all of it.
+            search("")
+            # A paste joins its lines with spaces.
+            t.send("\x1b[200~Bi\na\x1b[201~")
+            search("Bi a")
+
     def test_a_topic_keeps_its_lines_and_is_sent_only_when_edited(self):
         path = f"/channels/{OTHER}"
 
