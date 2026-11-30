@@ -169,17 +169,30 @@ class MarkRead(unittest.TestCase):
                 )
             )
             self.title(terminal, "● geral | Comunidade (1)")
+            # The DM list loads after the channels and the history: until it is
+            # listed, with its dot on the DMs tab, a server's read cannot cover it.
+            self.wait(terminal, "DMs ⦁")
             self.right_click(terminal, "Comunidade", last_row=1)
             # The settings stay first, so the menu key and Enter keep opening them.
             self.assert_menu(
                 terminal, "Configurações do servidor", "Marcar como lido", "Remover servidor"
             )
+            asked = len(server.requests)
             terminal.send("\x1bOB\r")
-            wait_for_screen(
-                terminal,
-                lambda: {(OTHER, first["id"]), (DM, mention["id"])} <= set(server.channel_reads),
-                f"Not every conversation was marked read: {server.channel_reads}",
-            )
+            try:
+                wait_for_screen(
+                    terminal,
+                    lambda: (
+                        {(OTHER, first["id"]), (DM, mention["id"])} <= set(server.channel_reads)
+                    ),
+                    "Not every conversation was marked read",
+                )
+            except AssertionError as error:
+                # Said once the wait is over, with what the server got by then.
+                raise AssertionError(
+                    f"reads {server.channel_reads}; requests since the menu: "
+                    f"{[tuple(r[:2]) for r in server.requests[asked:]]}"
+                ) from error
             wait_for_screen(terminal, lambda: row["read"], "The mention notification stayed unread")
             self.title(terminal, "geral | Comunidade")
             self.right_click(terminal, "Comunidade", last_row=1)
