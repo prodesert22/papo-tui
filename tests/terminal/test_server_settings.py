@@ -449,6 +449,35 @@ class ServerSettings(unittest.TestCase):
             ((_, _, body),) = self.calls(server, "PUT", f"/channels/{games}/change_position", 1)
             self.assertEqual(body, {"old_position": 5, "new_position": 4})
 
+    def test_a_move_saved_after_a_refused_rename_is_sent_once(self):
+        rename, move = f"/channels/{OTHER}", f"/channels/{OTHER}/change_position"
+
+        def sent(prefix):
+            return [c for c in server.admin_calls if c[0] == "PUT" and c[1] == prefix]
+
+        with ServerAdminMock() as server:
+            t = self.open(server)
+            self.tab(t, "Canais")
+            self.click(t, "# outro")
+            self.wait(t, "Editar canal")
+            # A name and a place saved together: the server refuses the name, so
+            # the move, which waits for it, is not sent.
+            self.type_in(t, "Nome", "avisos")
+            self.click(t, "Mover para cima")
+            self.wait(t, "Salvar canal *")
+            server.admin_status[("PUT", rename)] = 409
+            self.click(t, "Salvar canal")
+            self.settled(t, lambda: len(sent(rename)) == 1, seconds=8)
+            del server.admin_status[("PUT", rename)]
+            self.assertEqual(sent(move), [])
+            # The name goes back to the server's: only the move is left, sent once.
+            self.type_in(t, "Nome", "outro")
+            self.click(t, "Salvar canal")
+            self.wait(t, "Canal movido")
+            t.read(1)
+            self.assertEqual(len(sent(move)), 1, server.admin_calls)
+            self.assertEqual(len(sent(rename)), 1)
+
     def test_a_topic_keeps_its_lines_and_is_sent_only_when_edited(self):
         path = f"/channels/{OTHER}"
 

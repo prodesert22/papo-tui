@@ -420,8 +420,12 @@ static void save(server_settings *s)
         if (text) {
             queued = server_admin_channel_save(s->model, s->selected, name, same ? NULL : topic);
             s->move_after = queued && move;
-        } else
+        } else {
+            /* The move goes now: a save refused before it must not send it again
+             * once this one is confirmed. */
+            s->move_after = false;
             queued = send_move(s, channel);
+        }
     } else
         queued = server_admin_channel_create(s->model, name, types[s->choice],
                                              s->choice == 2 ? NULL : topic);
