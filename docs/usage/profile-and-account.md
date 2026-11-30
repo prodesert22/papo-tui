@@ -10,7 +10,7 @@ and the server name, then:
 - **Apelido** (Nickname), up to 32 characters. Leave it empty to show only your
   @username.
 - **Frase de status** (Status phrase), up to 64 characters.
-- **Descrição** (Description), up to 512 characters. Shift+Enter starts a new
+- **Descrição** (Description), up to 512 characters. Shift+Enter or Ctrl+N starts a new
   line.
   In this field and in **Frase de status**, typing `:` opens the
   [emoji suggestions](mentions-and-emoji.md#emoji-suggestions); in the profile

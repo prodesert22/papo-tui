@@ -13,6 +13,7 @@ from pathlib import Path
 import terminal_support as test_terminal
 from history_mock import HistoryMock
 from member_mock import MemberMock
+from server_admin_mock import ServerAdminMock
 
 BINARY = Path(argument(0))
 
@@ -155,6 +156,57 @@ class LinuxConsole(unittest.TestCase):
                 t.send("\x1b[B")
                 self.wait(t, lambda: filled() == ["Bia"])
                 self.assert_readable(t, "member drawer")
+            finally:
+                self.assertTrue(t.close())
+
+    def test_help_leaves_out_the_keys_the_console_cannot_send(self):
+        with HistoryMock(count=2) as server:
+            t = self.open(server, size=(40, 100))
+            try:
+                t.send("\x1f")
+                self.wait_text(t, "Ajuda global")
+                # Word keys: Ctrl+W stays, the Ctrl and Ctrl+Shift arrows do not.
+                # The key column wraps long keys, so rows are found by their function.
+                t.send("palavra")
+                self.wait_text(t, "Apagar a palavra anterior")
+                screen = self.screen(t)
+                self.assertNotIn("Mover o cursor por palavras", screen)
+                self.assertNotIn("Selecionar texto por palavras", screen)
+                t.send("\x7f" * len("palavra") + "Copiar a seleção")
+                self.wait_text(t, "Buscar: Copiar a seleção")
+                t.read(0.3)
+                self.assertNotIn("sem seleção, copiar o campo", self.screen(t))
+                # Shift+Enter is Enter there: the help names Ctrl+N with it.
+                t.send("\x7f" * len("Copiar a seleção") + "Quebrar linha na")
+                self.wait_text(t, "Quebrar linha na descrição")
+                self.assertIn("Ctrl+N", self.screen(t))
+            finally:
+                self.assertTrue(t.close())
+
+    def test_the_members_search_cursor_is_a_console_glyph(self):
+        with ServerAdminMock() as server:
+            t = self.open(server)
+            try:
+                for _ in range(8):
+                    if "Foco: Servidores" in self.screen(t):
+                        break
+                    t.send("\x1b[A")
+                    t.read(0.1)
+                self.wait_text(t, "Foco: Servidores")
+                t.send("m")
+                self.wait_text(t, "Configurações do servidor")
+                t.send("\n")
+                self.wait_text(t, "Visão geral")
+                for _ in range(8):
+                    if "< Membros >" in self.screen(t):
+                        break
+                    t.send("\x1b[C")
+                    t.read(0.2)
+                self.wait_text(t, "< Membros >")
+                t.send("\x1b[B")
+                t.send("Bi")
+                self.wait_text(t, "Buscar: Bi_")
+                self.assertNotIn("▏", self.screen(t))
             finally:
                 self.assertTrue(t.close())
 

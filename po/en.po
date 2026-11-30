@@ -5896,8 +5896,8 @@ msgid "Perfil salvo"
 msgstr "Profile saved"
 
 #: src/ui/components/help.c
-msgid "Perfil: Shift+Enter"
-msgstr "Profile: Shift+Enter"
+msgid "Perfil: Shift+Enter / Ctrl+N"
+msgstr "Profile: Shift+Enter / Ctrl+N"
 
 #: src/ui/components/help.c
 msgid "Perfil: ↑↓ / Enter"

@@ -1451,7 +1451,7 @@ static const translation_entry translation_entries[] = {
     {"", "Perfil não encontrado.", NULL, {"Profile not found.", NULL}},
     {"", "Perfil não encontrado. Use {k1:app.refresh}.", NULL, {"Profile not found. Use {k1:app.refresh}.", NULL}},
     {"", "Perfil salvo", NULL, {"Profile saved", NULL}},
-    {"", "Perfil: Shift+Enter", NULL, {"Profile: Shift+Enter", NULL}},
+    {"", "Perfil: Shift+Enter / Ctrl+N", NULL, {"Profile: Shift+Enter / Ctrl+N", NULL}},
     {"", "Perfil: ↑↓ / Enter", NULL, {"Profile: ↑↓ / Enter", NULL}},
     {"", "Perfis", NULL, {"Profiles", NULL}},
     {"", "Perfis carregados; falha no relógio impediu aplicar os limites nesta sessão.", NULL, {"Profiles loaded; a clock failure kept the limits from applying in this session.", NULL}},

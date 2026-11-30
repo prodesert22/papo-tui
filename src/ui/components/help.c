@@ -249,7 +249,7 @@ static const help_row rows[] = {
      N_("Definir, adicionar, remover ou restaurar as teclas da função; Esc cancela a captura")},
     {HELP_SETTINGS, N_("Perfil: ↑↓ / Enter"),
      N_("Editar apelido, frases, descrição, status, avatar e banner deste servidor; Enter salva")},
-    {HELP_SETTINGS, N_("Perfil: Shift+Enter"), N_("Quebrar linha na descrição")},
+    {HELP_SETTINGS, N_("Perfil: Shift+Enter / Ctrl+N"), N_("Quebrar linha na descrição")},
     {HELP_SETTINGS, N_("Conta: Alterar senha"),
      N_("Trocar a senha deste servidor após confirmar; encerra todas as sessões da conta, "
         "inclusive "
@@ -354,12 +354,23 @@ static const char *row_keys(const help_row *row)
 }
 /* Alt+arrows switch virtual consoles on the Linux console, never reaching
  * the application; Tab and Shift+Tab move the focus there. */
+/* Keys the Linux console never tells apart from plain ones, or keeps for
+ * itself, as Shift+Page Up for its scrollback. */
+static bool console_lacks(const char *keys)
+{
+    static const char *const rows[] = {"Ctrl+← / Ctrl+→", "Shift+setas", "Ctrl+Shift+setas",
+                                       "Ctrl+Shift+C", "Shift+PgUp/PgDn"};
+    for (size_t i = 0; i < sizeof(rows) / sizeof(*rows); ++i)
+        if (!strcmp(keys, rows[i]))
+            return true;
+    return false;
+}
 static bool row_available(const help_row *row)
 {
     return (!(row->contexts & HELP_VOICE) || voice_available()) &&
            !(theme_linux_console() &&
-             (!strcmp(row->keys, ALT_ARROWS) || !strcmp(row->keys, ALT_TABS) ||
-              !strcmp(row->keys, ALT_AREAS)));
+             (console_lacks(row->keys) || !strcmp(row->keys, ALT_ARROWS) ||
+              !strcmp(row->keys, ALT_TABS) || !strcmp(row->keys, ALT_AREAS)));
 }
 
 static const char *row_scope(help_context context)

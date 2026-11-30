@@ -25,4 +25,7 @@ included, has an orange fill with black text, and the lines of the help table
 take the orange color while it has the focus. Alt+← and
 Alt+→ switch virtual consoles there, so they never reach the application: move
 the focus with Tab and Shift+Tab, as the footer shows (**Tab / Shift+Tab: mudar
-foco**, Tab / Shift+Tab: move focus).
+foco**, Tab / Shift+Tab: move focus). The help leaves out the keys the console
+cannot send: Ctrl and Shift with the arrows, Ctrl+Shift+C and Shift+PgUp/PgDn,
+which the console keeps for its own scrollback. Shift+Enter arrives as Enter
+there: start a new line in a field with Ctrl+N.

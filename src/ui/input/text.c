@@ -1427,8 +1427,10 @@ static size_t console_label(const text_buffer *source, size_t i, uint32_t *out, 
     *count = 0;
     uint32_t c = source->data[i];
     bool presentation = i + 1 < source->length && source->data[i + 1] == 0xfe0f;
-    if (c < 0x80 || (console_drawable(c) && !presentation))
+    if (c < 0x80)
         return 0;
+    /* A substitute first: a few symbols in the ranges the fonts draw, as the
+     * thin bars of ▎ and ▏, are missing from them. */
     const console_symbol *symbol =
         project_symbols
             ? bsearch(&c, console_symbols, sizeof(console_symbols) / sizeof(*console_symbols),
@@ -1438,6 +1440,8 @@ static size_t console_label(const text_buffer *source, size_t i, uint32_t *out, 
         *count = utf8_scalars(symbol->to, out, CONSOLE_LABEL);
         return presentation ? 2 : 1;
     }
+    if (console_drawable(c) && !presentation)
+        return 0;
     size_t consumed = 0;
     if (!project_emoji)
         return 0;
