@@ -14,7 +14,14 @@
 typedef struct {
     char id[37], message[37], label[MESSAGE_MEDIA_LABEL], mime[32], role[12];
     auth_media_kind kind;
-    bool video, size_known, full_width;
+    /* video marks every item played by the media player; audio refines it to
+     * sound-only attachments, which have no history preview or download. */
+    bool video, audio, size_known, full_width;
+    /* Still picture that opens the video player; drawn with a play mark. */
+    bool player_cover;
+    bool svg;       /* An SVG attachment, rasterized by the image pipeline. */
+    bool clip;      /* Silent looping video drawn in place, like a GIF. */
+    char url[1024]; /* Public https address of a GIF linked in the text, else empty. */
     int64_t size_bytes;
     int source_width, source_height;
     char original_file_name[MESSAGE_MEDIA_LABEL];
@@ -30,6 +37,10 @@ typedef struct {
     bool bold, muted, link;
     unsigned char *highlight;
     size_t highlight_length;
+    /* Owned, or NULL without links: for each scalar of text, as in
+     * highlight, the address that its bare link opens. The addresses are
+     * borrowed from the blocks of the message. */
+    const char **links;
 } message_segment;
 typedef struct {
     int index, row, height, x, width;
@@ -56,6 +67,7 @@ typedef struct {
     text_icon_painter icon_painter;
     void *icon_context;
     bool header, reaction;
+    bool code; /* A line of a code block: drawn on the block background. */
     int indent;
 } message_row;
 typedef void (*message_media_measure)(void *context, const message_media *item, int available_width,
@@ -65,9 +77,17 @@ typedef struct {
     size_t index;
     bool mine;
 } message_reaction_region;
+/* Download button of a file card; index is the position in the message's
+ * "attachments" array. Coordinates follow message_reaction_region. */
+typedef struct {
+    int row, x, width;
+    size_t index;
+} message_file_region;
 typedef struct {
     message_reaction_region reactions[20];
     size_t reaction_count;
+    message_file_region *files;
+    size_t file_count;
     message_row *rows;
     size_t count, capacity;
     int height; /* Physical rows after wrapping image tiles. */
@@ -81,12 +101,33 @@ typedef struct {
     text_icon_resolver icon_resolver;
     text_icon_painter icon_painter;
     void *icon_context;
+    char **links; /* Owned addresses of the bare links in the text. */
+    size_t link_count;
 } message_blocks;
 void message_reaction_label(chat_assets *assets, const json_t *emoji, char *label, size_t capacity);
+/* "2.46 KB" style size shown in file cards. */
+void message_file_size_label(int64_t bytes, char *label, size_t capacity);
 uint64_t message_media_version(const json_t *entry);
 /* Adjacent messages can share a header only within the same channel and
- * author identity. Webhook display overrides remain distinct. */
+ * author identity, sent at most one hour apart. Webhook display overrides
+ * remain distinct. */
 bool message_same_author(const json_t *previous, const json_t *message);
+/* How the history shows messages: the display settings of the account on the
+ * active server tab. Process-wide, like the app mode. */
+typedef enum {
+    MESSAGE_DENSITY_COMPACT,
+    MESSAGE_DENSITY_NORMAL,
+    MESSAGE_DENSITY_COMFORTABLE
+} message_density;
+typedef struct {
+    message_density density;
+    bool timestamps, avatars;
+} message_display;
+message_display message_display_get(void);
+/* True when the display changed; cached layouts must then be rebuilt. */
+bool message_display_set(message_display display);
+/* Changes with every message_display_set that changed something. */
+uint64_t message_display_revision(void);
 bool message_blocks_build(message_blocks *out, json_t *message, const char *author,
                           const char *reply, int width, bool graphics);
 bool message_blocks_build_sized(message_blocks *out, json_t *message, const char *author,

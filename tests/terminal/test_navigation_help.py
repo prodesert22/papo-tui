@@ -70,6 +70,21 @@ class NavigationHelp(HistoryTerminal):
                 self.assertTrue(all(ch in ("q", "─") for ch in line[middle + 1 : right]))
         self.assertGreaterEqual(dividers, 2 if entries and t.screen.lines >= 24 else 1)
 
+    def test_keys_the_decoder_does_not_know_do_nothing(self):
+        # xterm's modified Page Up/Down, Home and End: ncurses numbers them
+        # from its key limit, where they once became Ctrl+S (Settings),
+        # Ctrl+N, Ctrl+Q, Ctrl+Backspace or an Alt arrow.
+        with ChannelPreferencesMock() as server:
+            t = self.open(server)
+            t.send("rascunho intacto")
+            self.wait(t, "rascunho intacto")
+            for key in ("\x1b[5;5~", "\x1b[6;5~", "\x1b[5;3~", "\x1b[1;3H", "\x1b[1;3F"):
+                t.send(key)
+                t.read(0.3)
+                self.assertNotIn("Perfil", self.screen(t))
+                self.assertIn("rascunho intacto", self.screen(t))
+                self.assertIn("Foco: Mensagem", self.screen(t))
+
     def test_context_filters_editor_history_channels_and_members(self):
         with ChannelPreferencesMock() as server:
             t = self.open(server)
@@ -84,12 +99,12 @@ class NavigationHelp(HistoryTerminal):
             self.help(t, "Histórico da conversa")
             self.assertIn("PgUp / PgDn", self.screen(t))
             self.assertNotIn("Ctrl+N", self.screen(t))
-            t.send("\x1b\x0b")
+            t.send("\x1b\ue00a")
             self.wait(t, "Foco: Seleção")
             self.help(t, "Seleção de mensagens")
             self.assertIn("r / e / E", self.screen(t))
             self.assertNotIn("PgUp / PgDn", self.screen(t))
-            t.send("\x1b\x0b\x1b")
+            t.send("\x1b\ue00a\x1b")
             self.wait(t, "Foco: Canais")
             self.help(t, "Lista de canais")
             self.assertIn("Ctrl+O", self.screen(t))
@@ -109,7 +124,8 @@ class NavigationHelp(HistoryTerminal):
             t = self.open(server)
             self.help(t, "Editor de mensagens")
             self.assert_table_grid(t)
-            t.send("\t\n")
+            # Search has focus first; the table, then the switch button follow.
+            t.send("\t\t\n")
             self.wait(t, "Ajuda global")
             self.assert_table_grid(t)
             self.assertIn("Ctrl+S", self.screen(t))
@@ -162,7 +178,11 @@ class NavigationHelp(HistoryTerminal):
             self.wait(t, "Identificar novamente")
             t.send("\x07")
             self.wait(t, "Editor de mensagens")
-            self.assertNotIn("Buscar:", self.screen(t))
+            # The query carries over and filters the contextual rows too.
+            self.wait(t, "Buscar: CtRl+Y")
+            self.wait(t, "Tentar novamente o último envio")
+            self.assertNotIn("Ctrl+A", self.screen(t))
+            self.assertNotIn("Identificar novamente", self.screen(t))
             t.send("\x1f")
             self.wait(t, "Identificar novamente")
             t.send("\x1b")
@@ -175,12 +195,52 @@ class NavigationHelp(HistoryTerminal):
             self.assertEqual(server.sent_messages, [])
             self.assertEqual(server.setting_calls, [])
 
+    def test_contextual_search_filters_only_the_focused_area(self):
+        with ChannelPreferencesMock() as server:
+            t = self.open(server)
+            t.send("Draft behind contextual search")
+            self.help(t, "Editor de mensagens")
+            self.wait(t, "Buscar:")
+            self.wait(t, "teclas ou função")
+            self.assertIn("Ctrl+O", self.screen(t))
+            t.send("ANEXAR")
+            wait_for_screen(
+                t,
+                lambda: "Ctrl+A" not in self.screen(t),
+                "Contextual search did not filter the table",
+            )
+            self.assertIn("Ctrl+O", self.screen(t))
+            self.assert_table_grid(t)
+            # Rows of other areas stay out of the contextual table.
+            t.send("\x15notificação")
+            self.wait(t, "Nenhum atalho encontrado.")
+            self.assert_table_grid(t, entries=False)
+            t.send("\x15\x1b[200~ANEXAR\x1b[201~")
+            self.wait(t, "Ctrl+O")
+            t.resize(14, 44)
+            self.wait(t, "Buscar: ANEXAR")
+            t.resize(40, 140)
+            t.send("\t\t\t\n")
+            wait_for_screen(
+                t,
+                lambda: "Ajuda do contexto" not in self.screen(t),
+                "Fechar did not close contextual help",
+            )
+            self.wait(t, "Draft behind contextual search")
+            self.assertNotIn("ANEXAR", self.screen(t))
+            self.help(t, "Editor de mensagens")
+            self.assertNotIn("ANEXAR", self.screen(t))
+            self.assertIn("Ctrl+A", self.screen(t))
+            t.send("\x1b")
+            self.wait(t, "Draft behind contextual search")
+            self.assertEqual(server.sent_messages, [])
+
     def test_help_blocks_background_commands_and_bracketed_paste(self):
         with ChannelPreferencesMock() as server:
             t = self.open(server)
             t.send("Protected draft")
             self.help(t, "Editor de mensagens")
-            t.send("\x13\x06\x02\x15\x04\x14\x0f\x05\x19\x0b")
+            t.send("\x13\x06\x02\x15\x04\x14\x0f\x05\x19\ue00a")
             self.wait(t, "Ajuda do contexto")
             t.send("\x1b[200~ignored\x07\x14\n\x1b[201~")
             self.wait(t, "Ajuda do contexto")
@@ -206,7 +266,7 @@ class NavigationHelp(HistoryTerminal):
             self.assertNotIn("Ajuda global", self.screen(t))
             t.send("\x1b")
             self.wait(t, "Conversar em #geral")
-            t.send("\x1b[<2;5;8M\x1b[<2;5;8m")
+            t.send("\x1b[<2;5;7M\x1b[<2;5;7m")
             self.wait(t, "Silenciar canal…")
             self.help(t, "Menu de contexto")
             t.send("\x1b")
@@ -242,6 +302,24 @@ class NavigationHelp(HistoryTerminal):
         t.send("\x11")
         wait_for_screen(t, lambda: t.process.poll() is not None, "Quit was blocked by help")
         self.assertEqual(t.process.returncode, 0)
+
+    def test_closing_help_on_login_clears_the_whole_modal(self):
+        t = self.terminal()
+        self.wait(t, "URL do servidor")
+        for close in ("\x1b", "\x07"):
+            self.help(t, "Login e cadastro")
+            t.send(close)
+            # The modal is wider and taller than the login card; none of it may remain.
+            wait_for_screen(
+                t,
+                lambda: (
+                    "Ajuda do contexto" not in self.screen(t)
+                    and "Combinação de teclas" not in self.screen(t)
+                    and "Função" not in self.screen(t)
+                ),
+                "Help modal remained behind the login card",
+            )
+            self.assertIn("URL do servidor", self.screen(t))
 
     def test_obsolete_function_keys_are_inert_and_footer_opens_context_help(self):
         with ChannelPreferencesMock() as server:

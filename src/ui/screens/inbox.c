@@ -1,10 +1,12 @@
 #include "ui/screens/inbox.h"
+#include "model/text/translation.h"
 #include "net/auth/session_time.h"
 #include "net/clock.h"
 #include "ui/components/button.h"
 #include "ui/components/mention_popup.h"
 #include "ui/components/theme.h"
 #include "ui/input/mouse.h"
+#include "ui/input/shortcuts.h"
 #include "ui/screens/message_browser.h"
 #include <glib.h>
 #include <stdint.h>
@@ -28,6 +30,8 @@ struct r8_modal {
     bool locating, location_started, location_failed;
     uint64_t location_frame;
     char destination_time[65], location_channel[37], location_message[37], location_time[65];
+    /* Notification time: an upper bound for the message, never its own time. */
+    char destination_hint[65], location_hint[65];
     char location_notice[192];
     size_t selected, first, detail_scroll;
     int focus, field_first;
@@ -116,7 +120,7 @@ void r8_modal_open(r8_modal *m, r8_modal_kind kind)
         message_browser_open(m->browser, kind == R8_PINNED);
         m->open = message_browser_is_open(m->browser);
     } else if (kind == R8_USERS)
-        history_users_refresh(m->h);
+        history_users_open(m->h);
     else if (kind == R8_NOTIFICATIONS)
         inbox_refresh(history_inbox(m->h));
 }
@@ -160,11 +164,11 @@ static const char *author(r8_modal *m, json_t *n, bool event)
         history_reference_request(m->h, s(n, "message_id"));
         json_t *reference = history_find_message(m->h, s(n, "message_id"));
         if (json_is_false(reference))
-            return "Mensagem não disponível";
+            return _("Mensagem não disponível");
         if (!json_is_object(reference))
             return history_reference_notice(m->h);
     }
-    return history_message_webhook(v) ? "Webhook" : "Autor ainda não carregado";
+    return history_message_webhook(v) ? _("Webhook") : _("Autor ainda não carregado");
 }
 static const char *channel_id(r8_modal *m, json_t *n, bool event)
 {
@@ -223,13 +227,13 @@ static int chronological(const void *a, const void *b)
 static void filter_label(r8_modal *m, char *label, size_t capacity)
 {
     json_t *c = channel(m, m->filter_channel);
-    snprintf(label, capacity, "Filtro: %s%s",
-             m->conversation_filter == 0               ? "Todos"
-             : m->conversation_filter == 1             ? "Canais"
-             : m->conversation_filter == 2             ? "DMs"
+    snprintf(label, capacity, _("Filtro: %s%s"),
+             m->conversation_filter == 0               ? _("Todos")
+             : m->conversation_filter == 1             ? _("Canais")
+             : m->conversation_filter == 2             ? _("DMs")
              : json_is_true(json_object_get(c, "_dm")) ? "DM: "
                                                        : "# ",
-             m->conversation_filter == 3 ? (c ? s(c, "name") : "indisponível") : "");
+             m->conversation_filter == 3 ? (c ? s(c, "name") : _("indisponível")) : "");
 }
 static int name_button_column(const char *label, int width)
 {
@@ -310,11 +314,13 @@ static void update(r8_modal *m)
         char query[TEXT_UTF8_BYTES];
         text_encode(&m->filter, query);
         m->count = 0;
-        size_t persisted = inbox_notification_count(b), total = persisted + inbox_event_count(b);
-        for (size_t i = 0; i < total && m->count < G_N_ELEMENTS(m->rows); ++i) {
-            bool event = i >= persisted;
-            json_t *n =
-                event ? inbox_notification_event(b, i - persisted) : inbox_notification(b, i);
+        /* Only the server's records, mentions and replies, are listed; a live
+         * event shows here once its record arrives. Ephemeral events from a
+         * channel set to "all" are desktop alerts only and never listed. */
+        for (size_t i = 0; i < inbox_notification_count(b) && m->count < G_N_ELEMENTS(m->rows);
+             ++i) {
+            bool event = false;
+            json_t *n = inbox_notification(b, i);
             const char *id = channel_id(m, n, event);
             json_t *c = channel(m, id);
             bool dm = json_is_true(json_object_get(c, "_dm"));
@@ -349,7 +355,7 @@ static void update(r8_modal *m)
         m->count = 0;
         for (size_t i = 0; i < history_user_count(m->h) && m->count < 10000; ++i) {
             json_t *u = history_user(m->h, i);
-            if (!strcmp(s(u, "id"), auth_user_id(m->auth)) ||
+            if (!u || !strcmp(s(u, "id"), auth_user_id(m->auth)) ||
                 json_is_true(json_object_get(u, "banned")))
                 continue;
             if (!*query || mention_name_matches(s(u, "username"), query) ||
@@ -399,6 +405,7 @@ static void begin_location(r8_modal *m)
     snprintf(m->location_channel, sizeof(m->location_channel), "%s", m->destination);
     snprintf(m->location_message, sizeof(m->location_message), "%s", m->destination_message);
     snprintf(m->location_time, sizeof(m->location_time), "%s", m->destination_time);
+    snprintf(m->location_hint, sizeof(m->location_hint), "%s", m->destination_hint);
 }
 static void activate(r8_modal *m)
 {
@@ -409,9 +416,10 @@ static void activate(r8_modal *m)
         bool desktop = m->config->desktop_notifications, preview = m->config->notification_preview;
         if (m->focus == 0)
             desktop = !desktop;
-        else
+        else if (m->focus == 1)
             preview = !preview;
-        if (!profiles_set_notifications(m->config, desktop, preview))
+        if (m->focus == 2 ? !profiles_set_sounds(m->config, !m->config->notification_sounds)
+                          : !profiles_set_notifications(m->config, desktop, preview))
             snprintf(m->notice, sizeof(m->notice), "%s", m->config->message);
         else
             m->notice[0] = 0;
@@ -427,13 +435,16 @@ static void activate(r8_modal *m)
              * observed message's own timestamp as a cursor hint. */
             snprintf(m->destination_time, sizeof(m->destination_time), "%s",
                      s(message(m, n), "created_at"));
+            /* The server creates a notification after its message, so the
+             * notification time bounds an otherwise unknown message time. */
+            snprintf(m->destination_hint, sizeof(m->destination_hint), "%s", s(n, "created_at"));
             if (*m->destination_message)
                 begin_location(m);
             else
                 r8_modal_close(m);
         } else
             snprintf(m->notice, sizeof(m->notice),
-                     "Destino ainda indisponível. Ctrl+R: atualizar.");
+                     K_("Destino ainda indisponível. {k1:app.refresh}: atualizar."));
     } else if (m->kind == R8_USERS) {
         json_t *u = m->count ? history_user(m->h, m->users[m->selected]) : NULL;
         if (u && inbox_open_dm(b, s(u, "id")))
@@ -567,13 +578,14 @@ bool r8_modal_key(r8_modal *m, int type, uint32_t key)
             inbox_cancel_open(history_inbox(m->h));
             m->locating = m->location_started = m->location_failed = false;
             r8_modal_destination_clear(m);
-        } else if (m->location_failed &&
-                   ((type == OK && (key == '\n' || key == '\r' || key == 18)) ||
-                    (type == KEY_CODE_YES && key == KEY_ENTER))) {
+        } else if (m->location_failed && ((type == OK && (key == '\n' || key == '\r')) ||
+                                          shortcut_is(type, key, KEYMAP_REFRESH) ||
+                                          (type == KEY_CODE_YES && key == KEY_ENTER))) {
             snprintf(m->destination, sizeof(m->destination), "%s", m->location_channel);
             snprintf(m->destination_message, sizeof(m->destination_message), "%s",
                      m->location_message);
             snprintf(m->destination_time, sizeof(m->destination_time), "%s", m->location_time);
+            snprintf(m->destination_hint, sizeof(m->destination_hint), "%s", m->location_hint);
             begin_location(m);
         }
         return true;
@@ -587,6 +599,7 @@ bool r8_modal_key(r8_modal *m, int type, uint32_t key)
                      message_browser_destination_message(m->browser));
             snprintf(m->destination_time, sizeof(m->destination_time), "%s",
                      message_browser_destination_time(m->browser));
+            m->destination_hint[0] = 0;
             message_browser_destination_clear(m->browser);
             begin_location(m);
         }
@@ -615,7 +628,7 @@ bool r8_modal_key(r8_modal *m, int type, uint32_t key)
             r8_modal_close(m);
         return true;
     }
-    if (type == OK && key == 18) {
+    if (shortcut_is(type, key, KEYMAP_REFRESH)) {
         inbox_retry(history_inbox(m->h));
         if (m->kind == R8_USERS)
             history_users_refresh(m->h);
@@ -663,8 +676,8 @@ bool r8_modal_key(r8_modal *m, int type, uint32_t key)
                 cycle_filter(m, false);
             else
                 activate(m);
-        } else if (m->prefs && (y == 3 || y == 5)) {
-            m->focus = y == 3 ? 0 : 1;
+        } else if (m->prefs && (y == 3 || y == 5 || y == 7)) {
+            m->focus = (y - 3) / 2;
             activate(m);
         } else if (m->detail && y == getmaxy(m->window) - 4)
             activate(m);
@@ -691,7 +704,7 @@ bool r8_modal_key(r8_modal *m, int type, uint32_t key)
                     break;
                 }
         } else {
-            int n = m->prefs ? 2 : 1;
+            int n = m->prefs ? 3 : 1;
             m->focus = (m->focus + (type == OK ? 1 : n - 1)) % n;
         }
         return true;
@@ -710,8 +723,10 @@ bool r8_modal_key(r8_modal *m, int type, uint32_t key)
         return true;
     }
     if (m->prefs) {
-        if (type == KEY_CODE_YES && (key == KEY_UP || key == KEY_DOWN))
-            m->focus = key == KEY_UP ? 0 : 1;
+        if (type == KEY_CODE_YES && key == KEY_UP && m->focus > 0)
+            --m->focus;
+        else if (type == KEY_CODE_YES && key == KEY_DOWN && m->focus < 2)
+            ++m->focus;
         return true;
     }
     if (m->kind == R8_NOTIFICATIONS && type == KEY_CODE_YES &&
@@ -792,11 +807,11 @@ bool r8_modal_key(r8_modal *m, int type, uint32_t key)
 static void choices_draw(r8_modal *m, WINDOW *w, int width, int height)
 {
     wattrset(w, COLOR_PAIR(m->choice_focus == 0 ? THEME_FOCUSED : THEME_PANEL));
-    text_label(w, 2, 2, 6, "Nome: ");
+    text_label(w, 2, 2, 6, _("Nome: "));
     text_draw_field(w, &m->choice_query, &m->choice_field_first, 2, 8, width - 10, false);
-    button_draw(w, 3, 2, width / 2 - 3, "[Canais]",
+    button_draw(w, 3, 2, width / 2 - 3, _("[Canais]"),
                 m->choice_kind == 1 ? BUTTON_SELECTED : BUTTON_NORMAL, BUTTON_PANEL);
-    button_draw(w, 3, width / 2, width - width / 2 - 2, "[DMs]",
+    button_draw(w, 3, width / 2, width - width / 2 - 2, _("[DMs]"),
                 m->choice_kind == 2 ? BUTTON_SELECTED : BUTTON_NORMAL, BUTTON_PANEL);
     int rows = height - 9;
     if (m->choice_selected < m->choice_first)
@@ -828,15 +843,17 @@ static void choices_draw(r8_modal *m, WINDOW *w, int width, int height)
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
     if (!m->choice_count)
         text_label(w, 4, 2, width - 4,
-                   m->choice_kind == 2 ? "Nenhuma DM encontrada." : "Nenhum canal encontrado.");
+                   m->choice_kind == 2 ? _("Nenhuma DM encontrada.")
+                                       : _("Nenhum canal encontrado."));
     char total[96];
     snprintf(total, sizeof(total), "%zu %s", m->choice_count,
-             m->choice_kind == 2    ? (m->choice_count == 1 ? "DM encontrada" : "DMs encontradas")
-             : m->choice_count == 1 ? "canal encontrado"
-                                    : "canais encontrados");
+             m->choice_kind == 2
+                 ? (m->choice_count == 1 ? _("DM encontrada") : _("DMs encontradas"))
+             : m->choice_count == 1 ? _("canal encontrado")
+                                    : _("canais encontrados"));
     text_label(w, height - 5, 2, width - 4, total);
     button_draw(w, height - 4, 2, width - 4,
-                m->choice_kind == 2 ? "[Todas as DMs]" : "[Todos os canais]",
+                m->choice_kind == 2 ? _("[Todas as DMs]") : _("[Todos os canais]"),
                 m->choice_focus == 2 ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
 }
 WINDOW *r8_modal_draw(r8_modal *m)
@@ -867,28 +884,27 @@ WINDOW *r8_modal_draw(r8_modal *m)
     box(w, 0, 0);
     if (m->locating) {
         char loading[192];
-        static const char *frames[] = {"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"};
-        snprintf(loading, sizeof(loading), "%s Localizando mensagem…",
-                 frames[m->location_frame % G_N_ELEMENTS(frames)]);
+        snprintf(loading, sizeof(loading), _("%s Localizando mensagem…"),
+                 theme_spinner_frame(m->location_frame));
         wattrset(w, COLOR_PAIR(THEME_PANEL_ACCENT) | A_BOLD);
-        text_label(w, 1, 2, width - 4, "Ir para mensagem");
+        text_label(w, 1, 2, width - 4, _("Ir para mensagem"));
         text_label(w, height / 2 - 1, 2, width - 4,
                    m->location_failed ? m->location_notice : loading);
         wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
         text_label(w, height / 2 + 1, 2, width - 4,
-                   m->location_failed ? "Enter: tentar novamente"
-                                      : "Buscando no histórico da conversa");
-        text_label(w, height - 2, 2, width - 4, "Esc: voltar");
+                   m->location_failed ? _("Enter: tentar novamente")
+                                      : _("Buscando no histórico da conversa"));
+        text_label(w, height - 2, 2, width - 4, _("Esc: voltar"));
         wnoutrefresh(w);
         return w;
     }
     update(m);
     const char *title = m->choosing_conversation
-                            ? (m->choice_kind == 2 ? "Selecionar DM" : "Selecionar canal")
-                        : m->kind == R8_USERS ? "Nova DM"
-                        : m->prefs            ? "Preferências"
-                        : m->detail           ? "Detalhes da notificação"
-                                              : "Notificações";
+                            ? (m->choice_kind == 2 ? _("Selecionar DM") : _("Selecionar canal"))
+                        : m->kind == R8_USERS ? _("Nova DM")
+                        : m->prefs            ? _("Preferências")
+                        : m->detail           ? _("Detalhes da notificação")
+                                              : _("Notificações");
     wattrset(w, COLOR_PAIR(THEME_PANEL_ACCENT) | A_BOLD);
     text_label(w, 1, 2, width - 4, title);
     wattrset(w, COLOR_PAIR(THEME_PANEL));
@@ -896,13 +912,40 @@ WINDOW *r8_modal_draw(r8_modal *m)
         choices_draw(m, w, width, height);
     } else if (m->prefs) {
         button_draw(w, 3, 2, width - 4,
-                    m->config && m->config->desktop_notifications ? "[x] Avisos no desktop"
-                                                                  : "[ ] Avisos no desktop",
+                    m->config && m->config->desktop_notifications ? _("[x] Avisos no desktop")
+                                                                  : _("[ ] Avisos no desktop"),
                     m->focus == 0 ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
         button_draw(w, 5, 2, width - 4,
-                    m->config && m->config->notification_preview ? "[x] Mostrar prévia"
-                                                                 : "[ ] Mostrar prévia",
+                    m->config && m->config->notification_preview ? _("[x] Mostrar prévia")
+                                                                 : _("[ ] Mostrar prévia"),
                     m->focus == 1 ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
+        button_draw(w, 7, 2, width - 4,
+                    m->config && m->config->notification_sounds ? _("[x] Sons neste aparelho")
+                                                                : _("[ ] Sons neste aparelho"),
+                    m->focus == 2 ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
+        /* What the focused switch does, then where the other settings live.
+         * Rows stop above the notice and hints at the bottom. */
+        static const char *const help[3] = {
+            N_("Avisos no desktop: mostra um aviso do sistema quando chega uma notificação."),
+            N_("Mostrar prévia: inclui o texto da mensagem no aviso do sistema."),
+            N_("Sons neste aparelho: toca os sons de notificação e de chamada de voz."),
+        };
+        int rows = height - 12;
+        text_buffer text;
+        text_layout layout;
+        char about[640];
+        snprintf(
+            about, sizeof(about),
+            K_("%s Estas opções valem só neste computador, para todos os servidores. Como cada "
+               "conta é avisada: {k1:conversation.settings} → Notificações. Quais mensagens "
+               "avisam: menu do canal "
+               "→ Notificações…"),
+            _(help[m->focus >= 0 && m->focus < 3 ? m->focus : 0]));
+        if (rows > 0 && text_decode(&text, about)) {
+            wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
+            text_measure_words(&text, width - 4, &layout);
+            text_draw(w, &text, &layout, 0, rows, 9, 2);
+        }
     } else if (m->detail) {
         bool event;
         json_t *n = detail(m, &event);
@@ -912,32 +955,33 @@ WINDOW *r8_modal_draw(r8_modal *m)
         text_buffer content;
         text_layout layout;
         text_decode(&content,
-                    n ? s(n, "message_content") : "Notificação indisponível. Atualize a lista.");
+                    n ? s(n, "message_content") : _("Notificação indisponível. Atualize a lista."));
         text_mentions(&content, history_mention_name, m->h);
         text_measure(&content, width - 4, &layout);
         size_t max = layout.rows > height - 8 ? (size_t)(layout.rows - (height - 8)) : 0;
         if (m->detail_scroll > max)
             m->detail_scroll = max;
         text_draw(w, &content, &layout, (int)m->detail_scroll, height - 8, 4, 2);
-        button_draw(w, height - 4, 2, width - 4, "[Abrir conversa]", BUTTON_FOCUSED, BUTTON_PANEL);
+        button_draw(w, height - 4, 2, width - 4, _("[Abrir conversa]"), BUTTON_FOCUSED,
+                    BUTTON_PANEL);
     } else {
         if (m->kind == R8_USERS)
             text_draw_field(w, &m->filter, &m->field_first, 2, 2, width - 4, false);
         else {
             wattrset(w, COLOR_PAIR(m->focus == 3 ? THEME_FOCUSED : THEME_PANEL));
-            text_label(w, 2, 2, 8, "Buscar: ");
+            text_label(w, 2, 2, 8, _("Buscar: "));
             text_draw_field(w, &m->filter, &m->field_first, 2, 10, width - 12, false);
             char label[2200];
             filter_label(m, label, sizeof(label));
             int name_x = name_button_column(label, width), date_x = date_button_column(width);
             button_draw(w, 3, 2, name_x - 3, label, m->focus == 4 ? BUTTON_FOCUSED : BUTTON_NORMAL,
                         BUTTON_PANEL);
-            button_draw(w, 3, name_x, 6, "[Nome]", m->focus == 6 ? BUTTON_FOCUSED : BUTTON_NORMAL,
-                        BUTTON_PANEL);
+            button_draw(w, 3, name_x, 6, _("[Nome]"),
+                        m->focus == 6 ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
             button_draw(w, 3, date_x, width - date_x - 2,
-                        width < 60        ? (m->oldest_first ? "Antigas ↑" : "Recentes ↓")
-                        : m->oldest_first ? "Data: antigas ↑"
-                                          : "Data: recentes ↓",
+                        width < 60        ? (m->oldest_first ? _("Antigas ↑") : _("Recentes ↓"))
+                        : m->oldest_first ? _("Data: antigas ↑")
+                                          : _("Data: recentes ↓"),
                         m->focus == 5 ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
         }
         int rows = height - (m->kind == R8_NOTIFICATIONS ? 10 : 9);
@@ -971,7 +1015,8 @@ WINDOW *r8_modal_draw(r8_modal *m)
                 char content[TEXT_UTF8_BYTES];
                 projected(m, s(v, "message_content"), content);
                 const char *stamp = timestamp(m, &m->rows[i]);
-                char date[32] = "sem data";
+                char date[32];
+                snprintf(date, sizeof(date), "%s", _("sem data"));
                 GDateTime *time = g_date_time_new_from_iso8601(stamp, NULL);
                 if (time) {
                     GDateTime *local = g_date_time_to_local(time);
@@ -985,12 +1030,12 @@ WINDOW *r8_modal_draw(r8_modal *m)
                 }
                 json_t *c = channel(m, channel_id(m, v, event));
                 snprintf(label, sizeof(label), "%s%s · %s · %s%s · %s",
-                         event                                      ? "Aviso · "
+                         event                                      ? _("Aviso · ")
                          : json_is_true(json_object_get(v, "read")) ? ""
                                                                     : "* ",
                          author(m, v, event), content,
                          json_is_true(json_object_get(c, "_dm")) ? "DM: " : "# ",
-                         c ? s(c, "name") : "destino indisponível", date);
+                         c ? s(c, "name") : _("destino indisponível"), date);
             }
             int pair = i == m->selected && m->focus == 0 ? THEME_FOCUSED : THEME_PANEL;
             wattrset(w, COLOR_PAIR(pair));
@@ -1003,17 +1048,17 @@ WINDOW *r8_modal_draw(r8_modal *m)
         wattrset(w, COLOR_PAIR(THEME_PANEL));
         if (!m->count)
             text_label(w, 4, 2, width - 4,
-                       m->kind == R8_USERS ? "Nenhum usuário disponível neste filtro."
-                                           : "Nenhuma notificação disponível.");
+                       m->kind == R8_USERS ? _("Nenhum usuário disponível neste filtro.")
+                                           : _("Nenhuma notificação disponível."));
         if (m->kind == R8_NOTIFICATIONS) {
             char total[128];
-            snprintf(total, sizeof(total), "%zu resultados · %zu não lidas conhecidas%s", m->count,
-                     inbox_unread(history_inbox(m->h)),
-                     inbox_has_more(history_inbox(m->h)) ? " · há mais páginas" : "");
+            snprintf(total, sizeof(total), _("%zu resultados · %zu não lidas conhecidas%s"),
+                     m->count, inbox_unread(history_inbox(m->h)),
+                     inbox_has_more(history_inbox(m->h)) ? _(" · há mais páginas") : "");
             text_label(w, height - 5, 2, width - 4, total);
-            button_draw(w, height - 4, 2, 17, "[Preferências]",
+            button_draw(w, height - 4, 2, 17, _("[Preferências]"),
                         m->focus == 1 ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
-            button_draw(w, height - 4, 21, width - 23, "[Mais antigas]",
+            button_draw(w, height - 4, 21, width - 23, _("[Mais antigas]"),
                         m->focus == 2 ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
         }
     }
@@ -1023,11 +1068,12 @@ WINDOW *r8_modal_draw(r8_modal *m)
                                                : inbox_notice(history_inbox(m->h));
     text_label(w, height - 3, 2, width - 4, notice);
     text_label(w, height - 2, 2, width - 4,
-               m->choosing_conversation ? "Digite buscar · ↑↓ escolher · Enter aplicar · Esc voltar"
+               m->choosing_conversation
+                   ? _("Digite buscar · ↑↓ escolher · Enter aplicar · Esc voltar")
                : m->kind == R8_NOTIFICATIONS && !m->detail && !m->prefs
-                   ? (m->focus == 4 ? "←→ filtro · Enter buscar nome · ↑ busca · ↓ lista · Esc"
-                                    : "↑↓ lista · Digite buscar · Tab ações · ←→ filtro · Esc")
-                   : "↑↓ escolher · Enter abrir · Ctrl+R tentar · Esc voltar");
+                   ? (m->focus == 4 ? _("←→ filtro · Enter buscar nome · ↑ busca · ↓ lista · Esc")
+                                    : _("↑↓ lista · Digite buscar · Tab ações · ←→ filtro · Esc"))
+                   : K_("↑↓ escolher · Enter abrir · {k1:app.refresh} tentar · Esc voltar"));
     wnoutrefresh(w);
     return w;
 }
@@ -1042,6 +1088,10 @@ const char *r8_modal_destination_message(const r8_modal *m)
 const char *r8_modal_destination_time(const r8_modal *m)
 {
     return m->destination_time;
+}
+const char *r8_modal_destination_hint(const r8_modal *m)
+{
+    return m->destination_hint;
 }
 bool r8_modal_locating(const r8_modal *m)
 {
@@ -1102,10 +1152,20 @@ bool r8_modal_cursor(r8_modal *m)
     setsyx(getbegy(m->window) + 2, getbegx(m->window) + column);
     return true;
 }
+void r8_modal_open_target(r8_modal *m, const char *channel, const char *message, const char *time)
+{
+    if (!m || !history_uuid(channel))
+        return;
+    snprintf(m->destination, sizeof(m->destination), "%s", channel);
+    snprintf(m->destination_message, sizeof(m->destination_message), "%s",
+             history_uuid(message) ? message : "");
+    snprintf(m->destination_time, sizeof(m->destination_time), "%s", time ? time : "");
+    m->destination_hint[0] = 0;
+}
 void r8_modal_destination_clear(r8_modal *m)
 {
     m->destination[0] = 0;
     m->destination_message[0] = 0;
-    m->destination_time[0] = 0;
+    m->destination_time[0] = m->destination_hint[0] = 0;
     message_browser_destination_clear(m->browser);
 }

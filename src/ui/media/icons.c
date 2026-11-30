@@ -51,17 +51,7 @@ static uint64_t hash(const char *s)
 }
 static uint32_t background(int pair)
 {
-    if (pair == THEME_PANEL_ACTIVE)
-        return 0x302419;
-    if (pair == THEME_FOCUS_AREA || pair == THEME_FOCUS_MUTED || pair == THEME_PROFILE_BUTTON_FOCUS)
-        return 0x1d2026;
-    if (pair == THEME_HISTORY_AREA || pair == THEME_HISTORY_ACCENT || pair == THEME_HISTORY_MUTED)
-        return 0x15171b;
-    if (pair == THEME_EMBED_AREA || pair == THEME_EMBED_ACCENT || pair == THEME_EMBED_MUTED)
-        return 0x1d2026;
-    if (pair == THEME_TEXT_SELECTION)
-        return 0xffb347;
-    return 0x15181e;
+    return theme_background_rgb(pair);
 }
 bool icons_render_unicode(const char *text, int width, int height, uint32_t bg,
                           graphics_terminal terminal, uint32_t id, graphics_image *image)
@@ -211,6 +201,9 @@ size_t icons_resolve(void *context, const uint32_t *text, size_t length, size_t 
         v->font = app_mode_get() == APP_MODE_NORMAL;
     if (app_mode_get() == APP_MODE_ULTRALIGHT)
         return 0;
+    /* Emojis nas mensagens: Nomes keeps :name: and Unicode emoji as text. */
+    if (theme_emoji_names() && !theme_linux_console())
+        return 0;
     if (!v || at >= length)
         return 0;
     if (text[at] == ':' && !icons_literal(text, at)) {
@@ -240,6 +233,27 @@ size_t icons_resolve(void *context, const uint32_t *text, size_t length, size_t 
     /* Catalogue pointers are stable; avoid exposing a second sequence table. */
     *icon = (uint32_t)(emoji_catalog_index(e) + 1);
     return consumed;
+}
+bool icons_text(icon_view *v, uint32_t icon, char *out, size_t size)
+{
+    if (!out || !size)
+        return false;
+    *out = 0;
+    int written = -1;
+    if (icon & ICON_CUSTOM) {
+        const server_emoji *e = v ? chat_assets_emoji(v->assets, (icon & ~ICON_CUSTOM) - 1) : NULL;
+        if (e)
+            written = snprintf(out, size, ":%s:", e->name);
+    } else if (icon) {
+        const unicode_emoji *e = emoji_catalog_get(icon - 1);
+        if (e && e->text)
+            written = snprintf(out, size, "%s", e->text);
+    }
+    if (written < 0 || (size_t)written >= size) {
+        *out = 0;
+        return false;
+    }
+    return true;
 }
 static occurrence *occurrence_slot(icon_view *v, uint64_t key)
 {
@@ -321,13 +335,16 @@ static bool offer(icon_view *v, media_resource *resource, image_decode_request r
         .navigation = !strncmp(v->scope, "notification:", 13),
         .editor = !strncmp(v->scope, "editor:", 7) || !strcmp(v->scope, "emoji-button"),
         .overlay = !strcmp(v->scope, "emoji-picker") || !strcmp(v->scope, "emoji-popup") ||
-                   !strcmp(v->scope, "reaction-users")};
-    p->overlay |= !strncmp(v->scope, "member:", 7);
+                   !strcmp(v->scope, "reaction-users") || !strcmp(v->scope, "server-settings")};
+    /* The profile card and the Perfil preview lie over the cut they make. */
+    p->overlay |= !strncmp(v->scope, "member:", 7) || !strncmp(v->scope, "settings:", 9);
     p->layer = p->overlay ? media_cache_overlay_count(v->store) : 0;
     memcpy(p->fragments, slot->fragments, sizeof(p->fragments));
     uint64_t now = 0;
     net_now_ms(&now);
-    return media_resource_image(resource, false, request, now) != NULL;
+    /* A previous variant keeps being painted while this one encodes. */
+    return media_resource_image(resource, false, request, now) ||
+           media_resource_fallback_image(resource, request);
 }
 bool icons_notification(icon_view *v, WINDOW *w, int y, int x, int columns, size_t count, int pair)
 {
@@ -342,10 +359,7 @@ bool icons_notification(icon_view *v, WINDOW *w, int y, int x, int columns, size
         snprintf(label, sizeof(label), "●");
     snprintf(scope, sizeof(scope), "notification:%d:%d", getbegy(w) + y, getbegx(w) + x);
     icons_scope(v, scope, 0);
-    uint32_t bg = pair == THEME_NOTIFICATION_BUTTON_FOCUS ? 0x50381f
-                  : pair == THEME_NOTIFICATION_SELECTED   ? 0x302419
-                  : pair == THEME_NOTIFICATION_FOCUS      ? 0x1d2026
-                                                          : 0;
+    uint32_t bg = background(pair);
     image_decode_request request = {.width = columns * terminal.cell_width,
                                     .height = terminal.cell_height,
                                     .terminal = terminal,
@@ -452,8 +466,10 @@ static const graphics_image *placement_image(icon_placement *p, uint64_t now)
     const graphics_image *image = media_resource_image(p->resource, false, p->request, now);
     return image ? image : media_resource_fallback_image(p->resource, p->request);
 }
-bool icons_poll(icon_view *v)
+bool icons_poll(icon_view *v, bool *appeared)
 {
+    if (appeared)
+        *appeared = false;
     if (!v)
         return false;
     uint64_t now = 0;
@@ -462,6 +478,9 @@ bool icons_poll(icon_view *v)
     for (size_t i = 0; i < v->placement_count; ++i) {
         const graphics_image *image = placement_image(&v->placements[i], now);
         changed |= image && image->revision != v->placements[i].revision;
+        /* Never presented: its cells still hold the text drawn in its place. */
+        if (appeared && image && !v->placements[i].revision)
+            *appeared = true;
     }
     return changed;
 }
@@ -488,6 +507,16 @@ void icons_prepare(icon_view *v)
     }
 }
 
+int icons_banner_rows(int columns, int limit)
+{
+    graphics_terminal terminal = graphics_terminal_get();
+    int cell_width = terminal.cell_width > 0 ? terminal.cell_width : 8;
+    int cell_height = terminal.cell_height > 0 ? terminal.cell_height : 16;
+    /* Height of the band in pixels is its width times 6/17, rounded to rows. */
+    long height = (long)MAX(columns, 0) * cell_width * 6 / 17;
+    long rows = (height + cell_height / 2) / cell_height;
+    return (int)CLAMP(rows, 2, MAX(2, limit));
+}
 bool icons_member_picture(icon_view *v, const char *id, bool banner, const char *scope, int y,
                           int x, int columns, int rows, int pair)
 {
@@ -514,8 +543,71 @@ bool icons_member_picture(icon_view *v, const char *id, bool banner, const char 
                                     .terminal = terminal,
                                     .center = true,
                                     .matte = true,
+                                    /* A banner fills its band, cropped at the center. */
+                                    .cover = banner,
                                     .background = background(pair),
                                     .max_side = 2048};
     icons_scope(v, scope, 0);
     return offer(v, resource, request, y, x, 0, 0, 0);
+}
+static bool picture_request(icon_view *v, media_resource *resource, int columns, int rows, int pair,
+                            bool stretch, image_decode_request *request)
+{
+    graphics_terminal terminal = graphics_terminal_get();
+    if (!v || !resource || !terminal.supported || app_mode_get() == APP_MODE_ULTRALIGHT ||
+        terminal.cell_width < 1 || terminal.cell_height < 1 || columns < 1 || rows < 1)
+        return false;
+    *request = (image_decode_request){.width = columns * terminal.cell_width,
+                                      .height = rows * terminal.cell_height,
+                                      .terminal = terminal,
+                                      .center = true,
+                                      .matte = true,
+                                      .background = background(pair),
+                                      .max_side = 4096,
+                                      .stretch = stretch};
+    return true;
+}
+bool icons_resource_picture(icon_view *v, media_resource *resource, const char *scope, int y, int x,
+                            int columns, int rows, int pair, bool stretch)
+{
+    image_decode_request request;
+    if (!picture_request(v, resource, columns, rows, pair, stretch, &request))
+        return false;
+    /* The caller keeps its reference; the placement takes one for the frame. */
+    media_resource_ref(resource);
+    icons_scope(v, scope, 0);
+    return offer(v, resource, request, y, x, 0, 0, 0);
+}
+bool icons_resource_prepare(icon_view *v, media_resource *resource, int columns, int rows, int pair,
+                            bool stretch)
+{
+    image_decode_request request;
+    if (!picture_request(v, resource, columns, rows, pair, stretch, &request))
+        return false;
+    uint64_t now = 0;
+    net_now_ms(&now);
+    media_resource_use_image(resource, false, false);
+    return media_resource_image(resource, false, request, now) != NULL;
+}
+bool icons_url_picture(icon_view *v, WINDOW *w, const char *url, const char *scope, size_t slot,
+                       int y, int x, int columns, int rows, int pair)
+{
+    graphics_terminal terminal = graphics_terminal_get();
+    if (!v || !w || !v->store || !url || !terminal.supported ||
+        app_mode_get() == APP_MODE_ULTRALIGHT || terminal.cell_width < 1 ||
+        terminal.cell_height < 1 || columns < 1 || rows < 1)
+        return false;
+    media_resource *resource = media_cache_acquire_url(v->store, url, 0);
+    if (!resource)
+        return false;
+    media_resource_cache_for_session(resource);
+    image_decode_request request = {.width = columns * terminal.cell_width,
+                                    .height = rows * terminal.cell_height,
+                                    .terminal = terminal,
+                                    .center = true,
+                                    .matte = true,
+                                    .background = background(pair),
+                                    .max_side = 1024};
+    icons_scope(v, scope, 0);
+    return offer(v, resource, request, getbegy(w) + y, getbegx(w) + x, 0, 0, slot);
 }

@@ -51,6 +51,16 @@ typedef struct graphics_image {
 #define GRAPHICS_PROBE_ID 1347440639U
 /* Only the main thread probes, consumes replies or writes the terminal. */
 void graphics_terminal_probe(void);
+typedef enum {
+    GRAPHICS_CAPABILITY_UNKNOWN,
+    GRAPHICS_CAPABILITY_AVAILABLE,
+    GRAPHICS_CAPABILITY_MISSING
+} graphics_capability;
+/* Whether the terminal offers Kitty, Sixel or iTerm2 graphics. Missing means
+ * a Linux console or dumb terminal, or a terminal that answered the probe
+ * without any of them; the answer then stays for the process and withdraws
+ * the Normal mode. Unknown while the terminal has not answered. */
+graphics_capability graphics_terminal_capability(void);
 int graphics_terminal_input(uint32_t *key);
 graphics_terminal graphics_terminal_get(void);
 bool graphics_terminal_reply(graphics_terminal *terminal, const char *reply);
@@ -64,6 +74,12 @@ bool graphics_image_encode_id(const unsigned char *pixels, int width, int height
 bool graphics_image_encode_region_id(const unsigned char *pixels, int width, int height, int top,
                                      int bottom, int left, int right, graphics_terminal terminal,
                                      uint32_t id, graphics_image *image);
+/* Unassociated RGBA8888 for terminals that composite alpha themselves (Kitty,
+ * iTerm2); false for other protocols, which need pixels blended into RGB. The
+ * crop and preview arguments follow the region and preview encoders. */
+bool graphics_image_encode_rgba(const unsigned char *rgba, int width, int height, int top,
+                                int bottom, int left, int right, bool preview,
+                                graphics_terminal terminal, uint32_t id, graphics_image *image);
 /* Pre-encode the small inline preview crops in the worker. */
 bool graphics_image_encode_preview(const unsigned char *pixels, int width, int height,
                                    graphics_terminal terminal, uint32_t id, graphics_image *image);
@@ -80,6 +96,8 @@ void graphics_image_place_id(const graphics_image *image, uint32_t placement_id,
 void graphics_image_place(const graphics_image *image, int y, int x, int top, int bottom);
 /* Kitty scales the source raster to its display cell rectangle. */
 void graphics_image_place_scaled(const graphics_image *image, int y, int x);
+void graphics_image_place_scaled_id(const graphics_image *image, uint32_t placement_id, int y,
+                                    int x);
 /* Prepare after window composition, before doupdate; flush afterwards. */
 /* Stable occurrence ID allows one encoded image at multiple locations. */
 void graphics_frame_prepare(void);

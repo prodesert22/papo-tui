@@ -4,9 +4,12 @@
 #include "model/notifications/inbox.h"
 #include "model/text/mentions.h"
 #include "net/auth/client.h"
+#include "net/voice/client.h"
 
 #define HISTORY_CHANNEL_LIMIT 500
 #define HISTORY_MESSAGE_LIMIT 1000
+/* Messages per history request; the server answers 30 when limit is absent. */
+#define HISTORY_PAGE_LIMIT 100
 #define HISTORY_BYTE_LIMIT (4U * 1024U * 1024U)
 
 typedef struct history history;
@@ -16,11 +19,12 @@ typedef enum {
     HISTORY_NOTICE_MUTATION,
     HISTORY_NOTICE_COUNT
 } history_notice_kind;
-/* Owns all JSON models; borrows the auth client. One active conversation, no
- * inactive history cache. Returned objects/strings are borrowed until poll,
- * event, confirmation, selection, reload or destroy. Callers retain anchors
- * by UUID, not pointer. */
+/* Owns all JSON models; borrows the auth client. One active conversation;
+ * recently shown ones are kept in a bounded cache while realtime is connected.
+ * Returned objects/strings are borrowed until poll, event, confirmation,
+ * selection, reload or destroy. Callers retain anchors by UUID, not pointer. */
 history *history_create(auth_client *auth);
+voice_client *history_voice(history *h); /* Borrowed, owned by this instance's model. */
 /* Valid live embed updates also invalidate media in inactive conversations. */
 void history_set_media_updates(history *h, void (*update)(void *, const json_t *), void *context);
 void history_destroy(history *h);
@@ -49,6 +53,9 @@ uint64_t history_reference_revision(history *h);
 bool history_jump(history *h, const char *id);
 /* A known message timestamp allows a bounded cursor lookup in the active channel. */
 bool history_jump_at(history *h, const char *id, const char *created_at);
+/* hint bounds the target from above, such as the time of its notification:
+ * one page usually contains it, otherwise scanning starts from that page. */
+bool history_jump_near(history *h, const char *id, const char *hint);
 void history_cancel_jump(history *h);
 const char *history_jump_error(history *h);
 bool history_take_jump(history *h, char id[37]);
@@ -60,7 +67,13 @@ bool history_reaction_mine(const json_t *message, const json_t *emoji);
  * content is copied. Results are consumed once and scoped to the active channel/session. */
 bool history_edit_message(history *h, const char *message, const char *content);
 bool history_delete_message(history *h, const char *message);
+/* Every queued or sent edit settles once, with success only for a validated
+ * 200; the result outlives a channel change so the UI can recover the text. */
 bool history_take_edit_result(history *h, char message[37], bool *success);
+/* The edit of message waiting for or awaiting its server answer in the open
+ * channel. content borrows the submitted text until the next poll. History
+ * keeps the server's version; the UI shows this text over it meanwhile. */
+bool history_pending_edit(history *h, const char *message, const char **content);
 bool history_react(history *h, const char *message, const json_t *emoji, bool remove);
 void history_reactors_open(history *h, const char *message);
 void history_reactors_close(history *h);
@@ -71,7 +84,24 @@ bool history_interactions_retry(history *h);
 bool history_recovering(const history *h);
 uint64_t history_insertions(const history *h);
 void history_reload_channels(history *h);
+/* Where the reader was in a conversation, kept with its cached window. */
+typedef struct {
+    char anchor[37], block[128];
+    size_t offset;
+    bool at_end;
+} history_reading;
+/* Shows channel: a cached window opens at once without a request, unless new
+ * messages arrived while it was closed; otherwise the latest page loads. */
 bool history_select(history *h, size_t channel);
+/* The reading position of the open conversation, cached with it when another
+ * one is selected. */
+void history_keep_reading(history *h, const history_reading *reading);
+/* A message of a closed conversation was confirmed or changed outside the
+ * realtime events: its cached window fetches the latest messages on return. */
+void history_conversation_changed(history *h, const char *channel);
+/* After history_select: true when the window came from the cache, with the
+ * reading position to restore. */
+bool history_restored_reading(const history *h, history_reading *reading);
 /* Metadata remains available internally even for channels hidden in the rail. */
 bool history_channel_visible(const history *h, size_t index);
 permission_decision history_permission(const history *h, channel_permission permission);
@@ -89,12 +119,38 @@ json_t *history_channel(const history *h, size_t index);
  * the normalized instance URL and verified account UUID. NULL h checks only
  * the backend snapshot. Notifications/counts do not override reading. */
 bool history_channel_unread(const history *h, const json_t *channel);
+/* Where reading stopped in channel, as (created_at, id): the later of this
+ * device's read and the server's cursor. Borrowed strings; false when unknown. */
+bool history_read_position(const history *h, const json_t *channel, const char **id,
+                           const char **time);
+/* For the selected conversation: the read position and latest message captured
+ * when it was selected, before this visit read anything. Borrowed strings;
+ * false when either is unknown. */
+bool history_opening(const history *h, const char **read_id, const char **read_time,
+                     const char **last_id, const char **last_time);
 /* Notification preference changes share the authenticated, non-replayed REST queue.
  * Menus can address an inactive channel without reading its history. */
+/* The effective mode: the one kept on this device when the channel does not
+ * sync, otherwise the server's. Setting it on such a channel never calls the
+ * server. */
 const char *history_channel_notifications(const history *h, const char *channel);
 bool history_set_channel_notifications(history *h, const char *channel, const char *mode);
+/* Channels sync their notification mode with the server by default. */
+bool history_channel_notifications_synced(const history *h, const char *channel);
+bool history_set_channel_notifications_synced(history *h, const char *channel, bool synced);
+/* Fetches the channel list again in the background for preferences saved on
+ * other devices; the server sends no event for them. */
+bool history_refresh_channel_settings(history *h);
 bool history_channel_notifications_pending(const history *h);
 bool history_instance_unread(const history *h);
+/* The conversation has news or unread notifications: what Marcar como lido clears. */
+bool history_conversation_unread(const history *h, const char *channel);
+/* Asked for by the user: registers the read of channel up to its newest message
+ * and marks its notifications read, or every listed conversation and every
+ * notification of the instance for NULL. Each read is sent once, in turn,
+ * through the request budget; failures are reported and never repeated.
+ * False when there was nothing to mark. */
+bool history_mark_read(history *h, const char *channel);
 /* Schedule a coalesced read of the active, actually visible latest message.
  * NULL cancels a queued read when the view loses visibility/focus. */
 void history_read_visible(history *h, const char *message_id);
@@ -112,12 +168,24 @@ bool history_maintain(history *h, uint64_t now);
 void history_users_active(history *h, bool active);
 void history_members_active(history *h, bool active);
 void history_users_retry(history *h);
+/* Pages through the directory again; loaded entries stay listed meanwhile. */
 void history_users_refresh(history *h);
+/* Opening a panel reuses a directory completed less than a minute ago, since
+ * presence, role and nickname changes arrive as events; otherwise refreshes. */
+#define USERS_REUSE_MS 60000U
+void history_users_open(history *h);
 size_t history_user_count(const history *h);
 bool history_users_complete(const history *h);
 uint64_t history_users_revision(const history *h);
 json_t *history_user(const history *h, size_t index);
+/* The people of the active DM, the other one first and then the signed-in
+ * user; NULL outside a DM and past them. A missing summary is cached from
+ * the DM or the session, without reading the server directory. */
+json_t *history_dm_participant(history *h, size_t index);
 const char *history_users_notice(const history *h);
+/* The user list is loaded and usable, or still loading; neither after a failure. */
+bool history_users_ready(const history *h);
+bool history_users_loading(const history *h);
 const char *history_mention_name(void *context, const char *id);
 const char *history_author(const history *h, const char *id);
 unsigned history_member_color(const history *h, const char *id);

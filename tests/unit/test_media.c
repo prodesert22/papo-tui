@@ -43,13 +43,32 @@ static void cards(void)
             footer |= s->muted && !s->bold && !strcmp(s->text, "Footer");
         }
     }
-    assert(columns && title && footer && unavailable);
+    /* Without a thumbnail, image_data is the image: it is shown, not called unavailable. */
+    assert(columns && title && footer && !unavailable);
+    assert(wide.media_count == 1 && !strcmp(wide.media[0].role, "image") &&
+           wide.media[0].kind == AUTH_MEDIA_EMBED);
     for (size_t i = 0; i < narrow.count; ++i)
         if (!narrow.rows[i].header)
             assert(narrow.rows[i].count <= 1);
     assert(narrow.count > wide.count);
     message_blocks_free(&wide);
     message_blocks_free(&narrow);
+    json_decref(m);
+    /* With both, image_data is the thumbnail and the image cannot be read. */
+    m = json_loads("{\"id\":\"00000000-0000-4000-8000-000000000001\",\"embeds\":[{\"id\":"
+                   "\"00000000-0000-4000-8000-000000000002\",\"title\":\"Both\",\"thumbnail\":"
+                   "{\"mime_type\":\"image/png\"},\"image\":{\"mime_type\":\"image/png\"}}]}",
+                   0, &error);
+    assert(m);
+    assert(message_blocks_build(&wide, m, "Author", "", 80, false));
+    unavailable = false;
+    for (size_t i = 0; i < wide.count; ++i)
+        for (int j = 0; j < wide.rows[i].count; ++j)
+            unavailable |= strstr(wide.rows[i].segments[j].text, "indisponível no backend") != NULL;
+    assert(unavailable);
+    for (size_t i = 0; i < wide.media_count; ++i)
+        assert(strcmp(wide.media[i].role, "image"));
+    message_blocks_free(&wide);
     json_decref(m);
 }
 static void embed_layout(void)
@@ -301,7 +320,7 @@ static void modal_geometry(void)
     for (size_t c = 0; c < sizeof(widths) / sizeof(*widths); ++c)
         for (size_t r = 0; r < sizeof(heights) / sizeof(*heights); ++r)
             for (int info = 0; info < 2; ++info) {
-                assert(media_modal_geometry(widths[c], heights[r], info != 0, 2, 1, &g));
+                assert(media_modal_geometry(widths[c], heights[r], info != 0, 0, 0, 2, 1, &g));
                 assert(g.x >= 4 && g.y >= 2 && g.x + g.width <= widths[c] - 4);
                 if (widths[c] >= 80)
                     assert(g.x >= 30);
@@ -318,13 +337,39 @@ static void modal_geometry(void)
                 assert(!media_modal_contains(&g, g.y, g.x + g.width));
                 if (info)
                     assert(g.info_x > g.button_x + g.button_width - 1);
+                assert(!g.nav_width && !g.prev_x && !g.next_x);
+                /* Text blocks (7x3) and framed blocks (9x5) alike. */
+                for (int picture = 0; picture < 2; ++picture) {
+                    int columns = picture ? 9 : 7, rows = picture ? 5 : 3;
+                    media_modal_layout nav;
+                    assert(media_modal_geometry(widths[c], heights[r], info != 0, columns, rows, 2,
+                                                1, &nav));
+                    if (nav.nav_width) {
+                        /* Side buttons centered on the modal's middle row, clear of the
+                         * picture area and of the header and footer rows. */
+                        assert(nav.nav_width == columns && nav.nav_height >= 1 &&
+                               nav.nav_height <= rows);
+                        assert(nav.nav_y + nav.nav_height / 2 == nav.y + nav.height / 2);
+                        assert(nav.nav_y > nav.y + 1 &&
+                               nav.nav_y + nav.nav_height < nav.y + nav.height - 1);
+                        assert(nav.prev_x == nav.x + 1);
+                        assert(nav.prev_x + nav.nav_width < nav.area_x);
+                        assert(nav.area_x + nav.area_width < nav.next_x);
+                        assert(nav.next_x + nav.nav_width < nav.x + nav.width);
+                        if (info)
+                            assert(nav.next_x + nav.nav_width < nav.info_x);
+                        assert(nav.image_x >= nav.area_x &&
+                               nav.image_x + 2 <= nav.area_x + nav.area_width);
+                    } else
+                        assert(nav.area_x == g.area_x && nav.area_width == g.area_width);
+                }
                 media_modal_layout toggled;
-                assert(media_modal_geometry(widths[c], heights[r], !info, 2, 1, &toggled));
+                assert(media_modal_geometry(widths[c], heights[r], !info, 0, 0, 2, 1, &toggled));
                 assert(g.button_x == toggled.button_x && g.button_y == toggled.button_y &&
                        g.button_width == toggled.button_width);
             }
-    assert(!media_modal_geometry(29, 24, false, 1, 1, &g));
-    assert(!media_modal_geometry(80, 11, false, 1, 1, &g));
+    assert(!media_modal_geometry(29, 24, false, 0, 0, 1, 1, &g));
+    assert(!media_modal_geometry(80, 11, false, 0, 0, 1, 1, &g));
 }
 static void player_controls(void)
 {
@@ -357,6 +402,34 @@ static void player_controls(void)
     media_controls_layout g;
     assert(!media_controls_geometry(2, 3, 8, &g));
     assert(!media_controls_geometry(-1, 3, 40, &g));
+}
+static void audio_options(void)
+{
+    int widths[] = {13, 20, 28, 29, 35, 38, 80};
+    for (size_t i = 0; i < sizeof(widths) / sizeof(*widths); ++i) {
+        media_audio_layout g;
+        assert(media_audio_geometry(4, 3, widths[i], &g));
+        int end = 3 + widths[i];
+        assert(g.slower_x == 3 && g.speed_x == g.slower_x + 4);
+        assert(g.faster_x == g.speed_x + MEDIA_AUDIO_SPEED_WIDTH + 1 && g.faster_x + 3 <= end);
+        assert(!g.loop_width || (g.loop_x > g.faster_x + 3 && g.loop_x + g.loop_width <= end));
+        assert(!g.stop_width || (g.loop_width && g.stop_x > g.loop_x + g.loop_width &&
+                                 g.stop_x + g.stop_width <= end));
+        assert((g.loop_width != 0) == (widths[i] >= 29));
+        assert((g.stop_width != 0) == (widths[i] >= 38));
+        assert(media_audio_hit(&g, 3, g.slower_x) == MEDIA_AUDIO_NONE);
+        assert(media_audio_hit(&g, 4, g.slower_x) == MEDIA_AUDIO_SLOWER);
+        assert(media_audio_hit(&g, 4, g.slower_x + 2) == MEDIA_AUDIO_SLOWER);
+        assert(media_audio_hit(&g, 4, g.speed_x) == MEDIA_AUDIO_NONE);
+        assert(media_audio_hit(&g, 4, g.faster_x + 2) == MEDIA_AUDIO_FASTER);
+        if (g.loop_width)
+            assert(media_audio_hit(&g, 4, g.loop_x + g.loop_width - 1) == MEDIA_AUDIO_LOOP);
+        if (g.stop_width)
+            assert(media_audio_hit(&g, 4, g.stop_x) == MEDIA_AUDIO_STOP);
+    }
+    media_audio_layout g;
+    assert(!media_audio_geometry(4, 3, 12, &g));
+    assert(!media_audio_geometry(-1, 3, 40, &g));
 }
 
 static void attachment_layout(void)
@@ -391,12 +464,67 @@ static void attachment_layout(void)
     assert(media_rows == 10);
     message_blocks_free(&b);
     assert(message_blocks_build(&b, m, "Sender", "", 80, false));
-    bool metadata = false;
+    /* Without graphics the attachment is a file card: name, size and a
+     * download button, whose region points back at the attachment. */
+    bool name = false, size = false, button = false;
     for (size_t r = 0; r < b.count; ++r)
-        for (int c = 0; c < b.rows[r].count; ++c)
-            metadata |= strstr(b.rows[r].segments[c].text, "Anexo: example.gif") != NULL;
-    assert(metadata);
+        for (int c = 0; c < b.rows[r].count; ++c) {
+            const char *text = b.rows[r].segments[c].text;
+            name |= !strcmp(text, "example.gif");
+            size |= !strcmp(text, "42.54 KB");
+            button |= !strcmp(text, "[ ↓ ]");
+            assert(!strstr(text, "Anexo:") && !strstr(text, "Tipo:"));
+        }
+    assert(name && size && button);
+    assert(b.file_count == 1 && b.files[0].index == 0 && b.files[0].width == 5);
+    assert(b.rows[b.files[0].row].card && b.rows[b.files[0].row].segments[2].x == b.files[0].x);
     message_blocks_free(&b);
+    json_decref(m);
+}
+static void file_card_layout(void)
+{
+    /* Two plain files, one with markup-like and control characters in its
+     * name: the card never emits the control sequence and keeps one button
+     * per attachment, in order. */
+    json_t *m = json_pack("{s:s,s:[{s:s,s:s,s:s,s:i},{s:s,s:s,s:s,s:i,s:s}]}", "id",
+                          "00000000-0000-4000-8000-000000000001", "attachments", "id",
+                          "00000000-0000-4000-8000-000000000002", "mime_type", "application/zip",
+                          "original_file_name", "mouse-scroll-fix-1.0.0.jar", "size_bytes", 2517,
+                          "id", "00000000-0000-4000-8000-000000000003", "mime_type", "text/plain",
+                          "original_file_name", "evil\x1b[2Jname.txt", "size_bytes",
+                          5 * 1024 * 1024, "moderation_status", "blocked");
+    assert(m);
+    app_mode_set(APP_MODE_NORMAL);
+    for (int graphics = 0; graphics < 2; ++graphics) {
+        message_blocks b;
+        assert(message_blocks_build(&b, m, "Sender", "", 80, graphics != 0));
+        assert(b.media_count == 0 && b.file_count == 2);
+        assert(b.files[0].index == 0 && b.files[1].index == 1 && b.files[0].row < b.files[1].row);
+        bool kb = false, mb = false;
+        for (size_t r = 0; r < b.count; ++r)
+            for (int c = 0; c < b.rows[r].count; ++c) {
+                const char *text = b.rows[r].segments[c].text;
+                assert(!strchr(text, 0x1b));
+                kb |= !strcmp(text, "2.46 KB");
+                mb |= strstr(text, "5.00 MB") && strstr(text, "Moderação: blocked");
+            }
+        assert(kb && mb);
+        message_blocks_free(&b);
+    }
+    /* Ultralight keeps plain text: no card, no button. */
+    app_mode_set(APP_MODE_ULTRALIGHT);
+    message_blocks b;
+    assert(message_blocks_build(&b, m, "Sender", "", 80, false));
+    assert(b.file_count == 0);
+    message_blocks_free(&b);
+    app_mode_set(APP_MODE_NORMAL);
+    char label[48];
+    message_file_size_label(0, label, sizeof(label));
+    assert(!strcmp(label, "0 bytes"));
+    message_file_size_label(1024 * 1024 * 3 / 2, label, sizeof(label));
+    assert(!strcmp(label, "1.50 MB"));
+    message_file_size_label(-1, label, sizeof(label));
+    assert(strstr(label, "desconhecido"));
     json_decref(m);
 }
 static void gallery_measure(void *context, const message_media *item, int available_width,
@@ -575,18 +703,27 @@ static void attachment_video_extensions(void)
 {
     const struct {
         const char *mime, *name, *label;
-        bool media, video;
-    } fixtures[] = {{"application/octet-stream", "movie.mp4", "Vídeo: ", true, true},
-                    {"application/octet-stream", "movie.MOV", "Vídeo: ", true, true},
-                    {"application/octet-stream", "clip.webm", "Vídeo: ", true, true},
-                    {"application/octet-stream", "notes.txt", "Anexo: ", false, false},
-                    {"application/octet-stream", "movie", "Anexo: ", false, false},
-                    {"application/octet-stream", "movie.", "Anexo: ", false, false},
-                    {"application/octet-stream", "photo.png", "Anexo: ", false, false},
-                    {"application/ogg", "clip.ogv", "Vídeo: ", true, true},
-                    {"video/avi", "clip.avi", "Vídeo: ", true, true},
-                    {"image/png", "clip.mp4", "Imagem: ", true, false},
-                    {"audio/mpeg", "song.mp3", "Anexo: ", false, false}};
+        bool media, video, audio;
+    } fixtures[] = {{"application/octet-stream", "movie.mp4", "Vídeo: ", true, true, false},
+                    {"application/octet-stream", "movie.MOV", "Vídeo: ", true, true, false},
+                    {"application/octet-stream", "clip.webm", "Vídeo: ", true, true, false},
+                    {"application/octet-stream", "notes.txt", "Anexo: ", false, false, false},
+                    {"application/octet-stream", "movie", "Anexo: ", false, false, false},
+                    {"application/octet-stream", "movie.", "Anexo: ", false, false, false},
+                    {"application/octet-stream", "photo.png", "Anexo: ", false, false, false},
+                    {"application/ogg", "clip.ogv", "Vídeo: ", true, true, false},
+                    {"video/avi", "clip.avi", "Vídeo: ", true, true, false},
+                    {"image/png", "clip.mp4", "Imagem: ", true, false, false},
+                    {"audio/mpeg", "song.mp3", "Áudio: ", true, true, true},
+                    {"audio/wave", "unnamed", "Áudio: ", true, true, true},
+                    {"application/octet-stream", "voz.M4A", "Áudio: ", true, true, true},
+                    {"application/octet-stream", "faixa.flac", "Áudio: ", true, true, true},
+                    {"application/octet-stream", "nota.opus", "Áudio: ", true, true, true},
+                    {"application/ogg", "voz.ogg", "Áudio: ", true, true, true},
+                    {"application/ogg", "voz", "Anexo: ", false, false, false},
+                    {"text/plain", "song.mp3", "Anexo: ", false, false, false},
+                    {"video/mp4", "song.m4a", "Vídeo: ", true, true, false},
+                    {"image/png", "cover.mp3", "Imagem: ", true, false, false}};
     for (size_t f = 0; f < sizeof(fixtures) / sizeof(fixtures[0]); ++f) {
         json_t *attachment =
             json_pack("{s:s,s:s,s:s}", "id", "00000000-0000-4000-8000-000000000002", "mime_type",
@@ -602,8 +739,26 @@ static void attachment_video_extensions(void)
                 assert(message_blocks_build(&blocks, m, "Sender", "", 80, graphics != 0));
                 assert(blocks.media_count ==
                        (size_t)(fixtures[f].media && mode != APP_MODE_ULTRALIGHT));
-                if (blocks.media_count)
+                if (blocks.media_count) {
                     assert(blocks.media[0].video == fixtures[f].video);
+                    assert(blocks.media[0].audio == fixtures[f].audio);
+                }
+                if (fixtures[f].audio && mode != APP_MODE_ULTRALIGHT) {
+                    /* One clickable label row, no preview rows to download. */
+                    const char *prefix = "[▶] ";
+                    bool labeled = false;
+                    int regions = 0;
+                    for (size_t r = 0; r < blocks.count; ++r) {
+                        for (int k = 0; k < blocks.rows[r].media_count; ++k)
+                            regions += blocks.rows[r].media[k].height == 0;
+                        for (int k = 0; k < blocks.rows[r].count; ++k)
+                            labeled |=
+                                blocks.rows[r].segments[k].text &&
+                                !strncmp(blocks.rows[r].segments[k].text, prefix, strlen(prefix));
+                    }
+                    assert(labeled && regions >= 1);
+                    assert(blocks.media[0].kind == AUTH_MEDIA_ATTACHMENT);
+                }
                 if (mode == APP_MODE_ULTRALIGHT) {
                     bool labeled = false;
                     for (size_t r = 0; r < blocks.count; ++r)
@@ -619,6 +774,52 @@ static void attachment_video_extensions(void)
         json_decref(m);
     }
     app_mode_set(APP_MODE_NORMAL);
+}
+/* The server sniffs SVG as XML, plain text or HTML; the name decides. */
+static void attachment_svg_types(void)
+{
+    const struct {
+        const char *mime, *name;
+        bool svg;
+    } fixtures[] = {{"image/svg+xml", "logo.svg", true},
+                    {"text/xml; charset=utf-8", "logo.svg", true},
+                    {"text/plain; charset=utf-8", "LOGO.SVG", true},
+                    {"text/html; charset=utf-8", "drawing.svg", true},
+                    {"application/x-gzip", "logo.svgz", true},
+                    {"application/octet-stream", "logo.svg", true},
+                    {"text/plain; charset=utf-8", "notes.txt", false},
+                    {"text/html; charset=utf-8", "page.html", false},
+                    {"text/plain; charset=utf-8", "svg", false},
+                    {"image/png", "logo.svg", false},
+                    {"video/mp4", "logo.svg", false}};
+    for (size_t f = 0; f < sizeof(fixtures) / sizeof(fixtures[0]); ++f) {
+        json_t *attachment =
+            json_pack("{s:s,s:s,s:s}", "id", "00000000-0000-4000-8000-000000000002", "mime_type",
+                      fixtures[f].mime, "original_file_name", fixtures[f].name);
+        json_t *m = json_pack("{s:s,s:[o]}", "id", "00000000-0000-4000-8000-000000000001",
+                              "attachments", attachment);
+        assert(m);
+        message_blocks blocks;
+        assert(message_blocks_build(&blocks, m, "Sender", "", 80, true));
+        bool svg = blocks.media_count && blocks.media[0].svg;
+        assert(svg == fixtures[f].svg);
+        if (svg)
+            assert(!blocks.media[0].video && !blocks.media[0].audio &&
+                   blocks.media[0].kind == AUTH_MEDIA_ATTACHMENT);
+        message_blocks_free(&blocks);
+        app_mode_set(APP_MODE_ULTRALIGHT);
+        assert(message_blocks_build(&blocks, m, "Sender", "", 80, true));
+        assert(!blocks.media_count);
+        bool labeled = false;
+        for (size_t r = 0; r < blocks.count; ++r)
+            for (int k = 0; k < blocks.rows[r].count; ++k)
+                labeled |= blocks.rows[r].segments[k].text &&
+                           !strncmp(blocks.rows[r].segments[k].text, "Imagem: ", 8);
+        assert(labeled == (fixtures[f].svg || !strncmp(fixtures[f].mime, "image/", 6)));
+        message_blocks_free(&blocks);
+        app_mode_set(APP_MODE_NORMAL);
+        json_decref(m);
+    }
 }
 static size_t content_rows(const message_blocks *b)
 {
@@ -671,6 +872,8 @@ static void video_preview_layout(void)
     message_blocks b;
     assert(message_blocks_build(&b, m, "Author", "", 80, true));
     assert(b.media_count == 2 && b.media[0].video && b.media[1].video);
+    /* Only the still cover carries the play mark, not the text link to the player. */
+    assert(b.media[0].player_cover && !b.media[1].player_cover);
     bool poster = false, player_link = false;
     for (size_t r = 0; r < b.count; ++r)
         for (int i = 0; i < b.rows[r].media_count; ++i) {
@@ -685,6 +888,31 @@ static void video_preview_layout(void)
     assert(poster && player_link);
     message_blocks_free(&b);
     json_decref(m);
+    /* The cover of an embed opens its video, so it is marked too; the author's
+     * avatar is not, and neither is a cover whose video the player cannot open
+     * or the loop of a GIF site, which already plays in place. */
+    static const struct {
+        const char *url, *mime;
+        bool cover, clip;
+    } embeds[] = {{"https://example.test/watch", "video/mp4", true, false},
+                  {"https://example.test/watch", "text/html", false, false},
+                  {"https://tenor.com/view/loop", "video/mp4", false, true}};
+    for (size_t e = 0; e < sizeof(embeds) / sizeof(embeds[0]); ++e) {
+        m = json_pack("{s:s,s:[{s:s,s:s,s:{s:s,s:{}},s:{},s:{s:s}}]}", "id",
+                      "00000000-0000-4000-8000-000000000001", "embeds", "id",
+                      "00000000-0000-4000-8000-000000000003", "url", embeds[e].url, "author",
+                      "name", "Site", "media", "thumbnail", "video", "mime_type", embeds[e].mime);
+        assert(m && message_blocks_build(&b, m, "Author", "", 80, true));
+        bool cover = false, clip = false;
+        for (size_t i = 0; i < b.media_count; ++i) {
+            assert(!b.media[i].player_cover || !strcmp(b.media[i].role, "thumbnail"));
+            cover |= b.media[i].player_cover;
+            clip |= b.media[i].clip;
+        }
+        assert(cover == embeds[e].cover && clip == embeds[e].clip);
+        message_blocks_free(&b);
+        json_decref(m);
+    }
 }
 static void reactions_and_replies(void)
 {
@@ -740,10 +968,13 @@ int main(void)
     preview_crops();
     embed_author_unique();
     attachment_layout();
+    file_card_layout();
     image_gallery();
     embed_gallery();
     modal_geometry();
     player_controls();
+    audio_options();
+    attachment_svg_types();
     puts("cards, terminal negotiation and Sixel/Kitty/iTerm2 pixels verified");
     return 0;
 }

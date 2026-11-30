@@ -1,4 +1,5 @@
 #include "ui/components/status_bar.h"
+#include "model/text/translation.h"
 #include "ui/components/theme.h"
 #include "ui/input/text.h"
 #include <stdio.h>
@@ -68,20 +69,47 @@ static void label(WINDOW *window, int row, int x, int width, const char *text)
         text_label(window, row, x, width, text);
     else {
         int used = text_label(window, row, x, width - 1, text);
-        text_label(window, row, x + used, 1, "…");
+        text_label(window, row, x + used, 1, _("…"));
     }
+}
+/* Room the notices take with their full texts, measured as the layout draws
+ * them before it falls back to compact forms. */
+static int full_notices_width(const status_bar *bar)
+{
+    int width = 0, count = 0;
+    for (int i = 0; i < STATUS_CONTEXT_COUNT; ++i) {
+        const status_notice *notice = &bar->notices[i];
+        if (*notice->text)
+            width += cells(notice->text) + (count++ ? 3 : 0);
+    }
+    return width;
+}
+void status_bar_draw_optional(status_bar *bar, WINDOW *window, int row, const char *optional,
+                              const char *full, const char *shorter, const char *minimal)
+{
+    if (bar && window && optional && *optional) {
+        int notices = full_notices_width(bar);
+        if (cells(optional) + (notices ? 3 + notices : 0) <= getmaxx(window) - 2) {
+            status_bar_draw(bar, window, row, optional, optional, optional);
+            return;
+        }
+    }
+    status_bar_draw(bar, window, row, full, shorter, minimal);
 }
 void status_bar_draw(status_bar *bar, WINDOW *window, int row, const char *full,
                      const char *shorter, const char *minimal)
 {
-    if (!bar || !window || row < 0 || row >= getmaxy(window))
+    if (!bar)
+        return;
+    bar->hint_width = 0;
+    if (!window || row < 0 || row >= getmaxy(window))
         return;
     int available = getmaxx(window) - 2;
     if (available <= 0)
         return;
     status_context ordered[STATUS_CONTEXT_COUNT];
     size_t count = 0;
-    int need = 0;
+    int need = 0; /* Every notice in its compact form, as the layout below reserves it. */
     for (int i = 0; i < STATUS_CONTEXT_COUNT; ++i) {
         status_notice *notice = &bar->notices[i];
         notice->x = notice->width = 0;
@@ -94,7 +122,8 @@ void status_bar_draw(status_bar *bar, WINDOW *window, int row, const char *full,
         }
         ordered[at] = (status_context)i;
         ++count;
-        need += cells(notice->text);
+        int n = cells(*notice->compact ? notice->compact : notice->text);
+        need += n < 24 ? n : 24;
     }
     if (count)
         need += 3 * ((int)count - 1);
@@ -107,14 +136,18 @@ void status_bar_draw(status_bar *bar, WINDOW *window, int row, const char *full,
                 break;
             }
     }
+    /* Shorter hints replace a longer one that would not fit, with or without
+     * notices beside it. */
     const char *hints = full;
-    if (count && cells(hints) + 3 + need > available)
+    int reserved = count ? 3 + need : 0;
+    if (cells(hints) + reserved > available)
         hints = shorter;
-    if (count && cells(hints) + 3 + need > available)
+    if (cells(hints) + reserved > available)
         hints = minimal;
     int hint_width = cells(hints);
     if (hint_width > available)
         hint_width = available;
+    bar->hint_width = hint_width;
     wattrset(window, COLOR_PAIR(THEME_PANEL_MUTED));
     label(window, row, 1, hint_width, hints);
     if (!count)
@@ -198,9 +231,11 @@ void status_bar_draw(status_bar *bar, WINDOW *window, int row, const char *full,
         }
         notice->x = x;
         notice->width = widths[i];
-        wattrset(window, COLOR_PAIR(ordered[i] == STATUS_EVENT || ordered[i] == STATUS_EDITOR
-                                        ? THEME_PANEL_ACCENT
-                                        : THEME_PANEL));
+        wattrset(window,
+                 COLOR_PAIR(ordered[i] == STATUS_EVENT || ordered[i] == STATUS_EDITOR ||
+                                    ordered[i] == STATUS_SECURITY || ordered[i] == STATUS_UPDATE
+                                ? THEME_PANEL_ACCENT
+                                : THEME_PANEL));
         label(window, row, x, widths[i], labels[i]);
         x += widths[i];
         wattrset(window, COLOR_PAIR(THEME_PANEL_MUTED));

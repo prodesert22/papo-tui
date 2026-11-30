@@ -29,11 +29,21 @@ void media_cache_reset(media_cache *cache);
 /* Owned resource reference. Embed roles share the same resource/HTTP request. */
 media_resource *media_cache_acquire(media_cache *cache, auth_media_kind kind, const char *id,
                                     uint64_t revision, bool video);
+/* SVG attachment: same image pipeline, with the text types the server
+ * reports for SVG accepted by its download. */
+media_resource *media_cache_acquire_svg(media_cache *cache, const char *id, uint64_t revision);
 /* Other image sources enter the same hash, decode, variant and worker cache.
  * Path strings are copied; input files stay immutable until ingest completes. */
 media_resource *media_cache_acquire_url(media_cache *cache, const char *url, uint64_t revision);
 media_resource *media_cache_acquire_file(media_cache *cache, const char *path, uint64_t revision);
 media_resource *media_cache_acquire_unicode(media_cache *cache, const char *text);
+/* A picture the application made, such as a frame of a shared screen: rgb has
+ * width * height packed RGB888 pixels and is copied, ready at once. It is
+ * drawn through the cache's encoders like any resource, but is not in the
+ * cache: nothing finds, shares, expires or evicts it, and it goes with its
+ * last reference. Its memory counts in the process budget while it lives. */
+media_resource *media_cache_pixels(media_cache *cache, const unsigned char *rgb, int width,
+                                   int height);
 /* A presentation keeps one balanced visible lease per occurrence. */
 void media_resource_hold(media_resource *resource, bool visible);
 /* Reuse avatars across scrolling/idle periods. This skips age-based expiry;

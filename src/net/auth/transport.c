@@ -1,5 +1,6 @@
+#include "model/text/translation.h"
 #include "net/auth/private.h"
-#include "net/tls.h"
+#include "net/http/easy.h"
 
 void auth_internal_detach(auth_client *client)
 {
@@ -69,6 +70,8 @@ bool auth_internal_request(auth_client *client, auth_state state, const char *pa
         /* A page can contain 25 base64-encoded emojis of up to 2 MiB each. */
         state == AUTH_API_GET && !strncmp(path, "/emojis?", 8)           ? 72U * 1024U * 1024U
         : state == AUTH_API_GET && !strcmp(path, "/users/profile_batch") ? 16U * 1024U * 1024U
+        /* The server object carries its icon: up to 2 MB, about 2.7 MB in base64. */
+        : !strcmp(path, "/server") ? 4U * 1024U * 1024U
         : state == AUTH_API_GET && strlen(path) == 51 && !strncmp(path, "/users/", 7) &&
                 !strcmp(path + 43, "/profile")
             ? 4U * 1024U * 1024U
@@ -77,7 +80,9 @@ bool auth_internal_request(auth_client *client, auth_state state, const char *pa
     client->retry_after = PAPO_RATE_DEFAULT_COOLDOWN_SECONDS;
     /* A fresh HTTP/1.1 connection avoids libcurl's stale-connection/stream
      * retries for this non-idempotent mutation. Other REST calls keep defaults. */
-    bool mutation = state == AUTH_MESSAGE_SEND || state == AUTH_API_MUTATION;
+    bool mutation = state == AUTH_MESSAGE_SEND || state == AUTH_API_MUTATION ||
+                    state == AUTH_PASSWORD_PREPARE || state == AUTH_PASSWORD_CHANGE ||
+                    state == AUTH_PASSWORD_RESET;
     if (curl_easy_setopt(client->easy, CURLOPT_FRESH_CONNECT, mutation ? 1L : 0L) != CURLE_OK ||
         curl_easy_setopt(client->easy, CURLOPT_FORBID_REUSE, mutation ? 1L : 0L) != CURLE_OK ||
         curl_easy_setopt(client->easy, CURLOPT_HTTP_VERSION,
@@ -121,6 +126,9 @@ bool auth_internal_request(auth_client *client, auth_state state, const char *pa
     if (state == AUTH_API_MUTATION &&
         curl_easy_setopt(client->easy, CURLOPT_CUSTOMREQUEST, client->api_method) != CURLE_OK)
         goto error;
+    if (state == AUTH_PASSWORD_CHANGE &&
+        curl_easy_setopt(client->easy, CURLOPT_CUSTOMREQUEST, "PUT") != CURLE_OK)
+        goto error;
     client->permission_serial = permissions_event_serial(client->permissions);
     client->queued = true;
     client->state = state;
@@ -135,8 +143,19 @@ error:
         client->response_generation = client->generation;
         client->response_ready = true;
         client->state = AUTH_READY;
-        snprintf(client->message, sizeof(client->message), "Não foi possível preparar a operação.");
+        snprintf(client->message, sizeof(client->message),
+                 _("Não foi possível preparar a operação."));
         return true; /* Accepted with an unsent local rejection. */
+    }
+    if (state == AUTH_PASSWORD_PREPARE || state == AUTH_PASSWORD_CHANGE) {
+        /* Nothing was sent: the session stays, and the change is not repeated. */
+        auth_internal_detach(client);
+        auth_internal_erase_free(&client->new_password);
+        client->state = AUTH_READY;
+        client->password_outcome = AUTH_PASSWORD_REFUSED;
+        snprintf(client->password_notice, sizeof(client->password_notice), "%s",
+                 _("Não foi possível preparar a troca de senha."));
+        return false;
     }
     if (state == AUTH_MESSAGE_SEND) {
         auth_internal_detach(client);
@@ -145,13 +164,13 @@ error:
         client->state = AUTH_READY;
         return false;
     }
-    auth_internal_fail(client, "Não foi possível preparar a conexão.");
+    auth_internal_fail(client, _("Não foi possível preparar a conexão."));
     return false;
 }
 
 static CURL *media_easy(auth_client *client, const char *url, bool cookies)
 {
-    CURL *easy = curl_easy_init();
+    CURL *easy = net_easy_base(url);
     if (!easy)
         return NULL;
 #define MEDIA_SET(option, value)                                                                   \
@@ -159,25 +178,14 @@ static CURL *media_easy(auth_client *client, const char *url, bool cookies)
         if (curl_easy_setopt(easy, option, value) != CURLE_OK)                                     \
             goto error;                                                                            \
     } while (0)
-    MEDIA_SET(CURLOPT_URL, url);
     if (cookies) {
         MEDIA_SET(CURLOPT_SHARE, client->cookies);
         MEDIA_SET(CURLOPT_COOKIEFILE, "");
     }
-    MEDIA_SET(CURLOPT_FOLLOWLOCATION, 0L);
-    MEDIA_SET(CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
     MEDIA_SET(CURLOPT_PROTOCOLS_STR, "http,https");
-    MEDIA_SET(CURLOPT_SSL_VERIFYPEER, 1L);
-    MEDIA_SET(CURLOPT_SSL_VERIFYHOST, 2L);
-    MEDIA_SET(CURLOPT_CONNECTTIMEOUT_MS, 5000L);
     MEDIA_SET(CURLOPT_TIMEOUT_MS, 120000L);
     MEDIA_SET(CURLOPT_LOW_SPEED_LIMIT, 1024L);
     MEDIA_SET(CURLOPT_LOW_SPEED_TIME, 15L);
-    MEDIA_SET(CURLOPT_NOSIGNAL, 1L);
-    MEDIA_SET(CURLOPT_USERAGENT, "papo-tui/" PAPO_VERSION);
-    const char *ca_bundle = net_ca_bundle();
-    if (ca_bundle && *ca_bundle)
-        MEDIA_SET(CURLOPT_CAINFO, ca_bundle);
     return easy;
 error:
     curl_easy_cleanup(easy);

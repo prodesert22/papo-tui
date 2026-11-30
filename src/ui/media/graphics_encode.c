@@ -1,4 +1,6 @@
+#include "platform/terminal.h"
 #include "ui/media/graphics.h"
+#include "ui/media/kitty_encode.h"
 #include "ui/media/sixel.h"
 #include <chafa.h>
 #include <gio/gio.h>
@@ -7,81 +9,22 @@
 #include <stdlib.h>
 #include <string.h>
 static atomic_uint_fast64_t next_revision = 1;
-static bool kitty_compressed(const unsigned char *pixels, graphics_image *out)
-{
-    size_t raw = (size_t)out->width * out->height * 3;
-    /* GIO supplies the ZLIB codec. A bounded spare block covers expansion;
-     * unusual conversion failures fall back to Chafa's existing transport. */
-    unsigned char *compressed = malloc(raw + 64U * 1024U);
-    if (!compressed)
-        return false;
-    GZlibCompressor *codec = g_zlib_compressor_new(G_ZLIB_COMPRESSOR_FORMAT_ZLIB, 1);
-    gsize consumed = 0, written = 0;
-    GConverterResult result =
-        g_converter_convert(G_CONVERTER(codec), pixels, raw, compressed, raw + 64U * 1024U,
-                            G_CONVERTER_INPUT_AT_END, &consumed, &written, NULL);
-    g_object_unref(codec);
-    if (result != G_CONVERTER_FINISHED || consumed != raw || written >= raw) {
-        free(compressed);
-        return false;
-    }
-    /* 3072 input bytes become at most 4096 base64 bytes per protocol chunk.
-     * No full-size base64 copy is kept alongside the encoded output. */
-    size_t chunks = (written + 3071) / 3072;
-    size_t capacity = (written + 2) / 3 * 4 + chunks * 32 + 256;
-    if (capacity > graphics_image_capacity(out->width, out->height)) {
-        free(compressed);
-        return false;
-    }
-    char *data = malloc(capacity);
-    if (!data) {
-        free(compressed);
-        return false;
-    }
-    int header =
-        snprintf(data, capacity, "\033_Ga=t,f=24,s=%d,v=%d,c=%d,r=%d,i=%u,o=z,m=1,q=2,C=1;\033\\",
-                 out->width, out->height, out->columns, out->rows, out->id);
-    size_t at = header > 0 ? (size_t)header : capacity;
-    for (size_t offset = 0; offset < written && at < capacity; offset += 3072) {
-        size_t count = MIN((size_t)written - offset, 3072U);
-        char *encoded = g_base64_encode(compressed + offset, count);
-        size_t length = strlen(encoded);
-        header = snprintf(data + at, capacity - at, "\033_Gm=%d;", offset + count < written);
-        if (header < 0 || (size_t)header >= capacity - at ||
-            length + 2 >= capacity - at - (size_t)header) {
-            g_free(encoded);
-            at = capacity;
-            break;
-        }
-        at += (size_t)header;
-        memcpy(data + at, encoded, length);
-        g_free(encoded);
-        at += length;
-        memcpy(data + at, "\033\\", 2);
-        at += 2;
-    }
-    free(compressed);
-    if (at >= capacity) {
-        free(data);
-        return false;
-    }
-    data[at] = 0;
-    out->data = data;
-    out->length = at;
-    return true;
-}
 bool graphics_image_encode(const unsigned char *pixels, int width, int height, graphics_terminal t,
                            graphics_image *out)
 {
     return graphics_image_encode_id(pixels, width, height, t, graphics_image_next_id(), out);
 }
 
-bool graphics_image_encode_id(const unsigned char *pixels, int width, int height,
-                              graphics_terminal t, uint32_t id, graphics_image *out)
+/* channels is 3 (RGB888) or 4 (unassociated RGBA8888). Only Kitty and iTerm2
+ * accept 4: they composite the alpha over the terminal's own cells. */
+static bool encode_channels(const unsigned char *pixels, int channels, int width, int height,
+                            graphics_terminal t, uint32_t id, graphics_image *out)
 {
     memset(out, 0, sizeof(*out));
     if (!pixels || !graphics_image_capacity(width, height) || t.protocol == GRAPHICS_TEXT ||
-        t.cell_width < 1 || t.cell_width > 128 || t.cell_height < 1 || t.cell_height > 128)
+        t.cell_width < 1 || t.cell_width > 128 || t.cell_height < 1 || t.cell_height > 128 ||
+        (channels != 3 &&
+         (channels != 4 || (t.protocol != GRAPHICS_KITTY && t.protocol != GRAPHICS_ITERM2))))
         return false;
     out->protocol = t.protocol;
     out->id = id;
@@ -92,7 +35,7 @@ bool graphics_image_encode_id(const unsigned char *pixels, int width, int height
     out->cell_height = t.cell_height;
     out->columns = (width + t.cell_width - 1) / t.cell_width;
     out->rows = (height + t.cell_height - 1) / t.cell_height;
-    if (t.protocol == GRAPHICS_KITTY && kitty_compressed(pixels, out))
+    if (t.protocol == GRAPHICS_KITTY && graphics_kitty_compress(pixels, channels, out))
         return true;
     if (t.protocol == GRAPHICS_CHAFA) {
         ChafaCanvasConfig *config = chafa_canvas_config_new();
@@ -101,7 +44,14 @@ bool graphics_image_encode_id(const unsigned char *pixels, int width, int height
         chafa_canvas_config_set_geometry(config, out->columns, out->rows);
         chafa_canvas_config_set_cell_geometry(config, t.cell_width, t.cell_height);
         ChafaSymbolMap *symbols = chafa_symbol_map_new();
-        chafa_symbol_map_add_by_tags(symbols, CHAFA_SYMBOL_TAG_BLOCK | CHAFA_SYMBOL_TAG_ASCII);
+        if (terminal_linux_console()) {
+            /* Console fonts lack the half and quarter blocks Chafa would pick:
+             * only the full block and the light and medium shades remain. */
+            chafa_symbol_map_add_by_tags(symbols, CHAFA_SYMBOL_TAG_SPACE | CHAFA_SYMBOL_TAG_ASCII);
+            chafa_symbol_map_add_by_range(symbols, 0x2588, 0x2588);
+            chafa_symbol_map_add_by_range(symbols, 0x2591, 0x2592);
+        } else
+            chafa_symbol_map_add_by_tags(symbols, CHAFA_SYMBOL_TAG_BLOCK | CHAFA_SYMBOL_TAG_ASCII);
         chafa_canvas_config_set_symbol_map(config, symbols);
         chafa_symbol_map_unref(symbols);
         ChafaCanvas *canvas = chafa_canvas_new(config);
@@ -159,7 +109,9 @@ bool graphics_image_encode_id(const unsigned char *pixels, int width, int height
     canvas = chafa_canvas_new(config);
     if (!canvas)
         goto done;
-    frame = chafa_frame_new_borrow(pixels, CHAFA_PIXEL_RGB8, width, height, width * 3);
+    frame = chafa_frame_new_borrow(
+        pixels, channels == 4 ? CHAFA_PIXEL_RGBA8_UNASSOCIATED : CHAFA_PIXEL_RGB8, width, height,
+        width * channels);
     source = chafa_image_new();
     if (!frame || !source)
         goto done;
@@ -200,9 +152,15 @@ done:
     return ok;
 }
 
-bool graphics_image_encode_region_id(const unsigned char *pixels, int width, int height, int top,
-                                     int bottom, int left, int right, graphics_terminal t,
-                                     uint32_t id, graphics_image *out)
+bool graphics_image_encode_id(const unsigned char *pixels, int width, int height,
+                              graphics_terminal t, uint32_t id, graphics_image *out)
+{
+    return encode_channels(pixels, 3, width, height, t, id, out);
+}
+
+static bool encode_region(const unsigned char *pixels, int channels, int width, int height, int top,
+                          int bottom, int left, int right, graphics_terminal t, uint32_t id,
+                          graphics_image *out)
 {
     memset(out, 0, sizeof(*out));
     if (!pixels || !graphics_image_capacity(width, height) || top < 0 || bottom < 0 || left < 0 ||
@@ -210,23 +168,31 @@ bool graphics_image_encode_region_id(const unsigned char *pixels, int width, int
         right >= width - left)
         return false;
     int w = width - left - right, h = height - top - bottom;
+    size_t pixel = (size_t)channels;
     if (!left && !right)
-        return graphics_image_encode_id(pixels + (size_t)top * width * 3, w, h, t, id, out);
-    unsigned char *packed = calloc(1, (size_t)w * h * 3 + 64);
+        return encode_channels(pixels + (size_t)top * width * pixel, channels, w, h, t, id, out);
+    unsigned char *packed = calloc(1, (size_t)w * h * pixel + 64);
     if (!packed)
         return false;
     for (int row = 0; row < h; ++row)
-        memcpy(packed + (size_t)row * w * 3, pixels + ((size_t)(row + top) * width + left) * 3,
-               (size_t)w * 3);
-    bool ok = graphics_image_encode_id(packed, w, h, t, id, out);
+        memcpy(packed + (size_t)row * w * pixel,
+               pixels + ((size_t)(row + top) * width + left) * pixel, (size_t)w * pixel);
+    bool ok = encode_channels(packed, channels, w, h, t, id, out);
     free(packed);
     return ok;
 }
 
-bool graphics_image_encode_preview(const unsigned char *pixels, int width, int height,
-                                   graphics_terminal t, uint32_t id, graphics_image *out)
+bool graphics_image_encode_region_id(const unsigned char *pixels, int width, int height, int top,
+                                     int bottom, int left, int right, graphics_terminal t,
+                                     uint32_t id, graphics_image *out)
 {
-    if (!graphics_image_encode_id(pixels, width, height, t, id, out))
+    return encode_region(pixels, 3, width, height, top, bottom, left, right, t, id, out);
+}
+
+static bool encode_preview(const unsigned char *pixels, int channels, int width, int height,
+                           graphics_terminal t, uint32_t id, graphics_image *out)
+{
+    if (!encode_channels(pixels, channels, width, height, t, id, out))
         return false;
     if (t.protocol == GRAPHICS_KITTY || t.protocol == GRAPHICS_CHAFA)
         return true;
@@ -252,9 +218,9 @@ bool graphics_image_encode_preview(const unsigned char *pixels, int width, int h
             if (h < 1)
                 continue;
             graphics_image *crop = &out->crops[at++];
-            if (!graphics_image_encode_id(pixels + (size_t)top * (size_t)t.cell_height *
-                                                       (size_t)width * 3,
-                                          width, h, t, id, crop)) {
+            if (!encode_channels(pixels + (size_t)top * (size_t)t.cell_height * (size_t)width *
+                                              (size_t)channels,
+                                 channels, width, h, t, id, crop)) {
                 graphics_image_free(out);
                 return false;
             }
@@ -262,4 +228,22 @@ bool graphics_image_encode_preview(const unsigned char *pixels, int width, int h
             crop->crop_bottom = crop_bottom;
         }
     return true;
+}
+
+bool graphics_image_encode_preview(const unsigned char *pixels, int width, int height,
+                                   graphics_terminal t, uint32_t id, graphics_image *out)
+{
+    return encode_preview(pixels, 3, width, height, t, id, out);
+}
+
+bool graphics_image_encode_rgba(const unsigned char *rgba, int width, int height, int top,
+                                int bottom, int left, int right, bool preview, graphics_terminal t,
+                                uint32_t id, graphics_image *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (t.protocol != GRAPHICS_KITTY && t.protocol != GRAPHICS_ITERM2)
+        return false;
+    if (preview && !top && !bottom && !left && !right)
+        return encode_preview(rgba, 4, width, height, t, id, out);
+    return encode_region(rgba, 4, width, height, top, bottom, left, right, t, id, out);
 }

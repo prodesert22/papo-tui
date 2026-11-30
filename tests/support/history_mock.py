@@ -65,6 +65,34 @@ class HistoryMock(MockServer):
             },
         ]
         self.messages = [self.message(n) for n in range(1, count + 1)]
+        self.channel_reads = []
+
+    def find_message(self, channel_id, message_id):
+        for message in self.messages + getattr(self, "sent_messages", []):
+            if message["id"] == message_id and message["channel_id"] == channel_id:
+                return message
+        for channel in self.channels:
+            last = channel.get("last_message") or {}
+            if channel["id"] == channel_id and last.get("id") == message_id:
+                return dict(last, created_at=last.get("created_at", STAMP))
+        return None
+
+    def read_targets(self):
+        return self.channels
+
+    def register_read(self, channel_id, message_id):
+        # As the backend: listing never reads; PUT advances only forward.
+        channel = next((c for c in self.read_targets() if c["id"] == channel_id), None)
+        message = self.find_message(channel_id, message_id)
+        if channel is None or message is None:
+            return None
+        previous = channel.get("last_read_message")
+        stored = previous and self.find_message(channel_id, previous)
+        old = (stored["created_at"], stored["id"]) if stored else ("", "")
+        if old < (message["created_at"], message["id"]):
+            channel["last_read_message"] = message["id"]
+            channel["last_read_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        return message
 
     def message(self, n):
         return {
@@ -82,6 +110,14 @@ class HistoryMock(MockServer):
 
     def route(self, method, path, body):
         url = urlsplit(path)
+        if method == "PUT" and url.path.endswith("/read") and "/channels/" in url.path:
+            channel = url.path.split("/")[-2]
+            self.channel_reads.append((channel, body["message_id"]))
+            return (204, None) if self.register_read(channel, body["message_id"]) else (404, None)
+        if url.path.endswith("/voice/ice-servers") and method == "GET":
+            # The contract allows an empty list; no STUN or TURN server is
+            # reachable from the synthetic environment.
+            return 200, {"ice_servers": []}
         if url.path.endswith("/channels") and method == "GET":
             if self.case == "channels-invalid":
                 return 200, {"channels": [{"id": "../bad"}]}
@@ -121,6 +157,11 @@ class HistoryMock(MockServer):
                 ], None
             query = parse_qs(url.query)
             assert query.get("order") in (["desc"], ["asc"])
+            # Like the backend: 30 per page by default, 1 to 100 when requested.
+            size = query.get("limit", ["30"])[0]
+            if not size.isdigit() or not 1 <= int(size) <= 100:
+                return 400, None
+            size = int(size)
             cursor = query.get("last_id", [None])[0]
             if query.get("order") == ["asc"]:
                 self.newer_calls += 1
@@ -132,15 +173,17 @@ class HistoryMock(MockServer):
                     self.messages.append(self.message(self.count + 1))
                 if self.case == "overlap":
                     lower -= 1
-                page = source[lower : lower + 100]
-                more = lower + 100 < len(source)
+                page = source[lower : lower + size]
+                more = lower + size < len(source)
                 if self.case == "empty-newer":
                     page, more = [], True
                 if self.case == "repeat-newer":
-                    page, more = source[max(0, lower - 100) : lower], True
+                    page, more = source[max(0, lower - size) : lower], True
                 return 200, {"channel_id": channel, "messages": page, "has_more": more}
             upper = self.count
-            if cursor:
+            if cursor == "ffffffff-ffff-ffff-ffff-ffffffffffff":
+                pass  # Every message shares STAMP: all were created up to since.
+            elif cursor:
                 self.older_calls += 1
                 assert query["since"] == [STAMP]
                 upper = int(cursor.split("-")[-1], 16) - (100 if channel == CHANNEL else 500) - 1
@@ -148,12 +191,12 @@ class HistoryMock(MockServer):
                     upper += 1
                 if self.case == "older-error" and self.older_calls == 1:
                     return 503, None
-            page = list(reversed(source[max(0, upper - 100) : upper]))
-            more = upper > 100
+            page = list(reversed(source[max(0, upper - size) : upper]))
+            more = upper > size
             if not cursor and self.sent_messages:
                 messages = source + [m for m in self.sent_messages if m["channel_id"] == channel]
-                page = list(reversed(messages[-100:]))
-                more = len(messages) > 100
+                page = list(reversed(messages[-size:]))
+                more = len(messages) > size
             if self.case == "empty-page" and cursor:
                 page, more = [], True
             if self.case == "empty":
@@ -167,7 +210,7 @@ class HistoryMock(MockServer):
             if self.case == "too-many":
                 page += [self.message(1)]
             if self.case == "repeat" and cursor:
-                page, more = list(reversed(source[-100:])), True
+                page, more = list(reversed(source[-size:])), True
             return 200, {"channel_id": channel, "messages": page, "has_more": more}
         if url.path.endswith("/users/user_summary_batch") and method == "POST":
             self.summary_calls += 1

@@ -2,7 +2,7 @@
 #define PAPO_MEDIA_BACKEND_H
 #include "ui/media/image_decode.h"
 
-#define PAPO_MEDIA_BACKEND_ABI 10U
+#define PAPO_MEDIA_BACKEND_ABI 14U
 /* Bound larger modal surfaces while keeping their buffers within the cache budget. */
 #define VIDEO_FRAME_PIXELS (7U * 1024U * 1024U)
 #define VIDEO_KITTY_FRAME_PIXELS (960U * 540U)
@@ -16,6 +16,9 @@ typedef struct {
     bool (*preview)(const unsigned char *, int, int, graphics_terminal, uint32_t, graphics_image *);
     bool (*region)(const unsigned char *, int, int, int, int, int, int, graphics_terminal, uint32_t,
                    graphics_image *);
+    /* graphics_image_encode_rgba: alpha for Kitty and iTerm2, false otherwise. */
+    bool (*encode_rgba)(const unsigned char *, int, int, int, int, int, int, bool,
+                        graphics_terminal, uint32_t, graphics_image *);
     void (*release_frames)(animation *);
     void *(*allocate)(size_t);
     void *(*allocate_zero)(size_t, size_t);
@@ -31,19 +34,21 @@ typedef struct {
 typedef const image_codec_api *(*image_codec_entry)(const image_codec_host *);
 
 typedef struct {
-    int pause, mute, seek, volume;
-    bool seek_absolute, volume_absolute;
-    double position, volume_level;
+    int pause, mute, seek, volume, loop; /* pause, mute and loop: odd counts toggle. */
+    bool seek_absolute, volume_absolute, speed_set;
+    bool restart; /* Seek to the start and resume, after the end was reached. */
+    double position, volume_level, speed_level;
 } video_controls;
 typedef struct {
-    bool paused, muted, audio_missing, invalid;
-    double position, duration, volume;
+    bool paused, muted, audio_missing, invalid, looping, ended;
+    double position, duration, volume, speed;
     int width, height; /* Display dimensions reported by the player, or zero until known. */
 } video_info;
 typedef struct {
     unsigned abi;
     size_t size, controls_size, info_size;
-    void *(*open)(const char *);
+    /* The path, and whether the graphics card may decode it. */
+    void *(*open)(const char *, bool);
     void (*close)(void *);
     void (*update)(void *, const video_controls *, video_info *);
     bool (*changed)(void *);

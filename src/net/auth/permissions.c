@@ -1,3 +1,5 @@
+#include "config/keymap.h"
+#include "model/text/translation.h"
 #include "net/auth/private.h"
 
 permissions *auth_permissions(auth_client *client)
@@ -13,10 +15,16 @@ void auth_permissions_refresh(auth_client *client)
     if (auth_has_session(client))
         client->recheck_at = 0;
 }
+void auth_permissions_refresh_channels(auth_client *client)
+{
+    if (client)
+        client->permission_wanted |= 4U;
+}
 const char *auth_permissions_notice(const auth_client *client)
 {
-    return client->permission_failed   ? "Permissões indisponíveis. Ctrl+R: tentar novamente."
-           : client->permission_wanted ? "Atualizando permissões…"
+    return client->permission_failed
+               ? K_("Permissões indisponíveis. {k1:app.refresh}: tentar novamente.")
+           : client->permission_wanted ? _("Atualizando permissões…")
                                        : "";
 }
 void auth_internal_permissions_observe(void *context, const json_t *event)
@@ -86,13 +94,13 @@ void auth_internal_permissions_response(auth_client *client, CURLcode result, lo
     if (status == 401) {
         if (client->permission_retried & bit)
             auth_internal_fail(
-                client, "Não foi possível confirmar permissões após renovar. Entre novamente.");
+                client, _("Não foi possível confirmar permissões após renovar. Entre novamente."));
         else {
             client->permission_retried |= bit;
             auth_internal_recover_session(client);
         }
     } else if (status == 403 && auth_internal_problem_is(client, "banned"))
-        auth_internal_fail(client, "O servidor bloqueou esta conta. Entre novamente.");
+        auth_internal_fail(client, _("O servidor bloqueou esta conta. Entre novamente."));
     free(client->response);
     client->response = NULL;
     client->response_length = 0;
@@ -141,6 +149,21 @@ bool auth_internal_permission_admitted(auth_client *client)
                          g_str_has_suffix(client->api_path, "/reset"));
     if (decision == PERMISSION_ALLOWED && member_admin)
         decision = permissions_role(client->permissions, PERMISSION_MANAGE_SERVER);
+    /* Server administration, as each endpoint's contract requires. Creating a
+     * channel or an emoji and deleting one's own emoji are left to the server. */
+    const char *path = client->api_path;
+    bool mutation = client->operation == AUTH_API_MUTATION && path;
+    if (decision == PERMISSION_ALLOWED && path &&
+        ((mutation && !strcmp(path, "/server")) ||
+         (client->operation == AUTH_API_GET && g_str_has_prefix(path, "/admin/audit-logs"))))
+        decision = permissions_role(client->permissions, PERMISSION_MANAGE_SERVER);
+    if (decision == PERMISSION_ALLOWED && mutation &&
+        (!strcmp(path, "/roles") || g_str_has_prefix(path, "/roles/") ||
+         (g_str_has_prefix(path, "/users/") && strstr(path, "/roles"))))
+        decision = permissions_role(client->permissions, PERMISSION_MANAGE_ROLES);
+    if (decision == PERMISSION_ALLOWED && mutation && g_str_has_prefix(path, "/channels/") &&
+        !strstr(path, "/messages") && !strstr(path, "/read") && !strstr(path, "/user/"))
+        decision = permissions_role(client->permissions, PERMISSION_MANAGE_CHANNELS);
     bool pin = client->operation == AUTH_API_MUTATION && client->api_path &&
                g_str_has_suffix(client->api_path, "/pin");
     if (decision == PERMISSION_ALLOWED && pin)

@@ -3,7 +3,9 @@
 #endif
 #include "model/assets/catalog.h"
 #include "config/app_mode.h"
+#include "config/keymap.h"
 #include "model/conversation/history.h"
+#include "model/text/translation.h"
 #include "net/auth/session_time.h"
 #include "net/clock.h"
 #include "platform/runtime.h"
@@ -32,7 +34,11 @@ struct chat_assets {
     size_t count, bytes;
     uint64_t revision, emoji_revision, epoch, refreshed, tick, visible_tick;
     bool wanted, loaded, failed, refreshing;
-    char directory[4096], cursor[64], last_id[37], endpoint[320], notice[160];
+    /* appending: this pass reads only what follows the newest emoji known, so
+     * it keeps the others. again: an emoji was created while a pass ran, which
+     * may have read its last page before it; one more appending pass follows. */
+    bool appending, again;
+    char directory[4096], cursor[65], last_id[37], endpoint[320], notice[160];
     json_t *profiles;
     uint64_t profile_versions[4];
 };
@@ -165,10 +171,45 @@ void chat_assets_emojis_request(chat_assets *a, bool refresh)
     a->wanted = true;
     a->failed = false;
     a->refreshing = true;
+    a->appending = false;
     ++a->epoch;
     a->cursor[0] = a->last_id[0] = 0;
-    snprintf(a->notice, sizeof(a->notice), "Carregando emojis…");
+    snprintf(a->notice, sizeof(a->notice), _("Carregando emojis…"));
     ++a->revision;
+}
+/* Reads the emojis created after the newest one known, in the order the list
+ * is read: by creation time, then ID, as the server pages it. */
+static void append(chat_assets *a)
+{
+    const server_emoji *newest = NULL;
+    uint64_t newest_at = 0;
+    for (size_t i = 0; i < a->count; ++i) {
+        uint64_t at;
+        if (!session_time_parse(a->emojis[i].created, &at))
+            continue;
+        if (!newest || at > newest_at ||
+            (at == newest_at && strcmp(a->emojis[i].id, newest->id) > 0)) {
+            newest = &a->emojis[i];
+            newest_at = at;
+        }
+    }
+    a->wanted = a->appending = true;
+    a->again = false;
+    /* With none known yet the pass starts at the beginning, as a full one. */
+    snprintf(a->cursor, sizeof(a->cursor), "%s", newest ? newest->created : "");
+    snprintf(a->last_id, sizeof(a->last_id), "%s", newest ? newest->id : "");
+    ++a->revision;
+}
+void chat_assets_emoji_created(chat_assets *a)
+{
+    if (!a || app_mode_get() == APP_MODE_ULTRALIGHT)
+        return;
+    if (a->wanted)
+        a->again = true;
+    /* A catalog never read, or whose last read failed, is read whole when it
+     * is asked for next: that read has the new emoji. */
+    else if (a->loaded && !a->failed)
+        append(a);
 }
 bool chat_assets_emojis_wanted(const chat_assets *a)
 {
@@ -248,24 +289,29 @@ bool chat_assets_emojis_response(chat_assets *a, json_t *response, long status)
             snprintf(a->last_id, sizeof(a->last_id), "%s", str(last, "id"));
         }
     } else if (ok) {
-        for (size_t n = 0; n < a->count;) {
+        /* A whole read drops what it did not see: emojis removed meanwhile. */
+        for (size_t n = 0; n < a->count && !a->appending;) {
             if (a->emojis[n].seen != a->epoch)
                 emoji_drop(a, n);
             else
                 ++n;
         }
-        a->wanted = a->refreshing = false;
+        /* Only a whole read restarts the wait for the next periodic one. */
+        if (!a->appending)
+            net_now_ms(&a->refreshed);
+        a->wanted = a->refreshing = a->appending = false;
         a->loaded = true;
-        net_now_ms(&a->refreshed);
-        snprintf(a->notice, sizeof(a->notice), "%zu emojis do servidor · Ctrl+R atualizar",
-                 a->count);
+        snprintf(a->notice, sizeof(a->notice),
+                 K_("%zu emojis do servidor · {k1:app.refresh} atualizar"), a->count);
+        if (a->again)
+            append(a);
     }
     if (!ok) {
-        a->wanted = false;
+        a->wanted = a->appending = a->again = false;
         a->failed = true;
         snprintf(a->notice, sizeof(a->notice),
-                 status == 429 ? "Limite atingido · Aguarde e use Ctrl+R"
-                               : "Falha nos emojis · Ctrl+R tentar novamente");
+                 status == 429 ? K_("Limite atingido · Aguarde e use {k1:app.refresh}")
+                               : K_("Falha nos emojis · {k1:app.refresh} tentar novamente"));
     }
     ++a->revision;
     ++a->emoji_revision;
@@ -290,7 +336,7 @@ const server_emoji *chat_assets_emoji_id(const chat_assets *a, const char *id)
 }
 const char *chat_assets_notice(const chat_assets *a)
 {
-    return a ? a->notice : "Emojis indisponíveis";
+    return a ? a->notice : _("Emojis indisponíveis");
 }
 uint64_t chat_assets_revision(const chat_assets *a)
 {
@@ -564,7 +610,7 @@ void chat_assets_clear_media(chat_assets *a)
     a->wanted = a->loaded = a->failed = a->refreshing = false;
     ++a->revision;
     ++a->emoji_revision;
-    snprintf(a->notice, sizeof(a->notice), "Emojis gráficos desativados no modo ultralight.");
+    snprintf(a->notice, sizeof(a->notice), _("Emojis gráficos desativados no modo ultralight."));
 }
 
 void chat_assets_profile_observe(chat_assets *a, const json_t *profile, uint64_t version)

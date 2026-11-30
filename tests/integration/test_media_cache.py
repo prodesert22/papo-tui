@@ -63,6 +63,51 @@ class Cache(unittest.TestCase):
             self.assertEqual(list(Path(directory).iterdir()), [path])
             self.assertTrue(all(not r[2] for r in server.requests if "/webhooks/" in r[1]))
 
+    def test_a_picture_the_terminal_enlarges_goes_as_it_is_with_the_cells_it_fills(self):
+        with HistoryMock(count=1) as server, tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [BINARY, server.url, "stretch"],
+                env=dict(os.environ, TMPDIR=directory),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(json.loads(result.stdout)["stretch"])
+
+    def test_live_pictures_replaced_while_painted_leave_no_memory_behind(self):
+        with HistoryMock(count=1) as server, tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [BINARY, server.url, "live"],
+                env=dict(os.environ, TMPDIR=directory),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            report = json.loads(result.stdout)
+            self.assertTrue(report["live"])
+            # Three hundred 960x540 pictures are 466 MB; a few live at a time.
+            self.assertLess(report["peak_megabytes"], 64)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_screen_pixels_are_ready_at_once_and_kept_until_dropped(self):
+        with HistoryMock(count=1) as server, tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [BINARY, server.url, "pixels"],
+                env=dict(os.environ, TMPDIR=directory),
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            report = json.loads(result.stdout)
+            self.assertTrue(report["kept_under_pressure"])
+            self.assertEqual((report["decodes"], report["requests"]), (0, 0))
+            # Nothing a member shares is written to disk.
+            self.assertEqual(list(Path(directory).iterdir()), [])
+            self.assertFalse(any("/attachments/" in r[1] for r in server.requests))
+
     def test_batch_coalesces_sizes_before_starting_one_decode(self):
         with HistoryMock(count=1) as server, tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "source.png"

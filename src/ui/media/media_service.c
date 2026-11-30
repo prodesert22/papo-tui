@@ -1,5 +1,6 @@
 #include "ui/media/media_service.h"
 #include "config/app_mode.h"
+#include "model/text/translation.h"
 #include "ui/media/media_process.h"
 #include "ui/media/media_wire.h"
 #include <stdatomic.h>
@@ -23,7 +24,7 @@ static GVariant *rpc(unsigned op, GVariant *payload, bool (*cancel)(void *), voi
     last_error = NULL;
     GVariant *v = media_process_call(op, payload, cancel, context);
     if (!v)
-        last_error = "Auxiliar de mídia ausente ou indisponível. Reinstale o aplicativo.";
+        last_error = _("Auxiliar de mídia ausente ou indisponível. Reinstale o aplicativo.");
     return v;
 }
 static GVariant *result(GVariant *response)
@@ -40,9 +41,10 @@ static GVariant *result(GVariant *response)
         if (g_variant_is_of_type(value, G_VARIANT_TYPE_STRING)) {
             const char *message = g_variant_get_string(value, NULL);
             if (!strcmp(message, "image-module"))
-                last_error = "Módulo de imagens ausente ou incompatível. Reinstale o aplicativo.";
+                last_error =
+                    _("Módulo de imagens ausente ou incompatível. Reinstale o aplicativo.");
             if (!strcmp(message, "video-module"))
-                last_error = "Módulo de vídeo ausente ou incompatível. Reinstale o aplicativo.";
+                last_error = _("Módulo de vídeo ausente ou incompatível. Reinstale o aplicativo.");
         }
         g_variant_unref(value);
         return NULL;
@@ -202,7 +204,7 @@ typedef struct {
 static GVariant *player_call(remote_player *p, unsigned op, GVariant *payload)
 {
     if (!p || p->broken || p->generation != media_process_generation() ||
-        app_mode_get() != APP_MODE_NORMAL) {
+        app_mode_get() == APP_MODE_ULTRALIGHT) {
         g_variant_ref_sink(payload);
         g_variant_unref(payload);
         return NULL;
@@ -212,12 +214,13 @@ static GVariant *player_call(remote_player *p, unsigned op, GVariant *payload)
         p->broken = true;
     return v;
 }
-static void *player_open(const char *path)
+static void *player_open(const char *path, bool hardware)
 {
-    if (app_mode_get() != APP_MODE_NORMAL)
+    if (app_mode_get() == APP_MODE_ULTRALIGHT)
         return NULL;
     uint64_t generation = media_process_generation();
-    GVariant *v = result(rpc(MEDIA_RPC_VIDEO_OPEN, g_variant_new_string(path), NULL, NULL));
+    GVariant *v =
+        result(rpc(MEDIA_RPC_VIDEO_OPEN, g_variant_new("(sb)", path, hardware), NULL, NULL));
     if (!v)
         return NULL;
     remote_player *p = calloc(1, sizeof(*p));
@@ -300,7 +303,7 @@ const video_player_api *media_video_backend(void)
         sizeof(video_info),     player_open,    player_close,
         player_update,          player_changed, player_render,
         player_wakeup};
-    return app_mode_get() == APP_MODE_NORMAL ? &api : NULL;
+    return app_mode_get() != APP_MODE_ULTRALIGHT ? &api : NULL;
 }
 static gpointer detect(gpointer unused)
 {
@@ -314,14 +317,18 @@ static gpointer detect(gpointer unused)
     }
     return NULL;
 }
-bool media_service_iterm2(void)
+int media_service_iterm2_state(void)
 {
-    if (app_mode_get() != APP_MODE_NORMAL)
-        return false;
+    if (app_mode_get() == APP_MODE_ULTRALIGHT)
+        return 0;
     bool expected = false;
     if (atomic_compare_exchange_strong(&detecting, &expected, true)) {
         GThread *thread = g_thread_new("media-detect", detect, NULL);
         g_thread_unref(thread);
     }
-    return atomic_load(&detected_iterm) == 1;
+    return atomic_load(&detected_iterm);
+}
+bool media_service_iterm2(void)
+{
+    return app_mode_get() == APP_MODE_NORMAL && media_service_iterm2_state() == 1;
 }

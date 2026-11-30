@@ -8,7 +8,7 @@ from tools.contract import Contract, ROOT
 
 OPERATIONS = {
     "/health": ["get"],
-    "/server": ["get"],
+    "/server": ["get", "patch"],
     "/auth/register": ["post"],
     "/auth/login_server": ["post"],
     "/auth/login": ["post"],
@@ -18,7 +18,21 @@ OPERATIONS = {
     "/auth/connected_devices": ["get"],
     "/auth/drop_connection": ["post"],
     "/channels": ["get", "post"],
-    "/channels/{channel_id}": ["delete"],
+    "/channels/{channel_id}": ["put", "delete"],
+    "/channels/{channel_id}/change_position": ["put"],
+    "/channels/{channel_id}/permissions/{role_id}": ["put"],
+    "/channels/{channel_id}/role/{role_id}": ["delete"],
+    "/roles": ["get", "post"],
+    "/roles/{role_id}": ["put", "delete"],
+    "/users/{user_id}/roles": ["post"],
+    "/users/{user_id}/roles/{role_id}": ["delete"],
+    "/users/{user_id}/ban": ["put"],
+    "/users/{user_id}/reset": ["post"],
+    "/emojis": ["get", "post"],
+    "/emojis/{emoji_id}": ["delete"],
+    "/webhooks": ["get", "post"],
+    "/webhooks/{webhook_id}": ["patch", "delete"],
+    "/admin/audit-logs": ["get"],
     "/channels/{channel_id}/messages": ["get"],
     "/messages": ["post"],
     "/messages/{message_id}": ["put", "delete"],
@@ -34,7 +48,33 @@ OPERATIONS = {
     "/users/{user_id}/notifications": ["get"],
     "/users/{user_id}/read_notification": ["put"],
     "/channels/{channel_id}/user/{user_id}/settings": ["post"],
+    "/users/settings": ["put"],
     "/ws": ["get"],
+}
+
+# Behavior the specification leaves open, confirmed in the backend source, and
+# how the client handles it without promising more.
+GAPS = {
+    ("/emojis", "get"): [
+        "`emoji_created` não traz `image_blob`: o cliente relê `GET /emojis` a partir do emoji mais novo que conhece (`since` + `last_id`), sem reler a lista inteira.",
+        "Não há evento para emoji excluído: a remoção aparece na releitura completa, a cada 5 minutos ou com Ctrl+R no seletor de emojis.",
+    ],
+    ("/channels/{channel_id}/change_position", "put"): [
+        "O backend desloca em uma posição todos os canais entre a posição antiga e a nova e emite `channel_update` só do canal movido. O cliente relê `GET /channels` depois de qualquer evento de canal, em vez de recalcular as posições dos demais.",
+        '`parent_id` nulo não distingue "sem categoria" de um canal anterior ao campo, que segue a categoria que o precede na ordem. O cliente trata os dois da mesma forma (categoria anterior na ordem) e, ao mover um canal, sempre envia `parent_id`, para que o resultado não dependa da posição dos outros canais.',
+        "Excluir um canal não renumera os demais, e `new_position` é validado contra o número de canais: depois de exclusões, uma posição existente pode ser recusada com 400. O cliente não contorna; mostra a recusa e relê a lista.",
+        "Excluir uma categoria deixa os canais dela com `parent_id` nulo sem evento para eles; a releitura após `channel_delete` cobre o caso.",
+    ],
+    ("/auth/whoami", "get"): [
+        "`settings.config` pode vir parcial (fixture `whoami`): campos ausentes usam os padrões do contrato.",
+        "Não há evento de tempo real para configurações alteradas em outro aparelho; o cliente relê `settings` a cada validação periódica do whoami (15–30 s).",
+    ],
+    ("/users/settings", "put"): [
+        "O backend substitui a configuração inteira: um booleano omitido é gravado como `false` e `theme`, `fontSize` ou `messageDensity` vazios geram 400. O cliente sempre envia a configuração completa, preservando chaves desconhecidas da última cópia do servidor.",
+        "`version` é a versão do esquema (1), não um controle de concorrência: a última gravação vence. O cliente não repete o PUT automaticamente após falha ou resultado incerto.",
+        "O backend não interpreta nenhum campo. No cliente: `theme` e `display` valem para a aba ativa; `notifications.*` filtra avisos, prévia e sons do próprio servidor, combinados com as chaves locais do aparelho; `mentions` controla avisos de menções; `sound` também cobre os sons de chamada de voz.",
+        "`display.fontSize` não se aplica no terminal: é preservado ao salvar, sem controle na interface.",
+    ],
 }
 
 
@@ -78,6 +118,11 @@ def render():
                     "",
                 ]
             )
+            gaps = GAPS.get((path, method), [])
+            if gaps:
+                lines.extend(["Lacunas registradas:", ""])
+                lines.extend("- " + markdown(gap) for gap in gaps)
+                lines.append("")
             parameters = [
                 contract.resolve(p)
                 for p in path_item.get("parameters", []) + operation.get("parameters", [])

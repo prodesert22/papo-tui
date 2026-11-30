@@ -74,6 +74,7 @@ def build_cases():
         "type": "text",
         "position": 1,
         "topic": None,
+        "parent_id": None,
         "permissions": [],
         "created_at": DATE,
         "last_message": None,
@@ -335,6 +336,71 @@ def build_cases():
         {"notification_settings": "off"},
         request=True,
     )
+    user_config = {
+        "theme": "light",
+        "notifications": {
+            "enabled": True,
+            "messagePreview": False,
+            "sound": False,
+            "mentions": True,
+        },
+        "display": {
+            "fontSize": "medium",
+            "messageDensity": "compact",
+            "showTimestamps": False,
+            "showAvatars": True,
+        },
+    }
+    add(
+        "whoami_full_settings",
+        "/auth/whoami",
+        "get",
+        {**user, "settings": {"version": 1, "config": user_config}},
+    )
+    add(
+        "user_settings_request",
+        "/users/settings",
+        "put",
+        {"config": user_config},
+        request=True,
+    )
+    add(
+        "user_settings_without_config",
+        "/users/settings",
+        "put",
+        {"theme": "dark"},
+        request=True,
+        valid=False,
+        purpose="Corpo sem o campo obrigatório config",
+    )
+    add(
+        "user_settings_bad_theme",
+        "/users/settings",
+        "put",
+        {"config": {**user_config, "theme": "blue"}},
+        request=True,
+        valid=False,
+        purpose="theme fora do enum é recusado",
+    )
+    add(
+        "user_settings",
+        "/users/settings",
+        "put",
+        {"user_id": USER, "version": 1, "config": user_config, "updated_at": DATE},
+    )
+    add(
+        "user_settings_invalid",
+        "/users/settings",
+        "put",
+        {
+            "type": "https://papo.invalid/errors/invalid-param",
+            "title": "Parâmetro inválido",
+            "status": 400,
+            "detail": "campo ausente ou inválido",
+        },
+        400,
+        media="application/problem+json",
+    )
     for status, path, method in [
         (400, "/auth/login", "post"),
         (401, "/auth/whoami", "get"),
@@ -417,6 +483,203 @@ def build_cases():
                 "post",
                 dict(results=page, has_more=number == 1),
             )
+    # Server administration, as sent and read by Configurações do servidor.
+    role_flags = {
+        "manage_server": False,
+        "manage_channels": False,
+        "manage_roles": True,
+        "ban_members": False,
+        "pin_message": True,
+        "everyone_message": False,
+        "send_attachment": True,
+    }
+    role = {
+        "id": str(UUID(int=20)),
+        "name": "Fixture equipe",
+        "color": "#3BA55D",
+        "permissions": role_flags,
+        "created_at": DATE,
+    }
+    server = {
+        "id": str(UUID(int=5)),
+        "name": "Fixture",
+        "icon_blob": "",
+        "icon_format": "",
+        "owner_id": USER,
+        "public": True,
+        "owner_username": "fixture_alice",
+        "created_at": DATE,
+        "channel_count": 1,
+        "member_count": 2,
+        "role_count": 1,
+    }
+    add("server_patch_name", "/server", "patch", {"name": "Fixture nova"}, request=True)
+    add(
+        "server_patch_private",
+        "/server",
+        "patch",
+        {"public": False, "password": "Synthetic!123"},
+        request=True,
+    )
+    add(
+        "server_patch_icon_remove",
+        "/server",
+        "patch",
+        {"icon_blob": "", "icon_format": ""},
+        request=True,
+    )
+    add("server_patch_response", "/server", "patch", server)
+    add(
+        "roles_list",
+        "/roles",
+        "get",
+        {"roles": [role, dict(role, id=str(UUID(int=21)), color=None)]},
+    )
+    role_request = {"name": "Fixture equipe", "color": "#3BA55D", "permissions": role_flags}
+    add("role_create_request", "/roles", "post", role_request, request=True)
+    add("role_create_response", "/roles", "post", role, 201)
+    add("role_update_request", "/roles/{role_id}", "put", role_request, request=True)
+    add("role_update_response", "/roles/{role_id}", "put", role)
+    add(
+        "channel_create_request",
+        "/channels",
+        "post",
+        {"name": "fixture-avisos", "type": "voice", "topic": "Avisos"},
+        request=True,
+    )
+    add("channel_create_response", "/channels", "post", channel, 201)
+    add(
+        "channel_update_request",
+        "/channels/{channel_id}",
+        "put",
+        {"name": "fixture-geral", "topic": ""},
+        request=True,
+    )
+    add(
+        "channel_position_request",
+        "/channels/{channel_id}/change_position",
+        "put",
+        {"old_position": 2, "new_position": 1},
+        request=True,
+    )
+    add(
+        "channel_category_request",
+        "/channels/{channel_id}/change_position",
+        "put",
+        {"old_position": 2, "new_position": 3, "parent_id": str(UUID(int=5))},
+        request=True,
+    )
+    add(
+        "channel_uncategorized_request",
+        "/channels/{channel_id}/change_position",
+        "put",
+        {"old_position": 3, "new_position": 1, "parent_id": ""},
+        request=True,
+    )
+    channel_flags = {
+        "read_channel": True,
+        "send_messages": True,
+        "delete_messages": False,
+        "connect_voice": False,
+    }
+    add(
+        "channel_role_request",
+        "/channels/{channel_id}/permissions/{role_id}",
+        "put",
+        {"permissions": channel_flags},
+        request=True,
+    )
+    add(
+        "emoji_create_request",
+        "/emojis",
+        "post",
+        {"name": "fixture_aceno", "image_blob": "iVBORw0KGgo=", "format": "PNG"},
+        request=True,
+    )
+    add(
+        "emojis_page",
+        "/emojis",
+        "get",
+        {
+            "emojis": [
+                {
+                    "id": str(UUID(int=30)),
+                    "name": "fixture_festa",
+                    "format": "PNG",
+                    "image_blob": "iVBORw0KGgo=",
+                    "created_by": PEER,
+                    "created_at": DATE,
+                }
+            ],
+            "has_more": False,
+        },
+    )
+    webhook = {
+        "id": str(UUID(int=70)),
+        "channel_id": CHANNEL,
+        "name": "fixture-deploys",
+        "display_name": "Robô de deploy",
+        "created_by": USER,
+        "created_at": DATE,
+    }
+    add(
+        "webhook_create_request",
+        "/webhooks",
+        "post",
+        {"channel_id": CHANNEL, "name": "fixture-deploys"},
+        request=True,
+    )
+    add(
+        "webhook_create_response",
+        "/webhooks",
+        "post",
+        dict(webhook, token="0123456789abcdef" * 4),
+        201,
+    )
+    add("webhooks_list", "/webhooks", "get", {"webhooks": [webhook]})
+    add(
+        "webhook_update_request",
+        "/webhooks/{webhook_id}",
+        "patch",
+        {"display_name": "Robô de deploy", "avatar": "iVBORw0KGgo=", "avatar_format": "png"},
+        request=True,
+    )
+    add("webhook_update_response", "/webhooks/{webhook_id}", "patch", webhook)
+    add(
+        "user_role_request",
+        "/users/{user_id}/roles",
+        "post",
+        {"role_id": role["id"]},
+        request=True,
+    )
+    add(
+        "audit_logs_page",
+        "/admin/audit-logs",
+        "get",
+        {
+            "logs": [
+                {
+                    "id": str(UUID(int=40)),
+                    "actor_username": "fixture_alice",
+                    "action": "role.create",
+                    "entity_type": "role",
+                    "target_user_id": None,
+                    "metadata": {"name": "Fixture equipe"},
+                    "created_at": DATE,
+                },
+                {
+                    "id": str(UUID(int=41)),
+                    "actor_username": "fixture_alice",
+                    "action": "user.ban",
+                    "entity_type": "user",
+                    "target_user_id": PEER,
+                    "metadata": {},
+                    "created_at": DATE,
+                },
+            ],
+            "has_more": True,
+        },
+    )
     return cases
 
 
@@ -461,6 +724,7 @@ def build_events():
             "channel_type": "text",
             "position": 1,
             "topic": None,
+            "parent_id": None,
         },
         {
             "type": "channel_update",
@@ -468,8 +732,19 @@ def build_events():
             "name": "fixture-geral",
             "position": 1,
             "topic": None,
+            "parent_id": str(UUID(int=5)),
         },
         {"type": "channel_delete", "channel_id": CHANNEL},
+        {
+            "type": "emoji_created",
+            "emoji": {
+                "id": str(UUID(int=9)),
+                "name": "fixture_festa",
+                "format": "PNG",
+                "created_by": USER,
+                "created_at": "2026-10-12T08:00:00.227984-04:00",
+            },
+        },
         {"type": "dm_update", "dm": direct},
         {
             "type": "new_notification",
@@ -501,6 +776,47 @@ def build_events():
             "unicode": "👍",
             "count": 2,
         },
+        {
+            "type": "voice_joined",
+            "channel_id": CHANNEL,
+            "members": [
+                {
+                    "user_id": PEER,
+                    "muted": False,
+                    "camera_on": False,
+                    "screen_sharing": True,
+                    "screen_audio": True,
+                }
+            ],
+            "active_speakers": [PEER],
+        },
+        {
+            "type": "voice_state_update",
+            "channel_id": CHANNEL,
+            "user_id": PEER,
+            "muted": True,
+            "camera_on": False,
+            "screen_sharing": True,
+            "screen_audio": False,
+        },
+        {
+            "type": "voice_state_update",
+            "channel_id": CHANNEL,
+            "user_id": PEER,
+            "muted": False,
+            "camera_on": False,
+            "screen_sharing": False,
+        },
+        {
+            "type": "voice_audio_routes",
+            "channel_id": CHANNEL,
+            "routes": [
+                {"track_id": "papo-audio-0", "user_id": PEER, "kind": "audio"},
+                {"track_id": "papo-screen-audio-0", "user_id": PEER, "kind": "screen_audio"},
+            ],
+        },
+        {"type": "active_speaker_update", "channel_id": CHANNEL, "user_ids": [PEER]},
+        {"type": "voice_leave", "channel_id": CHANNEL, "user_id": PEER},
         {"type": "presence_activity"},
         {"type": "heartbeat"},
         {"type": "heartbeat_ack"},

@@ -29,6 +29,8 @@ typedef struct {
     graphics_terminal terminal;
     uint32_t image_id;
     bool preview, native, video_poster;
+    /* A short silent video decoded as a looping animation, like a GIF. */
+    bool video_clip;
     bool decode_only, retain_static, static_only;
     animation *animation;
     size_t frame;
@@ -40,6 +42,11 @@ typedef struct {
     /* Fill the output with a proportional center crop instead of letterboxing. */
     bool cover;
     bool notification_badge; /* Centered red badge; glyph text is its optional count. */
+    bool play_badge;         /* Play mark over the picture: a still cover of a video. */
+    /* Kitty only: the raster is sent as it is and the terminal enlarges it to
+     * the cells of width x height, which the picture is taken to fill. A
+     * picture enlarged here is as many pixels as the area, every frame. */
+    bool stretch;
 } image_decode_request;
 void animation_ref(animation *frames);
 void animation_free(animation *frames);

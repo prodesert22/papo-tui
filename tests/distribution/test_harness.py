@@ -40,8 +40,10 @@ class HarnessTests(unittest.TestCase):
         script = ROOT / "tests/terminal/test_media_terminal.py"
         cases = [case for case in discover(script) if "floating_panels" in case]
         panels = {
+            "configuracoes",
             "ajuda-do-contexto",
             "ajuda-global",
+            "ir-para-conversa",
             "anexar-arquivos",
             "remover-anexo",
             "emojis-esc-voltar",
@@ -53,6 +55,7 @@ class HarnessTests(unittest.TestCase):
             "mensagens-fixadas",
             "detalhes-da-mensagem",
             "ir-para-mensagem",
+            "perfil-do-membro",
         }
         expected = {
             "MediaTerminal.test_floating_panels_preserve_uncovered_attachment_pixels"

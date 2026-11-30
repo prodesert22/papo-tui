@@ -1,4 +1,6 @@
 #include "platform/file_transfer.h"
+#include "config/keymap.h"
+#include "model/text/translation.h"
 #include <string.h>
 
 typedef struct {
@@ -17,12 +19,12 @@ static void portal_response(GDBusConnection *bus, const char *sender, const char
     if (reply->handle && !strcmp(path, reply->handle) && !reply->response)
         reply->response = g_variant_ref(parameters);
 }
-GPtrArray *platform_pick_files(GCancellable *cancel, GError **error)
+static GPtrArray *portal_choose(const char *save_name, GCancellable *cancel, GError **error)
 {
     if ((!g_getenv("DISPLAY") || !*g_getenv("DISPLAY")) &&
         (!g_getenv("WAYLAND_DISPLAY") || !*g_getenv("WAYLAND_DISPLAY")) &&
         !g_getenv("FLATPAK_ID")) {
-        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, "Sem desktop local.");
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED, _("Sem desktop local."));
         return NULL;
     }
     GMainContext *context = g_main_context_new();
@@ -37,13 +39,17 @@ GPtrArray *platform_pick_files(GCancellable *cancel, GError **error)
                              : 0;
     GVariantBuilder options;
     g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
-    g_variant_builder_add(&options, "{sv}", "multiple", g_variant_new_boolean(true));
-    g_variant_builder_add(&options, "{sv}", "directory", g_variant_new_boolean(false));
+    if (save_name) {
+        g_variant_builder_add(&options, "{sv}", "current_name", g_variant_new_string(save_name));
+    } else {
+        g_variant_builder_add(&options, "{sv}", "multiple", g_variant_new_boolean(true));
+        g_variant_builder_add(&options, "{sv}", "directory", g_variant_new_boolean(false));
+    }
     GVariant *reply =
         bus ? g_dbus_connection_call_sync(
                   bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-                  "org.freedesktop.portal.FileChooser", "OpenFile",
-                  g_variant_new("(ss@a{sv})", "", "Anexar arquivos",
+                  "org.freedesktop.portal.FileChooser", save_name ? "SaveFile" : "OpenFile",
+                  g_variant_new("(ss@a{sv})", "", save_name ? "Salvar anexo" : "Anexar arquivos",
                                 g_variant_builder_end(&options)),
                   G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, 2000, cancel, error)
             : NULL;
@@ -82,14 +88,14 @@ GPtrArray *platform_pick_files(GCancellable *cancel, GError **error)
             } else
                 g_set_error_literal(error, G_IO_ERROR,
                                     status == 1 ? G_IO_ERROR_CANCELLED : G_IO_ERROR_NOT_SUPPORTED,
-                                    "Seletor nativo fechado.");
+                                    _("Seletor nativo fechado."));
             g_variant_unref(results);
         }
         g_variant_unref(reply);
     } else if (!g_cancellable_is_cancelled(cancel)) {
         g_clear_error(error);
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-                            "Seletor nativo indisponível.");
+                            _("Seletor nativo indisponível."));
     }
     if (subscription)
         g_dbus_connection_signal_unsubscribe(bus, subscription);
@@ -98,6 +104,20 @@ GPtrArray *platform_pick_files(GCancellable *cancel, GError **error)
     g_main_context_pop_thread_default(context);
     g_main_context_unref(context);
     return paths;
+}
+
+GPtrArray *platform_pick_files(GCancellable *cancel, GError **error)
+{
+    return portal_choose(NULL, cancel, error);
+}
+char *platform_pick_save(const char *name, GCancellable *cancel, GError **error)
+{
+    GPtrArray *paths = portal_choose(name && *name ? name : "arquivo", cancel, error);
+    char *path = paths && paths->len ? g_strdup(g_ptr_array_index(paths, 0)) : NULL;
+    if (paths && !path)
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CANCELLED, _("Seletor nativo fechado."));
+    g_clear_pointer(&paths, g_ptr_array_unref);
+    return path;
 }
 
 static GBytes *helper(const char *const *argv, gsize limit, GCancellable *cancel, GError **error)
@@ -120,7 +140,7 @@ static GBytes *helper(const char *const *argv, gsize limit, GCancellable *cancel
             break;
         if ((gsize)n > limit - bytes->len) {
             g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NO_SPACE,
-                                "Conteúdo do clipboard excede o limite local.");
+                                _("Conteúdo do clipboard excede o limite local."));
             ok = false;
         } else
             g_byte_array_append(bytes, buffer, (guint)n);
@@ -158,7 +178,8 @@ clipboard_content *platform_read_clipboard(GCancellable *cancel, GError **error)
     bool wayland = g_getenv("WAYLAND_DISPLAY") && *g_getenv("WAYLAND_DISPLAY");
     if (!wayland && (!g_getenv("DISPLAY") || !*g_getenv("DISPLAY"))) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-                            "Clipboard indisponível; use Anexar/Ctrl+O ou a colagem do terminal.");
+                            K_("Clipboard indisponível; use Anexar/{k1:conversation.attach} ou a "
+                               "colagem do terminal."));
         return NULL;
     }
     const char *wl[] = {"wl-paste", "--list-types", NULL};
@@ -170,7 +191,7 @@ clipboard_content *platform_read_clipboard(GCancellable *cancel, GError **error)
     g_bytes_unref(offered);
     if (!types) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                            "Formatos do clipboard inválidos.");
+                            _("Formatos do clipboard inválidos."));
         return NULL;
     }
     const char *type = strstr(types, "x-special/gnome-copied-files")
@@ -185,7 +206,7 @@ clipboard_content *platform_read_clipboard(GCancellable *cancel, GError **error)
     g_free(types);
     if (!type) {
         g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
-                            "Clipboard sem arquivos, imagem ou texto compatível.");
+                            _("Clipboard sem arquivos, imagem ou texto compatível."));
         return NULL;
     }
     bool image = g_str_has_prefix(type, "image/");

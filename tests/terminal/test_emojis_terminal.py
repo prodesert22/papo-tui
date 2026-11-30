@@ -13,6 +13,7 @@ import re
 import struct
 import subprocess
 import termios
+import zlib
 import threading
 import terminal_media as media_tests
 from history_mock import CHANNEL, STAMP, uuid
@@ -80,8 +81,9 @@ class EmojiTerminal(support.EmojiTerminal):
             try:
                 t.send("antes depois\x1b[1;5D\x05")
                 self.wait(t, "Emojis · Esc voltar")
+                # The CLDR name finds the emoji, which is shown by its Discord name.
                 t.send("family: man, woman, girl, boy")
-                self.wait(t, "família")
+                self.wait(t, ":family_mwgb:")
                 t.send("\n")
                 self.until(t, lambda: "Emojis · Esc voltar" not in "\n".join(t.screen.display))
                 self.assertNotIn("Emojis · Esc voltar", "\n".join(t.screen.display))
@@ -111,6 +113,65 @@ class EmojiTerminal(support.EmojiTerminal):
                 t.send("\n")
                 self.until(t, lambda: s.message_count == 1)
                 self.assertEqual(s.sent_messages[0]["content"], ":gato 界: 🚀")
+            finally:
+                self.assertTrue(t.close())
+
+    def test_discord_names_and_aliases_complete_standard_emojis(self):
+        with self.server() as s:
+            t = self.open(s, protocol="kitty")
+            try:
+                popup = "Emojis · mais usados"
+
+                def closed():
+                    return popup not in "\n".join(t.screen.display)
+
+                # An alias finds the emoji, shown by its name and other aliases.
+                t.send(":+1")
+                self.wait(t, popup)
+                self.wait(t, "thumbsup")
+                self.wait(t, "Unicode · :+1: :thumbup: :thumbs_up:")
+                t.send("\t")
+                self.until(t, closed)
+                # The closing colon of a complete name inserts the emoji by itself.
+                t.send(" :-1")
+                self.wait(t, "thumbsdown")
+                t.send(":")
+                self.until(t, closed)
+                # After Esc the name stays as it was typed.
+                t.send(" :tada")
+                self.wait(t, popup)
+                t.send("\x1b")
+                self.until(t, closed)
+                t.send(":")
+                self.wait(t, ":tada:")
+                self.assertEqual(s.message_count, 0)
+                t.send("\n")
+                self.until(t, lambda: s.message_count == 1)
+                self.assertEqual(s.sent_messages[0]["content"], "👍 👎 :tada:")
+            finally:
+                self.assertTrue(t.close())
+
+    def test_colon_completion_reopens_right_after_a_completed_server_emoji(self):
+        with self.server() as s:
+            t = self.open(s, protocol="kitty")
+            try:
+                popup = "Emojis · mais usados"
+                t.send(":gato_界")
+                self.wait(t, "gato 界")
+                t.send("\t")
+                self.until(t, lambda: popup not in "\n".join(t.screen.display))
+                # The completed :gato 界: ends in a colon; the next one starts there.
+                t.send(":gat")
+                self.wait(t, popup)
+                t.send("\t")
+                self.until(t, lambda: popup not in "\n".join(t.screen.display))
+                # A double colon that does not end an emoji still opens nothing.
+                t.send(" C::ga")
+                t.read(0.5)
+                self.assertNotIn(popup, "\n".join(t.screen.display))
+                t.send("\n")
+                self.until(t, lambda: s.message_count == 1)
+                self.assertEqual(s.sent_messages[0]["content"], ":gato 界::gato 界: C::ga")
             finally:
                 self.assertTrue(t.close())
 
@@ -217,6 +278,55 @@ class EmojiTerminal(support.EmojiTerminal):
             finally:
                 self.assertTrue(t.close())
 
+    def test_an_emoji_created_elsewhere_is_read_without_the_whole_list(self):
+        with self.server(realtime=True) as s:
+            t = self.open(s, protocol="kitty")
+            try:
+                self.wait(t, "Mensagem 0001")
+                t.send(":gato_")
+                self.wait(t, "gato 界")
+                t.send("\x1b" + "\x7f" * len(":gato_"))
+                self.until(t, lambda: "Emojis ·" not in "\n".join(t.screen.display))
+                self.until(t, lambda: ":gato_" not in "\n".join(t.screen.display))
+
+                def reads():
+                    return [r[1] for r in s.requests if r[1].split("?")[0].endswith("/emojis")]
+
+                before = len(reads())
+                # Someone else creates one: the event has no image, which comes
+                # from the list, read on from the newest emoji already known.
+                created = dict(
+                    s.emojis[0],
+                    id=uuid(950),
+                    name="papo_mascote",
+                    created_at="2026-10-14T11:00:00Z",
+                )
+                s.emojis.append(created)
+                s.emit(
+                    {
+                        "type": "emoji_created",
+                        "emoji": {k: v for k, v in created.items() if k != "image_blob"},
+                    }
+                )
+                self.until(t, lambda: len(reads()) == before + 1)
+                path = reads()[-1]
+                self.assertIn("last_id=" + s.emojis[0]["id"], path)
+                self.assertIn("since=", path)
+                t.send(":papo_masc")
+                self.wait(t, "papo_mascote")
+                t.send("\t")
+                self.until(t, lambda: "Emojis ·" not in "\n".join(t.screen.display))
+                t.send("\n")
+                self.until(t, lambda: s.message_count == 1)
+                self.assertEqual(s.sent_messages[0]["content"], ":papo_mascote:")
+                screen = "\n".join(t.screen.display)
+                self.assertNotIn("Evento ignorado", screen)
+                self.assertNotIn("não suportado", screen)
+                # Only the newer ones were read: one request, after the first emoji.
+                self.assertEqual(len(reads()), before + 1)
+            finally:
+                self.assertTrue(t.close())
+
     def test_participants_render_custom_emoji_above_the_modal_background(self):
         self.check_participant_images(custom=True)
 
@@ -288,6 +398,91 @@ class EmojiTerminal(support.EmojiTerminal):
             finally:
                 self.assertTrue(t.close())
 
+    def test_channel_topic_shows_its_emoji_as_pictures(self):
+        for protocol in protocols("kitty", "sixel", "iterm2", "chafa"):
+            with self.subTest(protocol=protocol), self.server() as s:
+                channel = next(c for c in s.channels if c["id"] == CHANNEL)
+                # Written in another app: a line break, a standard emoji and one of
+                # the server's.
+                channel["topic"] = "Avisos 😀 e\n:gato 界: aqui"
+                t = self.open(s, protocol=protocol, sixel=protocol != "chafa", size=(32, 100))
+                try:
+                    self.wait(t, "Mensagem 0001")
+                    self.wait(t, "Avisos")
+                    row = next(i for i, line in enumerate(t.screen.display) if "Avisos" in line)
+
+                    def pictures():
+                        return {
+                            (int(p[b"i"]), int(p[b"p"]))
+                            for p, point in zip(t.stream.placements, t.stream.placement_positions)
+                            if point[0] == row
+                        } & t.stream.live_placements
+
+                    if protocol == "kitty":
+                        self.until(t, lambda: len({image for image, _ in pictures()}) >= 2)
+                    elif protocol != "chafa":
+                        self.until(
+                            t, lambda: sum(y == row for y, _ in t.stream.frame_positions) >= 2
+                        )
+                    # Each picture stands where its text was; the line break is a space.
+                    self.until(t, lambda: ":gato 界:" not in t.screen.display[row])
+                    line = t.screen.display[row]
+                    self.assertNotIn(":emoji:", line)
+                    self.assertIn("Avisos", line)
+                    self.assertIn("aqui", line)
+                    self.assertEqual(sum("aqui" in text for text in t.screen.display), 1)
+                    if protocol != "kitty":
+                        continue
+                    self.assertNotIn("😀", line)
+                    # A window over the header hides the topic's pictures, and they
+                    # come back with it.
+                    shown = pictures()
+                    t.send("\x13")
+                    self.wait(t, "Configurações")
+                    self.until(t, lambda: not shown & t.stream.live_placements)
+                    t.send("\x1b")
+                    self.until(t, lambda: "Avisos" in t.screen.display[row])
+                    self.until(t, lambda: len({image for image, _ in pictures()}) >= 2)
+                finally:
+                    self.assertTrue(t.close())
+
+    def test_a_reply_shows_the_emoji_of_its_original_as_pictures(self):
+        with self.server(count=2) as s:
+            original, reply = s.messages[0], s.messages[1]
+            original["content"] = "Original :gato 界: fim"
+            reply.update(content="Resposta", reply_to=original["id"])
+            t = self.open(s, protocol="kitty", size=(32, 100))
+            try:
+                self.wait(t, "Resposta")
+
+                def pictures(row):
+                    return {
+                        (int(p[b"i"]), int(p[b"p"]))
+                        for p, point in zip(t.stream.placements, t.stream.placement_positions)
+                        if point[0] == row
+                    } & t.stream.live_placements
+
+                def row_of(text):
+                    return next(
+                        (i for i, line in enumerate(t.screen.display) if text in line), None
+                    )
+
+                # The quote above the reply: the emoji is a picture there too.
+                self.until(t, lambda: row_of("↰") is not None and pictures(row_of("↰")))
+                self.assertNotIn(":gato 界:", t.screen.display[row_of("↰")])
+                # Replying to the original shows it above the message box the same way:
+                # Ctrl+J selects the newest message, ↑ the original and r replies.
+                t.send("\ue00a")
+                t.read(0.3)
+                t.send("\x1bOA")
+                t.read(0.3)
+                t.send("r")
+                self.wait(t, "Respondendo a")
+                self.until(t, lambda: pictures(row_of("Respondendo a")))
+                self.assertNotIn(":gato 界:", t.screen.display[row_of("Respondendo a")])
+            finally:
+                self.assertTrue(t.close())
+
     def test_custom_and_avatar_gifs_animate_only_while_visible(self):
         with self.server(content="Emoji :gato 界:", animated=True) as s:
             t = self.open(s, protocol="kitty")
@@ -304,7 +499,7 @@ class EmojiTerminal(support.EmojiTerminal):
                         variants.setdefault(header[b"i"], set()).add(pixels)
                 animated_ids = {id for id, pixels in variants.items() if len(pixels) > 1}
                 self.assertTrue(animated_ids)
-                t.click(8, 4)
+                t.click(5, 4)
                 self.wait(t, "Conteúdo do outro canal")
                 before = len(t.stream.kitty_frames)
                 t.read(0.6)
@@ -464,7 +659,7 @@ class EmojiTerminal(support.EmojiTerminal):
                             lambda: any(
                                 p.get(b"y") == b"16"
                                 and p.get(b"h") == b"32"
-                                and pos[0] == 8
+                                and pos[0] == 5
                                 and pos[1] >= 34
                                 for p, pos in zip(
                                     t.stream.placements[start:],
@@ -476,7 +671,7 @@ class EmojiTerminal(support.EmojiTerminal):
                         self.until(
                             t,
                             lambda: any(
-                                y == 8
+                                y == 5
                                 for y, _ in self.image_positions(t, protocol, (48, 32), start)
                             ),
                         )
@@ -533,6 +728,65 @@ class EmojiTerminal(support.EmojiTerminal):
                 self.until(t, lambda: len(pixels()) >= 2)
                 self.assertEqual(sum("/emojis?" in r[1] for r in server.requests), 2)
                 self.assertNotIn(":gato25:", "\n".join(t.screen.display))
+            finally:
+                self.assertTrue(t.close())
+
+    def test_many_distinct_animated_emojis_in_one_message_all_animate(self):
+        count = 8
+        gifs = [
+            subprocess.run(
+                [
+                    media_tests.FFMPEG,
+                    "-v",
+                    "error",
+                    "-i",
+                    "pipe:0",
+                    "-vf",
+                    f"hue=h={i * 40}",
+                    "-threads",
+                    "1",
+                    "-f",
+                    "gif",
+                    "pipe:1",
+                ],
+                input=self.gif,
+                capture_output=True,
+                check=True,
+            ).stdout
+            for i in range(count)
+        ]
+        self.assertEqual(len(set(gifs)), count)
+        content = "Muitos " + " ".join(f":e{i}:" for i in range(count)) + " fim"
+        with self.server(content=content, animated=True) as server:
+            server.emojis = [
+                {
+                    "id": uuid(900 + i),
+                    "name": f"e{i}",
+                    "format": "GIF",
+                    "image_blob": base64.b64encode(gif).decode(),
+                    "created_at": "2026-10-14T10:00:00.000000Z",
+                }
+                for i, gif in enumerate(gifs)
+            ]
+            t = self.open(server, protocol="kitty", size=(40, 120))
+            try:
+                self.until(t, lambda: ":e0:" not in "\n".join(t.screen.display))
+
+                def animated():
+                    variants = {}
+                    for header, pixels in t.stream.kitty_frames:
+                        if header.get(b"s") == b"16" and header.get(b"v") == b"16":
+                            variants.setdefault(header[b"i"], set()).add(pixels)
+                    return {
+                        pixels
+                        for frames in variants.values()
+                        if len(frames) > 1
+                        for pixels in frames
+                    }
+
+                # Every emoji has its own colors, so all of them animating
+                # shows at least two different rasters per emoji.
+                self.until(t, lambda: len(animated()) >= 2 * count, timeout=15)
             finally:
                 self.assertTrue(t.close())
 
@@ -710,6 +964,86 @@ class EmojiTerminal(support.EmojiTerminal):
                     release.set()
                     self.assertTrue(t.close())
 
+    @staticmethod
+    def transparent_png(size=48):
+        """A red disk on a fully transparent square, as an RGBA PNG."""
+        rows = b"".join(
+            b"\x00"
+            + b"".join(
+                b"\xff\x00\x00\xff"
+                if (x - size / 2) ** 2 + (y - size / 2) ** 2 < (size / 4) ** 2
+                else b"\x00\x00\x00\x00"
+                for x in range(size)
+            )
+            for y in range(size)
+        )
+
+        def chunk(kind, data):
+            return (
+                struct.pack(">I", len(data))
+                + kind
+                + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+            )
+
+        header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+        return (
+            b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows))
+            + chunk(b"IEND", b"")
+        )
+
+    def test_transparent_avatar_keeps_alpha_and_hides_its_initials(self):
+        blob = base64.b64encode(self.transparent_png()).decode()
+        for protocol in ("kitty", "iterm2"):
+            with self.subTest(protocol=protocol), self.server() as s:
+                s.messages[0]["author_id"] = uuid(40)
+                route = s.api_handler
+
+                def profiles(method, path, body):
+                    if path.endswith("/users/profile_batch"):
+                        return 200, {
+                            "profiles": [
+                                {
+                                    "id": id,
+                                    "username": "Autor",
+                                    "avatar_blob": blob,
+                                    "avatar_format": "PNG",
+                                }
+                                for id in body["ids"]
+                            ]
+                        }
+                    return route(method, path, body)
+
+                s.api_handler = profiles
+                t = self.open(s, protocol=protocol, size=(30, 100))
+                self.wait(t, "Mensagem 0001")
+
+                def header():
+                    return next(
+                        (line for line in t.screen.display if "Autor" in line and "·" in line), ""
+                    )
+
+                # The avatar gutter is blank once the image is painted: its
+                # transparent corners would otherwise reveal the initial.
+                self.until(t, lambda: header() and not header()[28:33].strip())
+                if protocol == "kitty":
+                    self.until(t, lambda: bool(self.avatar_positions(t)))
+                    header_, pixels = next(
+                        (h, p)
+                        for h, p in t.stream.kitty_frames
+                        if h.get(b"s") == b"48" and h.get(b"v") == b"48"
+                    )
+                    self.assertEqual(header_[b"f"], b"32")
+                    self.assertEqual(pixels[3], 0, "The avatar corner must stay transparent")
+                    self.assertEqual(
+                        pixels[(24 * 48 + 24) * 4 : (24 * 48 + 24) * 4 + 4], b"\xff\x00\x00\xff"
+                    )
+                else:
+                    self.until(t, lambda: any(b"1337;File=" in f for f in t.stream.frames))
+                t.close()
+
     def test_large_member_avatars_survive_redraw_and_channel_return(self):
         with self.server(count=6) as s:
             members = {uuid(40 + i) for i in range(6)}
@@ -743,10 +1077,10 @@ class EmojiTerminal(support.EmojiTerminal):
                     return sum("/channels/" + uuid(11) + "/messages" in r[1] for r in s.requests)
 
                 self.assertEqual(other_reads(), 0)
-                t.click(8, 4)
+                t.click(5, 4)
                 self.wait(t, "Conteúdo do outro canal")
                 self.until(t, lambda: len(self.avatar_positions(t)) == 1)
-                t.click(7, 4)
+                t.click(4, 4)
                 self.wait(t, "Mensagem 0001")
                 self.until(t, lambda: len(self.avatar_positions(t)) == 6)
                 t.read(0.2)
@@ -963,7 +1297,7 @@ class EmojiTerminal(support.EmojiTerminal):
                     ),
                 )
                 self.assertNotIn("Apelido", "\n".join(t.screen.display))
-                self.assertIn("Linha 00", t.screen.display[8])
+                self.assertIn("Linha 00", t.screen.display[5])
             finally:
                 self.assertTrue(t.close())
 
@@ -1074,9 +1408,9 @@ class EmojiTerminal(support.EmojiTerminal):
                 self.until(t, lambda: reads == 6)
                 self.until(t, lambda: len(self.avatar_positions(t)) == 6)
                 self.assertLessEqual(peak, 4)
-                t.click(8, 4)
+                t.click(5, 4)
                 self.wait(t, "Conteúdo do outro canal")
-                t.click(7, 4)
+                t.click(4, 4)
                 self.wait(t, "App 5 [APP]")
                 t.read(0.3)
                 self.assertEqual(reads, 6)
@@ -1121,11 +1455,11 @@ class EmojiTerminal(support.EmojiTerminal):
                 t.resize(40, 100)
                 self.wait(t, "App 0 [APP]")
                 self.until(t, lambda: reads == 4)
-                t.click(8, 4)
+                t.click(5, 4)
                 self.wait(t, "Conteúdo do outro canal")
                 release.set()
                 self.until(t, lambda: active == 0)
-                t.click(7, 4)
+                t.click(4, 4)
                 self.wait(t, "App 0 [APP]")
                 self.until(t, lambda: reads == 8)
                 self.until(t, lambda: len(self.avatar_positions(t)) == 4)
@@ -1218,7 +1552,7 @@ class EmojiTerminal(support.EmojiTerminal):
                 t.send("x")
                 t.read(0.15)
                 self.assertEqual(sum(r[1].endswith(reference) for r in s.requests), 1)
-                t.click(8, 4)
+                t.click(5, 4)
                 self.wait(t, "Conteúdo do outro canal")
                 before = len(t.stream.kitty_frames)
                 t.read(0.3)
@@ -1297,6 +1631,56 @@ class EmojiTerminal(support.EmojiTerminal):
             finally:
                 self.assertTrue(t.close())
 
+    def test_author_messages_more_than_an_hour_apart_start_another_group(self):
+        times = ["2026-10-12T12:00:00Z", "2026-10-12T13:00:01Z", "2026-10-12T13:02:00Z"]
+        with self.server(count=3, realtime=True) as s:
+            for i, m in enumerate(s.messages):
+                m.update(author_id=uuid(21), content=f"Hora {i + 1}", created_at=times[i])
+            t = self.open(s, protocol="kitty")
+            try:
+                t.resize(40, 100)
+                self.wait(t, "Hora 3")
+                self.until(t, lambda: sum("Apelido" in row for row in t.screen.display) == 2)
+
+                def rows(count):
+                    return [
+                        next(i for i, row in enumerate(t.screen.display) if f"Hora {n}" in row)
+                        for n in range(1, count + 1)
+                    ]
+
+                first, second, third = rows(3)
+                self.assertIn("Apelido", t.screen.display[first - 1])
+                self.assertIn("Apelido", t.screen.display[second - 1])
+                self.assertEqual(third - second, 1)
+                self.until(t, lambda: bool(s.peers))
+                # Exactly one hour after the previous message still joins it.
+                s.emit(
+                    dict(
+                        s.message(4),
+                        type="message",
+                        author_id=uuid(21),
+                        content="Hora 4",
+                        created_at="2026-10-12T14:02:00Z",
+                    )
+                )
+                self.wait(t, "Hora 4")
+                self.assertEqual(sum("Apelido" in row for row in t.screen.display), 2)
+                self.assertEqual(rows(4)[3] - rows(4)[2], 1)
+                s.emit(
+                    dict(
+                        s.message(5),
+                        type="message",
+                        author_id=uuid(21),
+                        content="Hora 5",
+                        created_at="2026-10-12T15:02:01Z",
+                    )
+                )
+                self.wait(t, "Hora 5")
+                self.until(t, lambda: sum("Apelido" in row for row in t.screen.display) == 3)
+                self.assertIn("Apelido", t.screen.display[rows(5)[4] - 1])
+            finally:
+                self.assertTrue(t.close())
+
     def test_deleting_intervening_author_joins_neighboring_groups(self):
         with self.server(count=3, realtime=True) as s:
             for i, m in enumerate(s.messages):
@@ -1370,8 +1754,8 @@ class EmojiTerminal(support.EmojiTerminal):
                 )
                 t.send("\x1b[5~")
                 self.until(t, lambda: s.older_calls == 1)
-                self.until(t, lambda: "Agrupada 031" in t.screen.display[8])
-                self.assertNotIn("Apelido", "\n".join(t.screen.display[8:15]))
+                self.until(t, lambda: "Agrupada 031" in t.screen.display[5])
+                self.assertNotIn("Apelido", "\n".join(t.screen.display[7:14]))
                 t.send("\x1bOH")
                 self.wait(t, "Agrupada 001")
                 self.wait(t, "Apelido")

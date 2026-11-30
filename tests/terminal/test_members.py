@@ -44,7 +44,7 @@ class Members(unittest.TestCase):
         # Choose the textual mode so assertions do not depend on a font.
         terminal.send("\x13")
         self.wait(terminal, "Configurações")
-        terminal.send("\t" + "\x1bOB" * (2 if mode == "ultralight" else 1) + "\n\t\n")
+        terminal.send("\x1bOC\t" + "\x1bOB" * (2 if mode == "ultralight" else 1) + "\n\t\n")
         self.settled(terminal, lambda: "Configurações" not in self.screen(terminal))
         self.wait(terminal, "Conversar em #geral")
         return terminal
@@ -53,6 +53,16 @@ class Members(unittest.TestCase):
         terminal.send("\x15")
         self.wait(terminal, "Membros (")
         self.wait(terminal, "Equipe")
+
+    def test_alt_arrows_leave_the_member_list(self):
+        with MemberMock() as server:
+            terminal = self.open(server)
+            self.drawer(terminal)
+            self.wait(terminal, "Foco: Membros")
+            # The list keeps its keys, but Alt+← moves the focus back to the history.
+            terminal.send("\x1b[1;3D")
+            self.settled(terminal, lambda: "Foco: Membros" not in self.screen(terminal))
+            self.assertIn("Membros (", self.screen(terminal))
 
     def search(self, terminal, text):
         terminal.send("/" + text + "\n")
@@ -337,6 +347,47 @@ class Members(unittest.TestCase):
             terminal.send("m")
             self.wait(terminal, "Bloquear")
 
+    def test_message_menu_opens_author_profile_without_the_drawer(self):
+        with MemberMock() as server:
+            server.messages[0].update(author_id=AUTHOR, content="Mensagem da Bia")
+            server.messages[1].update(
+                author_id=None,
+                webhook_id=uuid(900),
+                content="Aviso do app",
+                external_author={"source": "webhook", "id": "app", "name": "App"},
+            )
+            terminal = self.open(server)
+            self.right_click(terminal, "Mensagem da Bia")
+            self.wait(terminal, "Ver perfil")
+            interactions.MessageInteractions.click(self, terminal, "Ver perfil")
+            self.wait(terminal, "Perfil do membro")
+            self.wait(terminal, "@bob")
+            self.wait(terminal, "Descrição de perfil sintético.")
+            self.assertNotIn("Membros (", self.screen(terminal))
+            profile = f"/users/{AUTHOR}/profile"
+            self.assertEqual(sum(r[1].endswith(profile) for r in server.requests), 1)
+            self.assertEqual(server.member_calls, [])
+            terminal.send("\x1b")
+            self.settled(terminal, lambda: "Perfil do membro" not in self.screen(terminal))
+            self.assertNotIn("Membros (", self.screen(terminal))
+            self.wait(terminal, "Mensagem da Bia")
+            # An application message has no user profile to open.
+            self.right_click(terminal, "Aviso do app")
+            self.wait(terminal, "Ver quem reagiu")
+            self.assertNotIn("Ver perfil", self.screen(terminal))
+            terminal.send("\x1b")
+            self.settled(terminal, lambda: "Ver quem reagiu" not in self.screen(terminal))
+            # With the drawer open, Esc returns from the profile to the drawer.
+            self.drawer(terminal)
+            self.right_click(terminal, "Mensagem da Bia")
+            self.wait(terminal, "Ver perfil")
+            interactions.MessageInteractions.click(self, terminal, "Ver perfil")
+            self.wait(terminal, "Perfil do membro")
+            self.wait(terminal, "@bob")
+            terminal.send("\x1b")
+            self.settled(terminal, lambda: "Perfil do membro" not in self.screen(terminal))
+            self.assertIn("Membros (", self.screen(terminal))
+
     def test_ban_unban_and_reset_require_confirmation(self):
         with MemberMock() as server:
             terminal = self.open(server)
@@ -429,10 +480,20 @@ class Members(unittest.TestCase):
             self.menu(terminal)
             self.wait(terminal, "Banir")
             server.user_roles = []
+            emitted = len(server.requests)
             server.emit(dict(type="role_remove", user_id=uuid(1), role_id=server.roles[0]["id"]))
             self.settled(terminal, lambda: "Gerar link" not in self.screen(terminal))
             self.assertIn("Bloquear", self.screen(terminal))
             terminal.send("\x1b")
+            # The event has the client read its roles and its identity once more. Those reads
+            # are let through first: the count below is of what opening the menu starts.
+            self.settled(
+                terminal,
+                lambda: all(
+                    any(path.endswith(end) for _, path, *_ in server.requests[emitted:])
+                    for end in ("/roles", "/auth/whoami")
+                ),
+            )
             terminal.read(0.3)
             before = len(server.requests)
             self.right_click(terminal, "Bia")
@@ -541,10 +602,28 @@ class Members(unittest.TestCase):
     def test_dm_arrow_navigation_works_after_clicking_list_and_opening_dm(self):
         with self.dm_fixture() as server:
             terminal = self.open(server)
-            self.click(terminal, "[DMs]")
+
+            def tabs():
+                # Panel background, then the cells under "C" of Canais and "D" of DMs.
+                row = terminal.screen.buffer[2]
+                text = "".join(row[column].data for column in range(1, 16))
+                self.assertEqual(text, "  Canais   DMs ", text)
+                return row[1].bg, row[3].bg, row[12].bg
+
+            # The list in use is a tab with a fill of its own and no brackets;
+            # the test screen writes that fill as [name].
+            self.wait(terminal, "[Canais]")
+            panel, channels, dms = tabs()
+            self.assertNotEqual(channels, panel)
+            self.assertEqual(dms, panel)
+            self.click(terminal, "DMs")
             self.wait(terminal, "Foco: DMs")
-            self.wait(terminal, "Carol ·")
-            self.click(terminal, "Bia ·")
+            self.wait(terminal, "[DMs")
+            panel, channels, dms = tabs()
+            self.assertEqual(channels, panel)
+            self.assertNotEqual(dms, panel)
+            self.wait(terminal, "Carol")
+            self.click(terminal, "Bia")
             self.wait(terminal, "Mensagem direta")
             self.wait(terminal, "Foco: DMs")
             terminal.read(0.2)
@@ -552,8 +631,8 @@ class Members(unittest.TestCase):
             terminal.send("m\n")
             self.settled(terminal, lambda: server.dm_closes == [uuid(3001)])
             self.wait(terminal, "Mensagem direta")
-            self.settled(terminal, lambda: "Carol ·" not in self.screen(terminal))
-            self.assertNotIn("Carol ·", self.screen(terminal))
+            self.settled(terminal, lambda: "Carol" not in self.screen(terminal))
+            self.assertNotIn("Carol", self.screen(terminal))
             self.assertEqual(len(server.dms), 1)
 
     def test_dm_arrows_visibly_move_selection_without_changing_role_colors(self):
@@ -564,16 +643,14 @@ class Members(unittest.TestCase):
                 terminal = self.open(server)
                 self.drawer(terminal)
                 terminal.send("\x15")
-                self.click(terminal, "[DMs]")
-                self.wait(terminal, "Carol ·")
+                self.click(terminal, "DMs")
+                self.wait(terminal, "Carol")
                 terminal.send("\x1bOH")
                 terminal.read(0.1)
 
                 def style(name):
                     row = next(
-                        i
-                        for i, line in enumerate(terminal.screen.display)
-                        if name + " ·" in line[:24]
+                        i for i, line in enumerate(terminal.screen.display) if name in line[:24]
                     )
                     cell = terminal.screen.buffer[row][2]
                     return cell.fg, cell.bg, cell.bold, cell.reverse
@@ -624,14 +701,14 @@ class Members(unittest.TestCase):
         for columns, mouse in ((120, False), (120, True), (60, False), (60, True)):
             with self.subTest(columns=columns, mouse=mouse), self.dm_fixture() as server:
                 terminal = self.open(server)
-                self.click(terminal, "[DMs]")
-                self.wait(terminal, "Carol ·")
+                self.click(terminal, "DMs")
+                self.wait(terminal, "Carol")
                 self.resize(terminal, 36, columns)
-                self.wait(terminal, "Carol ·")
-                row = next(i for i, line in enumerate(terminal.screen.display) if "Carol ·" in line)
+                self.wait(terminal, "Carol")
+                row = next(i for i, line in enumerate(terminal.screen.display) if "Carol" in line)
                 column = terminal.screen.display[row].index("Carol")
                 if mouse:
-                    self.right_click(terminal, "Carol ·")
+                    self.right_click(terminal, "Carol")
                 else:
                     terminal.send("\x1bOHm")
                 self.wait(terminal, "Fechar DM")
@@ -642,11 +719,11 @@ class Members(unittest.TestCase):
         for mouse in (True, False):
             with self.subTest(mouse=mouse), self.dm_fixture() as server:
                 terminal = self.open(server)
-                self.click(terminal, "[DMs]")
-                self.wait(terminal, "Carol ·")
+                self.click(terminal, "DMs")
+                self.wait(terminal, "Carol")
                 before = sum("/messages" in path for _, path, *_ in server.requests)
                 if mouse:
-                    self.right_click(terminal, "Carol ·")
+                    self.right_click(terminal, "Carol")
                 else:
                     terminal.send("\x1bOHm")
                 self.wait(terminal, "Fechar DM")
@@ -662,7 +739,7 @@ class Members(unittest.TestCase):
                 else:
                     terminal.send("\n")
                 self.settled(terminal, lambda: server.dm_closes == [uuid(3001)])
-                self.settled(terminal, lambda: "Carol ·" not in self.screen(terminal))
+                self.settled(terminal, lambda: "Carol" not in self.screen(terminal))
                 self.assertEqual(
                     sum("/messages" in path for _, path, *_ in server.requests), before
                 )
@@ -674,14 +751,14 @@ class Members(unittest.TestCase):
             with self.subTest(status=status), self.dm_fixture() as server:
                 server.dm_close_status = status
                 terminal = self.open(server)
-                self.click(terminal, "[DMs]")
-                self.wait(terminal, "Carol ·")
-                self.right_click(terminal, "Carol ·")
+                self.click(terminal, "DMs")
+                self.wait(terminal, "Carol")
+                self.right_click(terminal, "Carol")
                 self.wait(terminal, "Fechar DM")
                 terminal.send("\n")
                 self.settled(terminal, lambda: len(server.dm_closes) == 1)
                 terminal.read(0.3)
-                self.assertIn("Carol ·", self.screen(terminal))
+                self.assertIn("Carol", self.screen(terminal))
                 self.assertEqual(len(server.dm_closes), 1)
                 self.doCleanups()
 
@@ -768,6 +845,46 @@ class Members(unittest.TestCase):
             self.assertEqual(
                 sum("/users?" in path for method, path, *_ in server.requests if method == "GET"), 3
             )
+
+    def test_reopening_reuses_the_directory_and_refresh_keeps_it_listed(self):
+        with MemberMock(total=205) as server:
+            terminal = self.open(server)
+
+            def pages():
+                return sum(
+                    "/users?" in path for method, path, *_ in server.requests if method == "GET"
+                )
+
+            self.drawer(terminal)
+            self.wait(terminal, "Membros (205)")
+            self.settled(terminal, lambda: pages() == 3)
+            terminal.send("\x15")
+            self.settled(terminal, lambda: "Membros (" not in self.screen(terminal))
+            # Reopening within a minute reuses the complete directory.
+            terminal.send("\x15")
+            self.wait(terminal, "Membros (205)")
+            terminal.read(0.5)
+            self.assertEqual(pages(), 3)
+            # Ctrl+R pages again; the loaded list stays while a later page is held.
+            held, release = threading.Event(), threading.Event()
+            route = server.api_handler
+
+            def slow(method, path, body):
+                if method == "GET" and "/users?" in path and "last_id=" in path:
+                    held.set()
+                    release.wait(10)
+                return route(method, path, body)
+
+            server.api_handler = slow
+            self.addCleanup(release.set)
+            server.members = [m for m in server.members if m["username"] != "user0010"]
+            terminal.send("\x12")
+            self.assertTrue(held.wait(5))
+            terminal.read(0.3)
+            self.assertIn("Membros (205)", self.screen(terminal))
+            release.set()
+            # A member the new pass no longer returns leaves the list.
+            self.wait(terminal, "Membros (204)")
 
 
 if __name__ == "__main__":

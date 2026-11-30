@@ -4,7 +4,7 @@
     {
       "name": "ncurses",
       "version": "6.6",
-      "url": "https://invisible-mirror.net/archives/ncurses/ncurses-6.6.tar.gz",
+      "url": "https://ftp.gnu.org/gnu/ncurses/ncurses-6.6.tar.gz",
       "sha256": "355b4cbbed880b0381a04c46617b7656e362585d52e9cf84a67e2009b749ff11",
       "buildsystem": "autotools",
       "archive": "ncurses-6.6.tar.gz"
@@ -32,6 +32,14 @@
       "sha256": "9c4fad6e517338a098373acc9f35579ae2c325e6446666fb9ac2666ba15ceba4",
       "buildsystem": "autotools",
       "archive": "libunibreak-8.0.tar.gz"
+    },
+    {
+      "name": "md4c",
+      "version": "0.6.0",
+      "url": "https://codeload.github.com/mity/md4c/tar.gz/refs/tags/v0.6.0",
+      "sha256": "4d151298125a81da3b2efa2e0eed8bdb7a9318569804e4fa4d7a2375ab83ef70",
+      "buildsystem": "cmake",
+      "archive": "md4c-0.6.0.tar.gz"
     },
     {
       "name": "libsixel",
@@ -74,6 +82,17 @@
       "archive": "libass-0.17.5.tar.xz"
     },
     {
+      "name": "libdisplay-info",
+      "version": "0.3.0",
+      "url": "https://gitlab.freedesktop.org/emersion/libdisplay-info/-/releases/0.3.0/downloads/libdisplay-info-0.3.0.tar.xz",
+      "sha256": "6ae77cd937f9cf7d1321d35c116062c4911e8447010a6a713ac4286f7a9d5987",
+      "buildsystem": "meson",
+      "archive": "libdisplay-info-0.3.0.tar.xz",
+      "platforms": [
+        "posix"
+      ]
+    },
+    {
       "name": "mpv",
       "version": "0.41.0",
       "url": "https://codeload.github.com/mpv-player/mpv/tar.gz/refs/tags/v0.41.0",
@@ -91,6 +110,94 @@
       "platforms": [
         "posix"
       ]
+    },
+    {
+      "name": "abseil-cpp",
+      "version": "20240722.0",
+      "url": "https://github.com/abseil/abseil-cpp/releases/download/20240722.0/abseil-cpp-20240722.0.tar.gz",
+      "sha256": "f50e5ac311a81382da7fa75b97310e4b9006474f9560ac46f54a9967f07d4ae3",
+      "buildsystem": "cmake",
+      "archive": "abseil-cpp-20240722.0.tar.gz"
+    },
+    {
+      "name": "opus",
+      "version": "1.6.1",
+      "url": "https://downloads.xiph.org/releases/opus/opus-1.6.1.tar.gz",
+      "sha256": "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1",
+      "buildsystem": "meson",
+      "archive": "opus-1.6.1.tar.gz"
+    },
+    {
+      "name": "libvpx",
+      "version": "1.17.0",
+      "url": "https://github.com/webmproject/libvpx/archive/v1.17.0/libvpx-1.17.0.tar.gz",
+      "sha256": "1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a",
+      "buildsystem": "autotools",
+      "archive": "libvpx-1.17.0.tar.gz"
+    },
+    {
+      "name": "openh264",
+      "version": "2.7.0",
+      "url": "https://github.com/cisco/openh264/archive/v2.7.0/openh264-2.7.0.tar.gz",
+      "sha256": "5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d",
+      "buildsystem": "meson",
+      "archive": "openh264-2.7.0.tar.gz"
+    },
+    {
+      "name": "libsrtp",
+      "version": "2.8.1",
+      "url": "https://github.com/cisco/libsrtp/archive/v2.8.1/libsrtp-2.8.1.tar.gz",
+      "sha256": "ef5569220749529d778013aae1178391d972570a2b4f7288dda22effa875b07c",
+      "buildsystem": "meson",
+      "archive": "libsrtp-2.8.1.tar.gz"
+    },
+    {
+      "name": "webrtc-audio-processing",
+      "version": "2.1",
+      "url": "https://freedesktop.org/software/pulseaudio/webrtc-audio-processing/webrtc-audio-processing-2.1.tar.xz",
+      "sha256": "ae9302824b2038d394f10213cab05312c564a038434269f11dbf68f511f9f9fe",
+      "buildsystem": "meson",
+      "archive": "webrtc-audio-processing-2.1.tar.xz"
+    },
+    {
+      "name": "gstreamer",
+      "version": "1.28.8",
+      "url": "https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-1.28.8.tar.xz",
+      "sha256": "baa8e86985ad6417cc0ad6e7b79ff2884c6779c8b1c7a6240e7121822c86e524",
+      "buildsystem": "meson",
+      "archive": "gstreamer-1.28.8.tar.xz"
+    },
+    {
+      "name": "gst-plugins-base",
+      "version": "1.28.8",
+      "url": "https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.28.8.tar.xz",
+      "sha256": "ade70e3381fcbb024f1f20aa9ede9b5654aeed39d5bd70b1a98f53015e501117",
+      "buildsystem": "meson",
+      "archive": "gst-plugins-base-1.28.8.tar.xz"
+    },
+    {
+      "name": "libnice",
+      "version": "0.1.24",
+      "url": "https://nice.freedesktop.org/releases/libnice-0.1.24.tar.gz",
+      "sha256": "cfb5e8e778534f2f5b3c6f4958a1eb057c6b95c537c0f100817a537cf5d64fcc",
+      "buildsystem": "meson",
+      "archive": "libnice-0.1.24.tar.gz"
+    },
+    {
+      "name": "gst-plugins-good",
+      "version": "1.28.8",
+      "url": "https://gstreamer.freedesktop.org/src/gst-plugins-good/gst-plugins-good-1.28.8.tar.xz",
+      "sha256": "a7670ed900d3d03be744d25c1873b239896e9a82ce6d17f8febc6fffbaee9521",
+      "buildsystem": "meson",
+      "archive": "gst-plugins-good-1.28.8.tar.xz"
+    },
+    {
+      "name": "gst-plugins-bad",
+      "version": "1.28.8",
+      "url": "https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.8.tar.xz",
+      "sha256": "670d888bde8242579b0d8e91f60cf337aa7be20ca7c315ebfbdd6e5a9218d104",
+      "buildsystem": "meson",
+      "archive": "gst-plugins-bad-1.28.8.tar.xz"
     }
   ]
 }

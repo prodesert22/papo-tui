@@ -1,3 +1,4 @@
+#include "model/text/translation.h"
 #include "ui/input/shortcuts.h"
 #include "ui/screens/conversation/private.h"
 
@@ -15,6 +16,9 @@ struct member_drawer {
     char selected[37], restore[37], target[37], notice[256];
     uint64_t users, presence, permissions, generation;
     bool dirty, by_status, accept, opening_dm;
+    /* The profile card was opened from a message while the drawer was closed;
+     * closing the card leaves the drawer closed. */
+    bool standalone;
     int focus, return_focus, cursor, first, menu, menu_y, scroll, field_first;
     int hit_first[256], hit_last[256], hit_index[256], hit_count;
     enum member_modal panel;
@@ -33,9 +37,14 @@ static void draw_initial(WINDOW *w, int y, int x, int width, int rows, const jso
     text_buffer name;
     if (!text_decode(&name, display_name(user)))
         text_decode(&name, "?");
+    /* A letter or digit first: an emoji, which the Linux console writes as
+     * its :name:, only when the name has none. */
     size_t first = 0;
-    while (first < name.length && name.data[first] <= ' ')
+    while (first < name.length && !g_unichar_isalnum(name.data[first]))
         ++first;
+    for (size_t k = 0; first == name.length && k < name.length; ++k)
+        if (name.data[k] > ' ')
+            first = k;
     name.data[0] = first < name.length ? name.data[first] : '?';
     name.length = 1;
     name.data[1] = 0;
@@ -45,7 +54,8 @@ static void draw_initial(WINDOW *w, int y, int x, int width, int rows, const jso
         text_label(w, y + (rows - 1) / 2, x + MAX(0, width - columns) / 2, columns, initial);
     }
 }
-static const char *const statuses[] = {"Online", "Ausente", "Ocupado", "Offline", "Desconhecido"};
+static const char *const statuses[] = {N_("Online"), N_("Ausente"), N_("Ocupado"), N_("Offline"),
+                                       N_("Desconhecido")};
 static const unsigned status_colors[] = {0x12ecc71, 0x1f1c40f, 0x1e74c3c, 0x195a5a6, 0x195a5a6};
 static unsigned status_index(view *ui, const char *id)
 {
@@ -134,7 +144,7 @@ static bool refresh_rows(view *ui)
         r->status = status_index(ui, s(u, "id"));
         if (d->by_status) {
             snprintf(r->group_id, sizeof(r->group_id), "s%u", r->status);
-            r->group = g_strdup(statuses[r->status]);
+            r->group = g_strdup(_(statuses[r->status]));
         } else {
             json_t *role = json_array_get(json_object_get(u, "roles"), 0);
             const json_t *info = permissions_role_info(
@@ -142,8 +152,8 @@ static bool refresh_rows(view *ui)
             snprintf(r->group_id, sizeof(r->group_id), "%s", s(role, "id"));
             r->group = g_strdup(*s(info, "name")   ? s(info, "name")
                                 : *s(role, "name") ? s(role, "name")
-                                : *r->group_id     ? "Cargo indisponível"
-                                                   : "Sem cargo");
+                                : *r->group_id     ? _("Cargo indisponível")
+                                                   : _("Sem cargo"));
         }
         if (!r->sort || !r->group) {
             row_free(r);
@@ -172,6 +182,11 @@ void conversation_members_toggle(view *ui)
     struct member_drawer *d = drawer(ui);
     if (!d)
         return;
+    if (d->standalone) {
+        d->standalone = false;
+        d->panel = MEMBER_NO_MODAL;
+        history_member_close(ui->model);
+    }
     ui->members_open = !ui->members_open;
     history_members_active(ui->model, ui->members_open);
     if (ui->members_open) {
@@ -184,7 +199,7 @@ void conversation_members_toggle(view *ui)
         conversation_interactions_close(ui);
         r8_modal_close(ui->r8);
         snprintf(d->restore, sizeof(d->restore), "%s", d->selected);
-        history_users_refresh(ui->model);
+        history_users_open(ui->model);
         history_member_prepare(ui->model);
         history_users_active(ui->model, false);
         conversation_set_focus(ui, MEMBERS_PANEL);
@@ -216,25 +231,37 @@ void conversation_members_destroy(view *ui)
     free(d);
     ui->members = NULL;
 }
+WINDOW *conversation_members_window(view *ui)
+{
+    return ui->members && ui->members_open ? ui->members->window : NULL;
+}
 bool conversation_members_modal(view *ui)
 {
-    return ui->members_open && ui->members && ui->members->panel != MEMBER_NO_MODAL;
+    return ui->members && ui->members->panel != MEMBER_NO_MODAL &&
+           (ui->members_open || ui->members->standalone);
 }
 help_context conversation_members_help(view *ui, const char **area)
 {
     enum member_modal panel = ui->members->panel;
-    *area = panel == MEMBER_MENU   ? "Menu de membro"
-            : panel == MEMBER_CARD ? "Perfil do membro"
-                                   : "Confirmação de ação sobre membro";
+    *area = panel == MEMBER_MENU   ? _("Menu de membro")
+            : panel == MEMBER_CARD ? _("Perfil do membro")
+                                   : _("Confirmação de ação sobre membro");
     return panel == MEMBER_MENU   ? HELP_MENU
            : panel == MEMBER_CARD ? HELP_MEMBER_PROFILE
                                   : HELP_CONFIRM;
 }
 bool conversation_members_poll(view *ui)
 {
-    if (!ui->members_open)
-        return false;
     struct member_drawer *d = ui->members;
+    if (!ui->members_open) {
+        if (!d || !d->standalone ||
+            d->generation == auth_context_generation(ui->connections->items[ui->active_tab].auth))
+            return false;
+        d->standalone = false;
+        d->panel = MEMBER_NO_MODAL;
+        history_member_close(ui->model);
+        return true;
+    }
     if (d->generation != auth_context_generation(ui->connections->items[ui->active_tab].auth)) {
         conversation_members_toggle(ui);
         return true;
@@ -308,21 +335,21 @@ static int menu_items(view *ui, int items[5], const char *labels[5])
         return 0;
     }
     items[count] = 0;
-    labels[count++] = "Ver perfil";
+    labels[count++] = _("Ver perfil");
     if (!strcmp(d->target, auth_user_id(auth)))
         return count;
     items[count] = 1;
-    labels[count++] = "Mensagem";
+    labels[count++] = _("Mensagem");
     if (history_member_ready(ui->model)) {
         items[count] = 2;
-        labels[count++] = history_member_blocked(ui->model) ? "Desbloquear" : "Bloquear";
+        labels[count++] = history_member_blocked(ui->model) ? _("Desbloquear") : _("Bloquear");
         if (history_member_can_ban(ui->model)) {
             items[count] = 3;
-            labels[count++] = history_member_banned(ui->model) ? "Desbanir" : "Banir";
+            labels[count++] = history_member_banned(ui->model) ? _("Desbanir") : _("Banir");
         }
         if (history_member_admin(ui->model)) {
             items[count] = 4;
-            labels[count++] = "Gerar link de reset de senha";
+            labels[count++] = _("Gerar link de reset de senha");
         }
     }
     d->menu = CLAMP(d->menu, 0, count - 1);
@@ -343,7 +370,7 @@ static void activate_menu(view *ui)
     case 1:
         if (inbox_open_dm(history_inbox(ui->model), d->target)) {
             d->opening_dm = true;
-            snprintf(d->notice, sizeof(d->notice), "Abrindo conversa…");
+            snprintf(d->notice, sizeof(d->notice), _("Abrindo conversa…"));
         }
         break;
     case 2:
@@ -379,7 +406,22 @@ static void close_modal(view *ui)
     struct member_drawer *d = ui->members;
     d->panel = MEMBER_NO_MODAL;
     d->notice[0] = 0;
+    d->standalone = false;
     history_member_close(ui->model);
+}
+void conversation_members_profile(view *ui, const char *id)
+{
+    struct member_drawer *d = drawer(ui);
+    if (!d || !history_uuid(id))
+        return;
+    mention_popup_close(ui->mentions);
+    emoji_picker_close(ui->emojis);
+    snprintf(d->target, sizeof(d->target), "%s", id);
+    d->standalone = !ui->members_open;
+    d->generation = auth_context_generation(ui->connections->items[ui->active_tab].auth);
+    open_profile(ui);
+    if (d->panel != MEMBER_CARD)
+        d->standalone = false;
 }
 static void retry_profile_media(view *ui)
 {
@@ -411,32 +453,40 @@ bool conversation_members_key(view *ui, int type, uint32_t key)
 {
     if (r8_modal_is_open(ui->r8))
         return false;
-    if (shortcut_is(type, key, SHORTCUT_MEMBERS)) {
+    if (shortcut_is(type, key, KEYMAP_MEMBERS)) {
         conversation_members_toggle(ui);
         return true;
     }
-    if (ui->focus == MEMBERS_BUTTON && ((type == OK && (key == '\n' || key == '\r')) ||
-                                        (type == KEY_CODE_YES && key == KEY_ENTER))) {
+    if (ui->focus == MEMBERS_BUTTON &&
+        ((type == OK && key == '\r') || (type == KEY_CODE_YES && key == KEY_ENTER))) {
         conversation_members_toggle(ui);
         return true;
     }
     if (!conversation_members_modal(ui) &&
-        (shortcut_is(type, key, SHORTCUT_SEARCH) || shortcut_is(type, key, SHORTCUT_PINNED) ||
-         shortcut_is(type, key, SHORTCUT_NOTIFICATIONS)))
+        (shortcut_is(type, key, KEYMAP_SEARCH) || shortcut_is(type, key, KEYMAP_PINNED) ||
+         shortcut_is(type, key, KEYMAP_NOTIFICATIONS)))
         return false;
-    if (!ui->members_open || (ui->focus != MEMBERS_PANEL && !conversation_members_modal(ui)) ||
+    bool modal = conversation_members_modal(ui);
+    if ((!ui->members_open && !modal) || (ui->focus != MEMBERS_PANEL && !modal) ||
         (type == KEY_CODE_YES && key == KEY_MOUSE))
         return false;
     struct member_drawer *d = ui->members;
-    if (shortcut_is(type, key, SHORTCUT_MENU)) {
+    /* Keys of the whole conversation, not of the list: Alt+arrows move the
+     * focus away, and the call, player and reconnection keys work from here
+     * as from the other areas. */
+    if (d->panel == MEMBER_NO_MODAL &&
+        ((type == KEY_CODE_YES && key >= TEXT_ALT_LEFT && key <= TEXT_ALT_DOWN) ||
+         shortcut_is(type, key, KEYMAP_CALL_VIEW) || shortcut_is(type, key, KEYMAP_PLAYER) ||
+         shortcut_is(type, key, KEYMAP_RECONNECT)))
+        return false;
+    if (shortcut_is(type, key, KEYMAP_MENU)) {
         if (d->panel == MEMBER_MENU || (d->panel == MEMBER_NO_MODAL && d->focus == 2)) {
-            type = OK;
-            key = 'm';
+            type = KEY_CODE_YES;
+            key = shortcut_code(KEYMAP_ITEM_MENU);
         } else
             return true;
     }
-    bool enter =
-        (type == OK && (key == '\r' || key == '\n')) || (type == KEY_CODE_YES && key == KEY_ENTER);
+    bool enter = (type == OK && key == '\r') || (type == KEY_CODE_YES && key == KEY_ENTER);
     if (type == OK && key == 27) {
         if (d->panel != MEMBER_NO_MODAL)
             close_modal(ui);
@@ -444,7 +494,7 @@ bool conversation_members_key(view *ui, int type, uint32_t key)
             conversation_members_toggle(ui);
         return true;
     }
-    if (type == OK && key == 18) {
+    if (shortcut_is(type, key, KEYMAP_REFRESH)) {
         auth_permissions_refresh(ui->connections->items[ui->active_tab].auth);
         if (d->panel == MEMBER_CARD) {
             retry_profile_media(ui);
@@ -472,7 +522,7 @@ bool conversation_members_key(view *ui, int type, uint32_t key)
             d->menu = MIN(MAX(0, count - 1), d->menu + 1);
         else if (enter)
             activate_menu(ui);
-        else if (type == OK && key == 'm')
+        else if (shortcut_is(type, key, KEYMAP_ITEM_MENU))
             close_modal(ui);
         return true;
     }
@@ -489,7 +539,7 @@ bool conversation_members_key(view *ui, int type, uint32_t key)
         return true;
     }
     if (d->panel == MEMBER_LINK) {
-        if (enter || (type == OK && key == 'c')) {
+        if (enter || shortcut_is(type, key, KEYMAP_COPY_LINK)) {
             text_buffer link;
             bool copied = false;
             if (text_decode(&link, history_member_reset_url(ui->model))) {
@@ -500,7 +550,7 @@ bool conversation_members_key(view *ui, int type, uint32_t key)
             }
             memset(&link, 0, sizeof(link));
             snprintf(d->notice, sizeof(d->notice),
-                     copied ? "Cópia solicitada." : "Não foi possível copiar o link.");
+                     copied ? _("Cópia solicitada.") : _("Não foi possível copiar o link."));
         }
         return true;
     }
@@ -530,7 +580,7 @@ bool conversation_members_key(view *ui, int type, uint32_t key)
             select_row(d, d->cursor + (key == KEY_DOWN ? 1 : -1));
         return true;
     }
-    if (type == OK && key == '/' && d->focus != 0) {
+    if (shortcut_is(type, key, KEYMAP_MEMBER_SEARCH) && d->focus != 0) {
         d->focus = 0;
         return true;
     }
@@ -555,9 +605,9 @@ bool conversation_members_key(view *ui, int type, uint32_t key)
             change_group(ui);
         return true;
     }
-    if (type == OK && key == '/')
+    if (shortcut_is(type, key, KEYMAP_MEMBER_SEARCH))
         d->focus = 0;
-    else if (type == OK && key == 'm')
+    else if (shortcut_is(type, key, KEYMAP_ITEM_MENU))
         open_menu(ui, -1);
     else if (enter && d->rows->len && *d->selected) {
         d->restore[0] = 0;
@@ -585,7 +635,7 @@ bool conversation_members_mouse(view *ui, const MEVENT *event)
         conversation_members_toggle(ui);
         return true;
     }
-    if (!ui->members_open)
+    if (!ui->members_open && !conversation_members_modal(ui))
         return false;
     struct member_drawer *d = ui->members;
     if (d->panel != MEMBER_NO_MODAL) {
@@ -605,9 +655,9 @@ bool conversation_members_mouse(view *ui, const MEVENT *event)
             }
         } else if (d->panel == MEMBER_CONFIRM && left && y == getmaxy(d->modal) - 2) {
             d->accept = x >= getmaxx(d->modal) / 2;
-            conversation_members_key(ui, OK, '\n');
+            conversation_members_key(ui, OK, '\r');
         } else if (d->panel == MEMBER_LINK && left && y == getmaxy(d->modal) - 2)
-            conversation_members_key(ui, OK, '\n');
+            conversation_members_key(ui, OK, '\r');
         else if (d->panel == MEMBER_CARD && (event->bstate & (BUTTON4_PRESSED | BUTTON5_PRESSED)))
             conversation_members_key(ui, KEY_CODE_YES,
                                      event->bstate & BUTTON4_PRESSED ? KEY_UP : KEY_DOWN);
@@ -655,22 +705,29 @@ static void member_overlay(view *ui, WINDOW *w)
 static void status_label(view *ui, WINDOW *w, const char *id, int y, int x, int width)
 {
     unsigned status = status_index(ui, id);
-    wattrset(w, COLOR_PAIR(theme_member_pair(status_colors[status], THEME_PANEL)));
+    wattrset(w, COLOR_PAIR(theme_status_pair(status_colors[status], THEME_PANEL)));
     text_label(w, y, x, width, "●");
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
-    text_label(w, y, x + 2, width - 2, statuses[status]);
+    text_label(w, y, x + 2, width - 2, _(statuses[status]));
 }
+/* emoji: text people wrote, whose emoji are shown as pictures where the
+ * terminal shows them; the pictures belong to the card, under this scope. */
 static int wrapped(view *ui, WINDOW *w, const char *text, int y, int x, int width, int first,
-                   int limit)
+                   int limit, const char *emoji)
 {
     text_buffer buffer;
     if (!text_decode(&buffer, text))
         return 0;
+    if (emoji)
+        text_icons(&buffer, icons_resolve, icons_paint, ui->icons);
     text_layout *layout = &ui->measured;
     text_measure(&buffer, width, layout);
     int visible = MIN(limit, layout->rows - first);
-    if (visible > 0)
+    if (visible > 0) {
+        if (emoji)
+            icons_scope(ui->icons, emoji, 0);
         text_draw(w, &buffer, layout, first, visible, y, x);
+    }
     return layout->rows;
 }
 static unsigned role_color(const json_t *role)
@@ -697,7 +754,7 @@ static void draw_card(view *ui, WINDOW *w)
         return;
     }
     bool pictures = app_mode_get() != APP_MODE_ULTRALIGHT;
-    int banner_rows = pictures ? MIN(4, MAX(2, height / 6)) : 0;
+    int banner_rows = pictures ? icons_banner_rows(width - 4, MAX(2, height / 3)) : 0;
     if (banner_rows) {
         for (int y = 2; y < 2 + banner_rows; ++y)
             mvwhline(w, y, 2, ' ', width - 4);
@@ -709,7 +766,8 @@ static void draw_card(view *ui, WINDOW *w)
                                                            AUTH_MEDIA_CONTENT, banner, 0, false);
             if (media_resource_error(resource, false)) {
                 wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
-                text_label(w, 2, 2, width - 4, "Banner indisponível · Ctrl+R: tentar novamente");
+                text_label(w, 2, 2, width - 4,
+                           K_("Banner indisponível · {k1:app.refresh}: tentar novamente"));
             }
             media_resource_release(resource);
         }
@@ -736,10 +794,10 @@ static void draw_card(view *ui, WINDOW *w)
     const char *phrase = json_object_get(presence, "status_message") ? s(presence, "status_message")
                                                                      : s(profile, "status_message");
     if (*phrase)
-        g_string_append_printf(body, "Status: %s\n\n", phrase);
+        g_string_append_printf(body, _("Status: %s\n\n"), phrase);
     if (*s(profile, "description"))
         g_string_append_printf(body, "%s\n\n", s(profile, "description"));
-    g_string_append(body, "Cargos\n");
+    g_string_append(body, _("Cargos\n"));
     size_t i;
     json_t *role;
     json_t *user_roles = json_object_get(profile, "roles");
@@ -751,14 +809,14 @@ static void draw_card(view *ui, WINDOW *w)
             break;
         }
     }
-    int total = wrapped(ui, w, body->str, y, 2, width - 4, 0, 0);
+    int total = wrapped(ui, w, body->str, y, 2, width - 4, 0, 0, "member:profile-text");
     int role_count = (int)json_array_size(user_roles);
     d->scroll = CLAMP(d->scroll, 0, MAX(0, total + MAX(1, role_count) - available));
     wattrset(w, COLOR_PAIR(THEME_PANEL));
-    wrapped(ui, w, body->str, y, 2, width - 4, d->scroll, available);
+    wrapped(ui, w, body->str, y, 2, width - 4, d->scroll, available, "member:profile-text");
     int row_y = y + total - d->scroll;
     if (!role_count && row_y >= y && row_y < y + available)
-        text_label(w, row_y, 2, width - 4, "Sem cargo");
+        text_label(w, row_y, 2, width - 4, _("Sem cargo"));
     json_array_foreach(user_roles, i, role)
     {
         int line = row_y + (int)i;
@@ -771,18 +829,16 @@ static void draw_card(view *ui, WINDOW *w)
         wattrset(w, COLOR_PAIR(theme_member_pair(role_color(info), THEME_PANEL)));
         char label[1100];
         snprintf(label, sizeof(label), "● %s",
-                 *s(info, "name") ? s(info, "name") : "Cargo indisponível");
+                 *s(info, "name") ? s(info, "name") : _("Cargo indisponível"));
         text_label(w, line, 2, width - 4, label);
     }
     g_string_free(body, true);
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
-    text_label(w, height - 2, 2, width - 4, "↑↓ / roda: rolar · Ctrl+R: atualizar · Esc: voltar");
+    text_label(w, height - 2, 2, width - 4,
+               K_("↑↓ / roda: rolar · {k1:app.refresh}: atualizar · Esc: voltar"));
 }
-void conversation_members_draw(view *ui)
+static void draw_list(view *ui)
 {
-    if (!ui->members_open || ui->settings.open || media_view_modal(ui->media) ||
-        ui->duplicate_modal || COLS < 44 || LINES < 14)
-        return;
     struct member_drawer *d = ui->members;
     refresh_rows(ui);
     int width = 30, height = LINES - CONTENT_Y - 3;
@@ -792,13 +848,13 @@ void conversation_members_draw(view *ui)
     member_overlay(ui, w);
     wattrset(w, COLOR_PAIR(THEME_PANEL_ACCENT) | A_BOLD);
     char title[80];
-    snprintf(title, sizeof(title), "Membros (%u) · Ctrl+U", d->rows->len);
+    snprintf(title, sizeof(title), K_("Membros (%u) · {k1:conversation.members}"), d->rows->len);
     text_label(w, 0, 2, width - 4, title);
     wattrset(w,
              COLOR_PAIR(d->focus == 0 && ui->focus == MEMBERS_PANEL ? THEME_FOCUSED : THEME_INPUT));
-    text_label(w, 1, 2, width - 4, "Buscar nickname / @username");
+    text_label(w, 1, 2, width - 4, _("Buscar nickname / @username"));
     text_draw_field(w, &d->query, &d->field_first, 2, 2, width - 4, false);
-    button_draw(w, 4, 2, width - 4, d->by_status ? "Agrupar: Status ↔" : "Agrupar: Cargo ↔",
+    button_draw(w, 4, 2, width - 4, d->by_status ? _("Agrupar: Status ↔") : _("Agrupar: Cargo ↔"),
                 d->focus == 1 && ui->focus == MEMBERS_PANEL ? BUTTON_FOCUSED : BUTTON_NORMAL,
                 BUTTON_PANEL);
     graphics_terminal terminal = graphics_terminal_get();
@@ -838,25 +894,33 @@ void conversation_members_draw(view *ui)
         }
         if (y + member_height > end)
             break;
-        int pair = i == d->cursor && ui->focus == MEMBERS_PANEL && d->focus == 2 ? THEME_FOCUS_AREA
-                                                                                 : THEME_PANEL;
-        wattrset(w, COLOR_PAIR(pair));
+        bool focused = i == d->cursor && ui->focus == MEMBERS_PANEL && d->focus == 2;
+        /* With 8 or 16 colors the focus area is as black as the panel: the
+         * focused member takes the focus fill, its text black on it. */
+        bool filled = focused && COLORS < 256;
+        int pair = filled ? THEME_FOCUSED : focused ? THEME_FOCUS_AREA : THEME_PANEL;
+        wattrset(w, COLOR_PAIR(pair) | (focused ? theme_focus_attributes() : 0));
         for (int k = 0; k < member_height; ++k)
             mvwhline(w, y + k, 1, ' ', width - 2);
+        if (focused)
+            theme_focus_here(w, y, image_columns + 3);
         draw_initial(w, y, 2, image_columns, member_height, r->user);
         char scope[64];
         snprintf(scope, sizeof(scope), "member:%s", s(r->user, "id"));
         icons_member_picture(ui->icons, s(r->user, "id"), false, scope, getbegy(w) + y,
                              getbegx(w) + 2, image_columns, image_rows, pair);
-        wattrset(w, COLOR_PAIR(theme_member_pair(history_member_color(ui->model, s(r->user, "id")),
-                                                 pair)));
+        wattrset(w,
+                 COLOR_PAIR(filled ? pair
+                                   : theme_member_pair(
+                                         history_member_color(ui->model, s(r->user, "id")), pair)) |
+                     (focused ? theme_focus_attributes() : 0));
         text_label(w, y, image_columns + 3, width - image_columns - 7, display_name(r->user));
-        wattrset(w, COLOR_PAIR(theme_member_pair(status_colors[r->status], pair)));
+        wattrset(w, COLOR_PAIR(filled ? pair : theme_status_pair(status_colors[r->status], pair)));
         text_label(w, y, width - 3, 2, "●");
         wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
         text_label(w, y + 1, image_columns + 3, width - image_columns - 5,
-                   json_is_true(json_object_get(r->user, "banned")) ? "Banido"
-                                                                    : statuses[r->status]);
+                   json_is_true(json_object_get(r->user, "banned")) ? _("Banido")
+                                                                    : _(statuses[r->status]));
         if (d->hit_count < 256) {
             int n = d->hit_count++;
             d->hit_first[n] = y;
@@ -867,15 +931,30 @@ void conversation_members_draw(view *ui)
     }
     if (!d->rows->len) {
         wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
-        text_label(w, 6, 2, width - 4, "Nenhum membro encontrado.");
+        text_label(w, 6, 2, width - 4, _("Nenhum membro encontrado."));
     }
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
     const char *users_notice = history_users_notice(ui->model);
-    text_label(w, height - 3, 2, width - 4, !strncmp(users_notice, "Tab /", 5) ? "" : users_notice);
-    text_label(w, height - 2, 2, width - 4, "m / botão direito: opções");
+    /* The mention hint belongs to the message box, not to this list. */
+    text_label(w, height - 3, 2, width - 4, history_users_ready(ui->model) ? "" : users_notice);
+    text_label(w, height - 2, 2, width - 4, _("m / botão direito: opções"));
     wnoutrefresh(w);
-    if (d->panel == MEMBER_NO_MODAL)
+}
+void conversation_members_draw(view *ui)
+{
+    bool standalone = !ui->members_open && conversation_members_modal(ui);
+    /* Floating panels and the media viewer only cover part of the drawer:
+     * the list and its avatars stay drawn under them, cut where covered. */
+    bool covered = conversation_panel_open(ui) || media_view_modal(ui->media);
+    if ((!ui->members_open && !standalone) || (covered && standalone) || ui->duplicate_modal ||
+        COLS < 44 || LINES < 14)
         return;
+    struct member_drawer *d = ui->members;
+    if (!standalone)
+        draw_list(ui);
+    if (covered || d->panel == MEMBER_NO_MODAL)
+        return;
+    WINDOW *w;
     int items[5];
     const char *labels[5];
     int count = d->panel == MEMBER_MENU ? menu_items(ui, items, labels) : 0;
@@ -912,13 +991,13 @@ void conversation_members_draw(view *ui)
     wattrset(w, COLOR_PAIR(THEME_PANEL_ACCENT) | A_BOLD);
     const char *target_name = history_author(ui->model, d->target);
     text_label(w, 1, 2, modal_width - 4,
-               d->panel == MEMBER_CARD ? "Perfil do membro" : target_name);
+               d->panel == MEMBER_CARD ? _("Perfil do membro") : target_name);
     if (d->panel == MEMBER_CARD)
         draw_card(ui, w);
     else if (d->panel == MEMBER_MENU) {
         if (!count) {
             wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
-            text_label(w, 3, 2, modal_width - 4, "Consultando opções…");
+            text_label(w, 3, 2, modal_width - 4, _("Consultando opções…"));
         }
         for (int i = 0; i < count; ++i) {
             wattrset(w, COLOR_PAIR(i == d->menu ? THEME_FOCUSED : THEME_PANEL));
@@ -930,22 +1009,22 @@ void conversation_members_draw(view *ui)
     } else if (d->panel == MEMBER_CONFIRM) {
         wattrset(w, COLOR_PAIR(THEME_PANEL));
         const char *question =
-            d->confirmation == MEMBER_BAN ? "Banir este membro de toda a instância?"
+            d->confirmation == MEMBER_BAN ? _("Banir este membro de toda a instância?")
             : d->confirmation == MEMBER_UNBAN
-                ? "Desbanir este membro?"
-                : "Gerar link de reset de senha? O novo link invalida o anterior.";
-        wrapped(ui, w, question, 3, 2, modal_width - 4, 0, 5);
-        button_draw(w, modal_height - 2, 2, 14, "Cancelar",
+                ? _("Desbanir este membro?")
+                : _("Gerar link de reset de senha? O novo link invalida o anterior.");
+        wrapped(ui, w, question, 3, 2, modal_width - 4, 0, 5, NULL);
+        button_draw(w, modal_height - 2, 2, 14, _("Cancelar"),
                     !d->accept ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
-        button_draw(w, modal_height - 2, modal_width - 17, 15, "Confirmar",
+        button_draw(w, modal_height - 2, modal_width - 17, 15, _("Confirmar"),
                     d->accept ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
     } else if (d->panel == MEMBER_LINK) {
         wattrset(w, COLOR_PAIR(THEME_PANEL));
-        text_label(w, 2, 2, modal_width - 4, "Link de reset de senha (uso único)");
-        wrapped(ui, w, history_member_reset_url(ui->model), 4, 2, modal_width - 4, 0, 3);
+        text_label(w, 2, 2, modal_width - 4, _("Link de reset de senha (uso único)"));
+        wrapped(ui, w, history_member_reset_url(ui->model), 4, 2, modal_width - 4, 0, 3, NULL);
         text_label(w, 8, 2, modal_width - 4, history_member_reset_expires(ui->model));
         text_label(w, 9, 2, modal_width - 4, d->notice);
-        button_draw(w, modal_height - 2, 2, 18, "Copiar · Enter", BUTTON_FOCUSED, BUTTON_PANEL);
+        button_draw(w, modal_height - 2, 2, 18, _("Copiar · Enter"), BUTTON_FOCUSED, BUTTON_PANEL);
     }
     wnoutrefresh(w);
 }
@@ -954,7 +1033,7 @@ bool conversation_members_cursor(view *ui)
 {
     struct member_drawer *d = ui->members;
     if (!ui->members_open || !d || !d->window || ui->focus != MEMBERS_PANEL || d->focus != 0 ||
-        d->panel != MEMBER_NO_MODAL || r8_modal_is_open(ui->r8) || ui->settings.open ||
+        d->panel != MEMBER_NO_MODAL || r8_modal_is_open(ui->r8) || conversation_panel_open(ui) ||
         media_view_modal(ui->media) || emoji_picker_open(ui->emojis) ||
         file_picker_open(ui->files) || ui->remove_confirm || ui->duplicate_modal ||
         ui->context_open || ui->reactors_open)

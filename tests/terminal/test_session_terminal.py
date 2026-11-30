@@ -82,6 +82,19 @@ class SessionTerminal(unittest.TestCase):
                     self.assertNotIn(password.encode(), terminal.output)
                     if confirmation:
                         self.assertNotIn(confirmation.encode(), terminal.output)
+                    # The refused input has a red border (its two vertical sides here),
+                    # which goes away with the first character typed in it.
+                    row = terminal.screen.cursor.y
+                    sides = terminal.screen.display[row].count("x")
+                    terminal.send("y")
+                    deadline = time.monotonic() + 3
+                    while (
+                        terminal.screen.display[row].count("x") >= sides
+                        and time.monotonic() < deadline
+                    ):
+                        terminal.read(0.03)
+                    self.assertLess(terminal.screen.display[row].count("x"), sides)
+                    terminal.send("\x7f")
                     error_row, error_column = self.position(terminal, field)
                     hint_row, hint_column = self.position(terminal, "Senha: 8+")
                     self.assertNotEqual(
@@ -277,7 +290,14 @@ class SessionTerminal(unittest.TestCase):
                         selected(primary)
                         terminal.send(right * 3)
                         selected(secondary)
+                        # [Redefinir senha] has its own row below the buttons.
                         terminal.send(down)
+                        selected("[Redefinir senha]")
+                        terminal.send(left + right)
+                        selected("[Redefinir senha]")
+                        terminal.send(up)
+                        selected(primary)
+                        terminal.send(down * 2)
                         selected("[Selecionar perfil]")
                         terminal.send(down + left + right)
                         selected("[Selecionar perfil]")
@@ -290,7 +310,11 @@ class SessionTerminal(unittest.TestCase):
                         terminal.send("\t")
                         selected(secondary)
                         terminal.send("\t")
+                        selected("[Redefinir senha]")
+                        terminal.send("\t")
                         selected("[Selecionar perfil]")
+                        terminal.send("\x1b[Z")
+                        selected("[Redefinir senha]")
                         terminal.send("\x1b[Z")
                         selected(secondary)
                         terminal.send("\x1b[Z")

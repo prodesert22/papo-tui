@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "net/http/download.h"
+#include "model/text/translation.h"
 #include "net/rate_limit.h"
 #include "platform/runtime.h"
 #include <errno.h>
@@ -25,7 +26,7 @@ struct media_download {
     uint64_t generation;
     unsigned retry_after;
     long status;
-    bool attached, overflow, video, public_avatar;
+    bool attached, overflow, video, public_avatar, raw, svg, json;
     const char *error;
 };
 int media_download_temp(media_download *m, char **path)
@@ -140,6 +141,7 @@ static bool begin_request(media_download *m, CURL *easy, auth_media_kind kind, b
     m->kind = kind;
     m->video = video;
     m->public_avatar = avatar;
+    m->raw = m->svg = m->json = false;
     m->generation = auth_context_generation(m->auth);
     m->limit = avatar                     ? MEDIA_AVATAR_LIMIT
                : kind == AUTH_MEDIA_EMBED ? MEDIA_EMBED_LIMIT
@@ -177,6 +179,28 @@ bool media_download_request(media_download *m, auth_media_kind kind, const char 
         return false;
     return begin_request(m, auth_media_easy(m->auth, kind, id), kind, video, false);
 }
+bool media_download_svg_request(media_download *m, const char *id)
+{
+    if (!m || !auth_has_session(m->auth) || !id || strlen(id) != 36U)
+        return false;
+    if (!begin_request(m, auth_media_easy(m->auth, AUTH_MEDIA_ATTACHMENT, id),
+                       AUTH_MEDIA_ATTACHMENT, false, false))
+        return false;
+    m->svg = true;
+    return true;
+}
+bool media_download_file_request(media_download *m, const char *id)
+{
+    if (!m || !auth_has_session(m->auth) || !id || strlen(id) != 36U)
+        return false;
+    if (!begin_request(m, auth_media_easy(m->auth, AUTH_MEDIA_ATTACHMENT, id),
+                       AUTH_MEDIA_ATTACHMENT, false, false))
+        return false;
+    m->raw = true;
+    m->limit = MEDIA_FILE_LIMIT;
+    curl_easy_setopt(m->easy, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)m->limit);
+    return true;
+}
 bool media_download_avatar_request(media_download *m, const char *reference)
 {
     if (!m)
@@ -184,17 +208,42 @@ bool media_download_avatar_request(media_download *m, const char *reference)
     return begin_request(m, auth_avatar_easy(m->auth, reference), AUTH_MEDIA_ATTACHMENT, false,
                          true);
 }
+bool media_download_json_request(media_download *m, const char *url)
+{
+    if (!m || !begin_request(m, auth_avatar_easy(m->auth, url), AUTH_MEDIA_ATTACHMENT, false, true))
+        return false;
+    m->json = true;
+    m->limit = MEDIA_JSON_LIMIT;
+    if (curl_easy_setopt(m->easy, CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)m->limit) != CURLE_OK) {
+        media_download_cancel(m);
+        return false;
+    }
+    return true;
+}
 /* The embed relay keeps the documented allowlist. An attachment carries the
  * type the server detected from the file's magic bytes, which recognizes only
- * a few containers; the remaining videos are served as a generic binary
- * type and the decoder decides whether the bytes are playable. */
+ * a few containers; the remaining videos and sounds are served as a generic
+ * binary type and the decoder decides whether the bytes are playable. Audio
+ * attachments share this player download. */
 static bool video_type(const media_download *m)
 {
     if (m->kind == AUTH_MEDIA_VIDEO)
         return !strcmp(m->mime, "video/mp4") || !strcmp(m->mime, "video/webm") ||
                !strcmp(m->mime, "video/ogg");
-    return g_str_has_prefix(m->mime, "video/") || !strcmp(m->mime, "application/octet-stream") ||
-           !strcmp(m->mime, "application/ogg");
+    return g_str_has_prefix(m->mime, "video/") || g_str_has_prefix(m->mime, "audio/") ||
+           !strcmp(m->mime, "application/octet-stream") || !strcmp(m->mime, "application/ogg");
+}
+/* Go's content sniffing reports SVG text as XML, plain text or HTML, and a
+ * compressed .svgz as gzip; image/svg+xml covers servers that name it. */
+static bool svg_type(const media_download *m)
+{
+    static const char *const types[] = {
+        "image/svg+xml", "text/xml",         "application/xml",    "text/plain",
+        "text/html",     "application/gzip", "application/x-gzip", "application/octet-stream"};
+    for (size_t i = 0; i < sizeof(types) / sizeof(*types); ++i)
+        if (!g_ascii_strcasecmp(m->mime, types[i]))
+            return true;
+    return false;
 }
 static void finish(media_download *m, CURLcode result)
 {
@@ -210,7 +259,9 @@ static void finish(media_download *m, CURLcode result)
     }
     bool written = m->file && fflush(m->file) == 0 && !ferror(m->file);
     release_transfer(m);
-    bool type = m->kind == AUTH_MEDIA_EMBED ? !strcmp(m->mime, "application/json")
+    bool type = m->raw                                   ? true
+                : m->svg                                 ? svg_type(m)
+                : m->json || m->kind == AUTH_MEDIA_EMBED ? !strcmp(m->mime, "application/json")
                 : m->video ? video_type(m)
                            : (!strcmp(m->mime, "image/png") || !strcmp(m->mime, "image/jpeg") ||
                               !strcmp(m->mime, "image/webp") || !strcmp(m->mime, "image/gif"));
@@ -220,21 +271,21 @@ static void finish(media_download *m, CURLcode result)
     }
     if (m->status == 429) {
         net_rate_defer(m->retry_after);
-        m->error = "Limite de requisições. Aguarde e tente novamente.";
+        m->error = _("Limite de requisições. Aguarde e tente novamente.");
     } else if (m->status == 401) {
-        m->error = "Sessão rejeitada. Aguarde a revalidação e tente novamente.";
+        m->error = _("Sessão rejeitada. Aguarde a revalidação e tente novamente.");
         if (!m->public_avatar && !auth_busy(m->auth))
             auth_refresh(m->auth);
     } else if (m->status == 403 || m->status == 404)
-        m->error = "Mídia indisponível ou sem permissão.";
+        m->error = _("Mídia indisponível ou sem permissão.");
     else if (m->overflow || result == CURLE_FILESIZE_EXCEEDED)
-        m->error = "Mídia excede o limite de tamanho.";
+        m->error = _("Mídia excede o limite de tamanho.");
     else if (result == CURLE_PEER_FAILED_VERIFICATION)
-        m->error = "Certificado TLS da mídia não é confiável.";
+        m->error = _("Certificado TLS da mídia não é confiável.");
     else if (result == CURLE_OK && !type)
-        m->error = "Formato de mídia não suportado.";
+        m->error = _("Formato de mídia não suportado.");
     else
-        m->error = "Não foi possível carregar a mídia. Tente novamente.";
+        m->error = _("Não foi possível carregar a mídia. Tente novamente.");
     if (m->path) {
         unlink(m->path);
         free(m->path);
@@ -304,7 +355,7 @@ size_t media_download_total(const media_download *m)
 }
 const char *media_download_error(const media_download *m)
 {
-    return m && m->error ? m->error : "Mídia indisponível.";
+    return m && m->error ? m->error : _("Mídia indisponível.");
 }
 const char *media_download_mime(const media_download *m)
 {

@@ -5,6 +5,7 @@
 #include "config/app_mode.h"
 #include "net/clock.h"
 #include "platform/runtime.h"
+#include "platform/terminal_notify.h"
 #include "ui/components/theme.h"
 #include "ui/input/text.h"
 #include "ui/media/media_service.h"
@@ -127,7 +128,8 @@ static int media_color_pair(GHashTable *frame, int fg, int bg, int limit)
 }
 
 static graphics_terminal terminal;
-static bool probed;
+static bool probed, attributes_answered;
+static graphics_capability capability;
 typedef struct {
     graphics_protocol protocol;
     uint32_t id, placement_id;
@@ -135,6 +137,7 @@ typedef struct {
     int y, x, rows, columns, top, bottom;
     bool scaled;
     const graphics_image *image; /* Borrowed only until this frame is flushed. */
+    bool repaint;                /* Stationary, but curses will write over its cells. */
 } displayed_image;
 static displayed_image *displayed, *desired;
 static size_t displayed_capacity, desired_capacity;
@@ -183,6 +186,8 @@ bool graphics_terminal_reply(graphics_terminal *t, const char *reply)
         return false;
     t->cell_width = legacy.cell_width;
     t->cell_height = legacy.cell_height;
+    if (t == &terminal && !strncmp(reply, "\033[?", 3) && reply[strlen(reply) - 1] == 'c')
+        attributes_answered = true;
     if (!strncmp(reply, "\033[?", 3) && t->protocol != GRAPHICS_KITTY) {
         if (legacy.supported)
             t->protocol = GRAPHICS_SIXEL;
@@ -192,9 +197,30 @@ bool graphics_terminal_reply(graphics_terminal *t, const char *reply)
     return true;
 }
 
+graphics_capability graphics_terminal_capability(void)
+{
+    if (capability != GRAPHICS_CAPABILITY_UNKNOWN)
+        return capability;
+    const char *term = getenv("TERM");
+    if (!term || !*term || !strcmp(term, "dumb") || !strcmp(term, "linux"))
+        capability = GRAPHICS_CAPABILITY_MISSING;
+    else if (terminal.protocol == GRAPHICS_KITTY || terminal.protocol == GRAPHICS_SIXEL)
+        capability = GRAPHICS_CAPABILITY_AVAILABLE;
+    else if (attributes_answered) {
+        /* Device attributes follow the Kitty reply, so neither protocol is
+         * coming; iTerm2 is recognized from the environment instead. */
+        int iterm = media_service_iterm2_state();
+        if (iterm)
+            capability = iterm > 0 ? GRAPHICS_CAPABILITY_AVAILABLE : GRAPHICS_CAPABILITY_MISSING;
+    }
+    if (capability == GRAPHICS_CAPABILITY_MISSING)
+        app_mode_withdraw_normal();
+    return capability;
+}
+
 void graphics_terminal_probe(void)
 {
-    if (app_mode_get() != APP_MODE_NORMAL)
+    if (app_mode_get() == APP_MODE_ULTRALIGHT)
         return;
     if (probed || !isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO))
         return;
@@ -211,17 +237,26 @@ void graphics_terminal_probe(void)
 
 int graphics_terminal_input(uint32_t *key)
 {
-    static char pending[256];
+    static char pending[512];
     static size_t used;
     static uint64_t started;
+    /* Rest of an overlong OSC reply, dropped up to its terminator. */
+    static bool skipping;
     for (;;) {
         uint64_t now = 0;
         net_now_ms(&now);
-        if (used && now - started > 250)
-            used = 0;
+        if ((used || skipping) && now - started > 250)
+            used = 0, skipping = false;
         int type = text_input_read(key);
         if (type == ERR)
             return ERR;
+        if (skipping) {
+            static uint32_t previous;
+            if (type == OK && (*key == 7 || (previous == 27 && *key == '\\')))
+                skipping = false;
+            previous = type == OK ? *key : 0;
+            continue;
+        }
         if (!used) {
             if (type != OK || *key != 27)
                 return type;
@@ -230,7 +265,7 @@ int graphics_terminal_input(uint32_t *key)
             /* A standalone Escape keeps its ordinary behavior. */
             uint32_t next;
             int next_type = text_read_raw(&next);
-            if (next_type != OK || (next != '[' && next != '_')) {
+            if (next_type != OK || (next != '[' && next != '_' && next != ']')) {
                 used = 0;
                 if (next_type == OK)
                     unget_wch(next);
@@ -239,10 +274,33 @@ int graphics_terminal_input(uint32_t *key)
                 *key = 27;
                 return OK;
             }
+            if (next == ']') {
+                /* Terminal replies arrive in one burst; Alt+] has nothing
+                 * after it and keeps its ordinary meaning. */
+                uint32_t third;
+                int third_type = text_read_raw(&third);
+                if (third_type != OK || (third != '9' && third != '1')) {
+                    used = 0;
+                    if (third_type == OK)
+                        unget_wch(third);
+                    else if (third_type == KEY_CODE_YES)
+                        ungetch((int)third);
+                    unget_wch(next);
+                    *key = 27;
+                    return OK;
+                }
+                pending[used++] = (char)next;
+                pending[used++] = (char)third;
+                continue;
+            }
             pending[used++] = (char)next;
             continue;
         }
+        bool apc = pending[1] == '_', osc = pending[1] == ']';
         if (type != OK || *key > 127 || used == sizeof(pending) - 1) {
+            /* Only notification replies are OSC; never let their tail become
+             * typed text. */
+            skipping = osc && used > 5 && type == OK;
             used = 0;
             if (type == KEY_CODE_YES)
                 return type;
@@ -250,17 +308,29 @@ int graphics_terminal_input(uint32_t *key)
         }
         pending[used++] = (char)*key;
         pending[used] = 0;
-        bool apc = pending[1] == '_';
-        if (used == 3 && (apc ? pending[2] != 'G'
-                              : pending[2] != '?' && !(pending[2] >= '0' && pending[2] <= '9'))) {
+        /* OSC replies are only taken for notifications ("ESC ] 99 ;") and the
+         * background color ("ESC ] 11 ;"), so Alt+] and other Alt keys keep
+         * working. */
+        if (osc ? used <= 5 && pending[used - 1] != "\033]99;"[used - 1] &&
+                      pending[used - 1] != "\033]11;"[used - 1]
+                : used == 3 &&
+                      (apc ? pending[2] != 'G'
+                           : pending[2] != '?' && !(pending[2] >= '0' && pending[2] <= '9'))) {
             while (used > 1)
                 unget_wch((unsigned char)pending[--used]);
             used = 0;
             *key = 27;
             return OK;
         }
-        bool complete = apc ? used > 3 && pending[used - 2] == 27 && *key == '\\'
-                            : *key >= 0x40 && *key <= 0x7e;
+        bool complete =
+            apc || osc ? (used > 3 && pending[used - 2] == 27 && *key == '\\') || (osc && *key == 7)
+                       : *key >= 0x40 && *key <= 0x7e;
+        if (complete && osc) {
+            if (!theme_background_reply(pending))
+                terminal_notify_reply(pending);
+            used = 0;
+            continue;
+        }
         if (complete) {
             /* Consume graphics acknowledgements even on rejection; they are
              * terminal responses and must never become editor text. */
@@ -268,9 +338,11 @@ int graphics_terminal_input(uint32_t *key)
                 used = 0;
                 continue;
             }
-            /* Unmapped CSI-u reports must not insert modifier numbers into
-             * the draft or act as Escape. Known keys are decoded by curses. */
-            if (*key == 'u') {
+            /* Unmapped CSI-u reports and legacy key events carry modifier
+             * numbers that must not reach the draft or act as Escape. Known
+             * keys are decoded by curses. */
+            if (*key == 'u' ||
+                ((*key == '~' || (*key >= 'A' && *key <= 'Z')) && strchr(pending, ':'))) {
                 used = 0;
                 *key = TEXT_IGNORED;
                 return KEY_CODE_YES;
@@ -280,8 +352,9 @@ int graphics_terminal_input(uint32_t *key)
             used = 0;
             *key = 27;
             return OK;
-        } else if (!apc && !((*key >= '0' && *key <= '9') || *key == '?' || *key == ';' ||
-                             *key == '$' || *key == ':'))
+        } else if (!apc && !osc &&
+                   !((*key >= '0' && *key <= '9') || *key == '?' || *key == ';' || *key == '$' ||
+                     *key == ':'))
             used = 0;
     }
 }
@@ -402,9 +475,9 @@ static void place_image(const graphics_image *image, uint32_t placement_id, int 
                    : (image->height - top - bottom + image->cell_height - 1) / image->cell_height;
     if (y + rows > LINES || x + image->columns > COLS)
         return;
-    desired[desired_count++] =
-        (displayed_image){image->protocol, image->id, placement_id, image->revision, y,    x, rows,
-                          image->columns,  top,       bottom,       scaled,          image};
+    desired[desired_count++] = (displayed_image){
+        image->protocol, image->id, placement_id, image->revision, y,     x,    rows,
+        image->columns,  top,       bottom,       scaled,          image, false};
 }
 void graphics_image_place_id(const graphics_image *image, uint32_t placement_id, int y, int x,
                              int top, int bottom)
@@ -413,10 +486,122 @@ void graphics_image_place_id(const graphics_image *image, uint32_t placement_id,
 }
 void graphics_image_place_scaled(const graphics_image *image, int y, int x)
 {
+    graphics_image_place_scaled_id(image, image ? image->id : 0, y, x);
+}
+void graphics_image_place_scaled_id(const graphics_image *image, uint32_t placement_id, int y,
+                                    int x)
+{
     if (image && image->protocol == GRAPHICS_KITTY)
-        place_image(image, image->id, y, x, 0, 0, true);
+        place_image(image, placement_id, y, x, 0, 0, true);
 }
 
+static bool same_cell(const cchar_t *a, const cchar_t *b)
+{
+    return a->attr == b->attr &&
+#if NCURSES_EXT_COLORS
+           a->ext_color == b->ext_color &&
+#endif
+           !memcmp(a->chars, b->chars, sizeof(a->chars));
+}
+static bool blank_cell(const cchar_t *c)
+{
+    return !c->chars[0] || (c->chars[0] == L' ' && !c->chars[1]);
+}
+/* Columns curses would rather rewrite than skip with a cursor movement. It
+ * computes the same minimum in mvcur from these capabilities at column 23. */
+static int inline_cost(void)
+{
+    static int cost = -1;
+    if (cost >= 0)
+        return cost;
+    cost = 8;
+    char *address = tigetstr("cup"), *column = tigetstr("hpa"), *right = tigetstr("cuf");
+    const char *moves[] = {
+        address && address != (char *)-1 ? tiparm(address, 23, 23) : NULL,
+        column && column != (char *)-1 ? tiparm(column, 23) : NULL,
+        right && right != (char *)-1 ? tiparm(right, 23) : NULL,
+    };
+    for (size_t i = 0; i < G_N_ELEMENTS(moves); ++i)
+        if (moves[i] && (int)strlen(moves[i]) < cost)
+            cost = (int)strlen(moves[i]);
+    return cost;
+}
+/* One screen row as curses knows it (curscr) and as it will write it (newscr). */
+typedef struct {
+    cchar_t *physical, *wanted;
+} screen_row;
+static bool load_row(screen_row *rows, int y, int columns)
+{
+    if (rows[y].physical)
+        return true;
+    rows[y].physical = calloc((size_t)columns + 1, sizeof(cchar_t));
+    rows[y].wanted = calloc((size_t)columns + 1, sizeof(cchar_t));
+    if (!rows[y].physical || !rows[y].wanted ||
+        mvwin_wchnstr(curscr, y, 0, rows[y].physical, columns) == ERR ||
+        mvwin_wchnstr(newscr, y, 0, rows[y].wanted, columns) == ERR) {
+        free(rows[y].physical);
+        free(rows[y].wanted);
+        rows[y].physical = rows[y].wanted = NULL;
+        return false;
+    }
+    return true;
+}
+/* Sixel and iTerm2 pixels disappear when text is written over their cells.
+ * Curses rewrites a short run of unchanged cells between two changes rather
+ * than moving the cursor, and may clear a blank line tail. Such stationary
+ * images are sent again after doupdate; longer unchanged runs are skipped. */
+static bool covered_row(const displayed_image *d, const screen_row *row, int columns)
+{
+    int right = d->x + d->columns - 1;
+    if (right >= columns)
+        right = columns - 1;
+#define CHANGES(x) (!same_cell(&row->physical[x], &row->wanted[x]))
+    for (int x = d->x; x <= right; ++x)
+        if (CHANGES(x))
+            return true;
+    int before = d->x - 1, after = right + 1;
+    while (before >= 0 && !CHANGES(before))
+        --before;
+    while (after < columns && !CHANGES(after))
+        ++after;
+#undef CHANGES
+    if (after >= columns)
+        return false; /* Nothing changes to the right: curses stops earlier. */
+    /* Clearing to the end of line needs identical blanks from the image on. */
+    const cchar_t *tail = &row->wanted[columns - 1];
+    bool blank_tail = blank_cell(tail);
+    for (int x = d->x; x < columns - 1 && blank_tail; ++x)
+        blank_tail = same_cell(&row->wanted[x], tail);
+    return blank_tail || (before >= 0 && after - before - 1 <= inline_cost());
+}
+/* Only stationary images: moved or changed ones are sent again anyway. */
+static void mark_covered_images(void)
+{
+    int lines = getmaxy(curscr), columns = getmaxx(curscr), cursor_y, cursor_x, next_y, next_x;
+    if (lines <= 0 || columns <= 0)
+        return;
+    screen_row *rows = calloc((size_t)lines, sizeof(*rows));
+    getyx(curscr, cursor_y, cursor_x);
+    getyx(newscr, next_y, next_x);
+    for (size_t i = 0; i < desired_count; ++i) {
+        displayed_image *d = &desired[i];
+        const displayed_image *old = find_image(displayed, displayed_count, d->placement_id);
+        if (d->protocol == GRAPHICS_CHAFA || d->protocol == GRAPHICS_KITTY || !old ||
+            !same_placement(old, d) || old->revision != d->revision)
+            continue;
+        for (int y = d->y; y < d->y + d->rows && y < lines && !d->repaint; ++y)
+            /* Without the comparison, keeping pictures visible is the safe choice. */
+            d->repaint = !rows || !load_row(rows, y, columns) || covered_row(d, &rows[y], columns);
+    }
+    /* Reading rows moved the curses cursors; restore their bookkeeping. */
+    wmove(curscr, cursor_y, cursor_x);
+    wmove(newscr, next_y, next_x);
+    for (int y = 0; rows && y < lines; ++y) {
+        free(rows[y].physical);
+        free(rows[y].wanted);
+    }
+    free(rows);
+}
 void graphics_frame_prepare(void)
 {
     if (!displayed_count && !desired_count)
@@ -426,6 +611,9 @@ void graphics_frame_prepare(void)
     bool pixels = has_pixel_images(displayed, displayed_count);
     if (pixels)
         fputs("\0337", stdout);
+    /* Rows whose physical text this frame overwrites while erasing pixels. */
+    int screen_rows = physical_snapshot ? getmaxy(physical_snapshot) : 0;
+    bool *erased = screen_rows > 0 ? calloc((size_t)screen_rows, sizeof(*erased)) : NULL;
     for (size_t i = 0; i < displayed_count; ++i) {
         displayed_image *old = &displayed[i],
                         *next = find_image(desired, desired_count, old->placement_id);
@@ -433,8 +621,11 @@ void graphics_frame_prepare(void)
          * variant needs an explicit deletion even when the occurrence ID stays
          * the same. The old image may still be used elsewhere in the history. */
         if (!next || old->id != next->id ||
-            (old->protocol != GRAPHICS_KITTY && !same_placement(old, next)))
+            (old->protocol != GRAPHICS_KITTY && !same_placement(old, next))) {
             erase_image(old);
+            for (int y = old->y; erased && y < old->y + old->rows && y < screen_rows; ++y)
+                erased[y] = old->protocol != GRAPHICS_KITTY && old->protocol != GRAPHICS_CHAFA;
+        }
         if (old->protocol == GRAPHICS_KITTY) {
             bool retained = false;
             for (size_t j = 0; j < desired_count; ++j)
@@ -463,7 +654,18 @@ void graphics_frame_prepare(void)
                     false);
             copywin(physical_snapshot, newscr, next->y, next->x, next->y, next->x, bottom, right,
                     false);
+            /* A forced history redraw (wredrawln) forgets whole rows, so curses
+             * would rewrite the unchanged text around the picture, and with it
+             * the pixels. Restore the known physical rows; their stale hashes
+             * still keep curses from scrolling them. Erased rows stay forgotten. */
+            for (int y = next->y; erased && y <= bottom; ++y)
+                if (!erased[y])
+                    copywin(physical_snapshot, curscr, y, 0, y, 0, y,
+                            getmaxx(physical_snapshot) - 1, false);
         }
+    free(erased);
+    if (physical_snapshot)
+        mark_covered_images();
     if (physical_snapshot) {
         delwin(physical_snapshot);
         physical_snapshot = NULL;
@@ -551,7 +753,7 @@ void graphics_frame_flush(void)
                         *old = find_image(displayed, displayed_count, next->placement_id);
         bool pixels_changed = !old || old->revision != next->revision;
         bool moved = !old || !same_placement(old, next);
-        if (!pixels_changed && !moved)
+        if (!pixels_changed && !moved && !next->repaint)
             continue;
         if (next->protocol == GRAPHICS_CHAFA)
             continue;

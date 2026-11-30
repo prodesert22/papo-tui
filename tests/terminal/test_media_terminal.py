@@ -7,10 +7,11 @@ actual emulator's pixel composition. Actual terminal evidence is separate.
 from test_context import protocols, panels
 
 from test_context import main as test_main
-from terminal_media import FFMPEG
+from terminal_media import FFMPEG, picture_frame_count
 
 
 import base64
+import gzip
 import json
 import re
 from pathlib import Path
@@ -22,6 +23,7 @@ from wcwidth import wcswidth
 
 from history_mock import HistoryMock, STAMP, uuid  # noqa: E402 - path and test arguments are prepared above
 from mock_server import ChunkedBody
+from server_admin_mock import OTHER_OWNER, ServerAdminMock
 from terminal_support import wait_for_screen  # noqa: E402 - path and test arguments are prepared above
 
 
@@ -68,7 +70,7 @@ class MediaTerminal(support.MediaTerminal):
                             )
                         count = len(t.stream.frames)
                         placements = len(t.stream.placements)
-                        t.send("\x0b\n")
+                        t.send("\ue00a\n")
                         self.wait(t, "[Info]")
                         if protocol == "kitty":
                             deadline = time.monotonic() + 10
@@ -175,7 +177,7 @@ class MediaTerminal(support.MediaTerminal):
                                 for p in t.stream.placements
                             )
                         )
-                    t.click(8, 4)
+                    t.click(5, 4)
                     self.wait(t, "Conteúdo do outro canal")
                     t.read(0.15)
                     frames = len(t.stream.frames)
@@ -254,12 +256,129 @@ class MediaTerminal(support.MediaTerminal):
                     self.assertNotIn("OK", "\n".join(t.screen.display))
                     live = t.stream.live_ids.copy()
                     self.assertTrue(live)
-                    t.click(8, 4)
+                    t.click(5, 4)
                     self.wait(t, "Conteúdo do outro canal")
                     self.assertFalse(t.stream.live_ids)
                     self.assertTrue(live.issubset(t.stream.deleted_ids))
                 finally:
                     self.assertTrue(t.close())
+
+    SVG = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48" viewBox="0 0 64 48">'
+        b'<rect width="64" height="48" fill="#ff0000"/></svg>'
+    )
+
+    def assert_red_center(self, terminal):
+        header, pixels = terminal.stream.kitty_frames[-1]
+        width, height = int(header[b"s"]), int(header[b"v"])
+        channels = len(pixels) // (width * height)
+        center = (height // 2 * width + width // 2) * channels
+        self.assertGreater(pixels[center], 230)
+        self.assertLess(pixels[center + 1], 25)
+        self.assertLess(pixels[center + 2], 25)
+
+    def test_large_phone_photo_is_reduced_instead_of_refused(self):
+        with self.serve(self.photo_image, "image/jpeg", name="foto.jpg") as server:
+            t = self.open(server, protocol="kitty")
+            try:
+                self.wait_frames(t)
+                self.assert_red_center(t)
+                self.assertNotIn("Imagem inválida", "\n".join(t.screen.display))
+            finally:
+                self.assertTrue(t.close())
+
+    def test_svg_attachments_render_from_the_types_the_server_sniffs(self):
+        # Go's http.DetectContentType has no SVG signature: the backend stores
+        # XML, plain text or HTML depending on how the document starts.
+        declared = b'<?xml version="1.0" encoding="UTF-8"?>\n' + self.SVG
+        for name, mime, content in (
+            ("logo.svg", "text/xml; charset=utf-8", declared),
+            ("logo.svg", "text/plain; charset=utf-8", self.SVG),
+            ("desenho.svg", "text/html; charset=utf-8", b"<!-- Inkscape -->" + self.SVG),
+            ("logo.svg", "image/svg+xml", declared),
+            ("logo.svgz", "application/x-gzip", gzip.compress(declared)),
+        ):
+            with (
+                self.subTest(mime=mime, name=name),
+                self.serve(content, mime, name=name) as server,
+            ):
+                t = self.open(server, protocol="kitty")
+                try:
+                    self.wait_frames(t)
+                    self.assert_red_center(t)
+                    self.assertEqual(self.raster_size(t), (64, 48))
+                    self.assertNotIn("Anexo", "\n".join(t.screen.display))
+                finally:
+                    self.assertTrue(t.close())
+
+    def test_svg_enlarges_sharply_in_the_viewer_and_falls_back_to_chafa(self):
+        with self.serve(self.SVG, "text/plain; charset=utf-8", name="logo.svg") as server:
+            t = self.open(server, protocol="kitty", size=(40, 120))
+            try:
+                self.wait_frames(t)
+                frames = len(t.stream.frames)
+                t.send("\ue00a\n")
+                self.wait(t, "Imagem")
+                self.wait_frames(t, frames + 1)
+                # A vector is drawn again at the viewer size, not stretched.
+                width, height = self.wait_raster(t, lambda w, h: w > 128)
+                self.assertAlmostEqual(width / height, 64 / 48, delta=0.05)
+                self.assert_red_center(t)
+                self.assertEqual(sum("/attachments/" in r[1] for r in server.requests), 1)
+            finally:
+                self.assertTrue(t.close())
+            t = self.open(server, sixel=False)
+            try:
+                self.wait(t, "Conversar em #geral")
+                deadline = time.monotonic() + 5
+                while (
+                    sum("/attachments/" in r[1] for r in server.requests) < 2
+                    and time.monotonic() < deadline
+                ):
+                    t.read(0.05)
+                t.read(0.5)
+                self.assertNotIn("Imagem inválida", "\n".join(t.screen.display))
+                self.assertEqual(t.stream.frames, [])
+            finally:
+                self.assertTrue(t.close())
+
+    def test_svg_never_fetches_external_references(self):
+        with self.serve(b"", "text/xml; charset=utf-8", name="logo.svg") as server:
+            inner = server.api_handler
+            document = (
+                b'<svg xmlns="http://www.w3.org/2000/svg" '
+                b'xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="48">'
+                b'<rect width="64" height="48" fill="#ff0000"/>'
+                b'<image width="8" height="8" href="' + server.url.encode() + b'/leak.png"/>'
+                b'<image width="8" height="8" xlink:href="file:///etc/hostname"/>'
+                b'<use href="' + server.url.encode() + b'/sprite.svg#a"/>'
+                b"</svg>"
+            )
+
+            def route(method, path, body):
+                if "/attachments/" in path:
+                    return 200, document, None, None, "text/xml; charset=utf-8"
+                return inner(method, path, body)
+
+            server.api_handler = route
+            t = self.open(server, protocol="kitty")
+            try:
+                self.wait_frames(t)
+                self.assert_red_center(t)
+                t.read(0.5)
+                paths = [r[1] for r in server.requests]
+                self.assertFalse([p for p in paths if "leak" in p or "sprite" in p], paths)
+            finally:
+                self.assertTrue(t.close())
+
+    def test_invalid_svg_shows_an_error_instead_of_a_picture(self):
+        with self.serve(b"<svg><rect", "text/plain; charset=utf-8", name="quebrado.svg") as server:
+            t = self.open(server, protocol="kitty")
+            try:
+                self.wait(t, "Imagem inválida, grande demais")
+                self.assertEqual(t.stream.kitty_frames, [])
+            finally:
+                self.assertTrue(t.close())
 
     def test_f7_selects_attachment_with_arrows_and_right_click_occludes_media(self):
         with self.serve(self.images["png"], "image/png") as server:
@@ -274,7 +393,7 @@ class MediaTerminal(support.MediaTerminal):
                 self.wait_frames(
                     t
                 )  # Identical bytes share one encoded image across two placements.
-                t.send("Draft preserved\x0b")
+                t.send("Draft preserved\ue00a")
                 self.wait(t, "Mídia 1/2")
                 self.assertNotIn("Escolha uma mídia", "\n".join(t.screen.display))
                 t.send("\x1bOC")
@@ -296,6 +415,51 @@ class MediaTerminal(support.MediaTerminal):
                 t.send("\x1b")
                 self.wait(t, "Draft preserved")
                 self.assertEqual(server.message_count, 0)
+            finally:
+                self.assertTrue(t.close())
+
+    def test_graphical_unread_dot_is_a_small_circle_one_cell_wide(self):
+        self.include_icons = True
+        with self.serve(self.images["png"], "image/png") as server:
+            server.channels.append(
+                {
+                    "id": uuid(78),
+                    "name": "zebra",
+                    "position": 6,
+                    "topic": None,
+                    "type": "text",
+                    "last_message": {"id": uuid(7000), "author_id": uuid(21), "created_at": STAMP},
+                    "last_read_message": None,
+                }
+            )
+            t = self.open(server, protocol="kitty")
+            try:
+                self.wait_frames(t)
+                self.wait(t, "zebra")
+
+                def red(pixels):
+                    return [
+                        i // 4
+                        for i in range(0, len(pixels), 4)
+                        if pixels[i] > 240 and pixels[i + 1] < 16 and pixels[i + 2] < 16
+                    ]
+
+                def dots():
+                    return [
+                        (header, pixels)
+                        for header, pixels in t.stream.kitty_frames
+                        if header[b"s"] == b"8" and header[b"v"] == b"16" and red(pixels)
+                    ]
+
+                wait_for_screen(t, lambda: dots(), "unread dot raster")
+                header, pixels = dots()[-1]
+                points = [(i % 8, i // 8) for i in red(pixels)]
+                for axis, size in ((0, 8), (1, 16)):
+                    low = min(p[axis] for p in points)
+                    high = max(p[axis] for p in points)
+                    # A small circle, centered in its single cell.
+                    self.assertLessEqual(high - low + 1, 6, (axis, low, high))
+                    self.assertLessEqual(abs(low - (size - 1 - high)), 1, (axis, low, high))
             finally:
                 self.assertTrue(t.close())
 
@@ -336,7 +500,7 @@ class MediaTerminal(support.MediaTerminal):
                 try:
                     self.wait_frames(t)
                     self.wait(t, "[Comunidade ❶ ]")
-                    self.assertNotIn("+", t.screen.display[1].split("]", 1)[0])
+                    self.assertNotIn("+", t.screen.display[0].split("]", 1)[0])
                     if protocol == "kitty":
 
                         def badges():
@@ -345,7 +509,7 @@ class MediaTerminal(support.MediaTerminal):
                                 for (header, pixels), position in zip(
                                     t.stream.kitty_frames, t.stream.frame_positions
                                 )
-                                if position[0] == 1
+                                if position[0] == 0
                                 and header[b"v"] == b"16"
                                 and any(
                                     min(pixels[i : i + 3]) > 230 for i in range(0, len(pixels), 4)
@@ -387,8 +551,8 @@ class MediaTerminal(support.MediaTerminal):
                                 "Mention number must be centered inside the badge",
                             )
                         before = len(badges())
-                        t.click(1, t.screen.display[1].index("Comunidade") + 1)
-                        self.wait(t, "Foco: Abas")
+                        t.click(0, t.screen.display[0].index("Comunidade") + 1)
+                        self.wait(t, "Foco: Servidores")
                         deadline = time.monotonic() + 8
                         while len(badges()) <= before and time.monotonic() < deadline:
                             t.read(0.03)
@@ -496,12 +660,14 @@ class MediaTerminal(support.MediaTerminal):
     def test_floating_panels_preserve_uncovered_attachment_pixels(self):
         for protocol in protocols("kitty", "sixel", "iterm2"):
             for key, title in panels(
+                ("\x13", "Configurações"),
                 ("\x07", "Ajuda do contexto"),
                 ("\x1f", "Ajuda global"),
+                ("\x0b", "Ir para conversa"),
                 ("\x0f", "Anexar arquivos"),
                 ("attachment-remove", "Remover anexo?"),
                 ("\x05", "Emojis · Esc voltar"),
-                ("\x0bE", "Quem reagiu"),
+                ("\ue00aE", "Quem reagiu"),
                 ("@", "Menções"),
                 ("\x04", "Notificações"),
                 ("\x06", "Buscar mensagens no servidor"),
@@ -509,6 +675,11 @@ class MediaTerminal(support.MediaTerminal):
                 ("\x02", "Mensagens fixadas"),
                 ("\x02", "Detalhes da mensagem"),
                 ("\x02", "Ir para mensagem"),
+                # Message menu, down to Ver perfil, the last content item.
+                (
+                    "\ue00am\x1bOB\x1bOB\x1bOB\x1bOB\x1bOB\n",
+                    "Perfil do membro",
+                ),
             ):
                 with (
                     self.subTest(protocol=protocol, modal=title),
@@ -562,9 +733,24 @@ class MediaTerminal(support.MediaTerminal):
                             t.send("\x03" + str(Path(self.assets.name) / "landscape.png") + "\n")
                             self.wait(t, "landscape.png 🗙]")
                             self.wait_raster(t, lambda w, h: w > 600 and h > 300)
+                        send = "\x1b[Z\n" if key == "attachment-remove" else key
+                        if title == "Perfil do membro":
+                            # The message menu may crop the attachment too. Let
+                            # its frames arrive first, so only the profile's
+                            # crops are checked against the profile below.
+                            t.send(send[:-1])
+                            self.wait(t, "Ver perfil")
+                            # The list's unread dots share the raster queue, so
+                            # the menu's crop can follow them by half a second.
+                            frames = -1
+                            deadline = time.monotonic() + 5
+                            while frames != len(t.stream.frames) and time.monotonic() < deadline:
+                                frames = len(t.stream.frames)
+                                t.read(1.0)
+                            send = send[-1]
                         first_frame = len(t.stream.frames)
                         first_placement = len(t.stream.placements)
-                        t.send("\x1b[Z\n" if key == "attachment-remove" else key)
+                        t.send(send)
                         if title in ("Detalhes da mensagem", "Ir para mensagem"):
                             self.wait(t, "1 resultado(s)")
                             t.send("\n")
@@ -577,9 +763,12 @@ class MediaTerminal(support.MediaTerminal):
                         display = t.screen.display
                         top = next(i for i, line in enumerate(display) if title in line)
                         if title in (
+                            "Configurações",
                             "Notificações",
+                            "Perfil do membro",
                             "Ajuda do contexto",
                             "Ajuda global",
+                            "Ir para conversa",
                             "Remover anexo?",
                             "Buscar mensagens no servidor",
                             "Filtros da busca",
@@ -667,6 +856,7 @@ class MediaTerminal(support.MediaTerminal):
                                 ),
                             )
                         if title in (
+                            "Configurações",
                             "Menções",
                             "Notificações",
                             "Ajuda do contexto",
@@ -680,6 +870,17 @@ class MediaTerminal(support.MediaTerminal):
                             "Ir para mensagem",
                         ):
                             active_title = title
+                            if title == "Configurações":
+                                t.send("\x1bOC" * 3)
+                                self.wait(t, "Entrada:")
+                                # Atalhos and its command menu stay inside the
+                                # same frame, like every other section.
+                                t.send("\x1bOC" * 2 + "\x1bOB" + "canal ou DM" + "\x1bOB\r")
+                                self.wait(t, "Definir tecla")
+                                if protocol == "kitty":
+                                    self.assertTrue(background_parts())
+                                t.send("\x1b")
+                                self.wait(t, "Enter altera a função selecionada")
                             if title == "Notificações":
                                 # Search, keyboard filter/date controls and clearing
                                 # the query must preserve the same exposed pixels.
@@ -728,6 +929,281 @@ class MediaTerminal(support.MediaTerminal):
                     finally:
                         self.assertTrue(t.close())
 
+    def test_settings_preserve_history_avatars_and_inline_icons(self):
+        # Settings is a floating panel: only the cells it covers may disappear.
+        # This covers the avatar and inline-icon paths that attachments do not.
+        for protocol in protocols("kitty", "sixel", "iterm2"):
+            with self.subTest(protocol=protocol):
+                self.panel_keeps_history_media(protocol, lambda t: t.send("\x13"), "Áudio")
+
+    def test_server_settings_preserve_history_avatars_and_inline_icons(self):
+        def open_panel(t):
+            row = t.screen.display[0]
+            column = wcswidth(row[: row.index("Comunidade")]) + 1
+            t.send(f"\x1b[<2;{column + 1};1M\x1b[<2;{column + 1};1m")
+            self.wait(t, "Configurações do servidor")
+            t.send("\n")
+            self.wait(t, "Configurações do servidor ·")
+
+        for protocol in protocols("kitty", "sixel", "iterm2"):
+            with self.subTest(protocol=protocol):
+                # The wider panel needs room beside it for uncovered history.
+                self.panel_keeps_history_media(
+                    protocol, open_panel, "Auditoria", size=(60, 230), resized=(56, 210)
+                )
+
+    def test_server_settings_preview_the_selected_emoji_inside_the_panel(self):
+        for protocol in protocols("kitty", "sixel", "iterm2"):
+            with self.subTest(protocol=protocol), ServerAdminMock() as server:
+                # Without other permissions, the panel opens on Emojis.
+                server.set_owner(OTHER_OWNER)
+                server.emojis[0]["image_blob"] = base64.b64encode(self.images["png"]).decode()
+                self.include_icons = True
+                t = self.open(server, protocol=protocol, size=(48, 160))
+                try:
+                    row = t.screen.display[0]
+                    column = wcswidth(row[: row.index("Comunidade")]) + 1
+                    t.send(f"\x1b[<2;{column + 1};1M\x1b[<2;{column + 1};1m")
+                    self.wait(t, "Configurações do servidor")
+                    t.send("\n")
+                    self.wait(t, "< Emojis >")
+                    self.wait(t, ":festa:")
+                    display = t.screen.display
+                    title = next(i for i, line in enumerate(display) if "Configurações do" in line)
+                    y = next(i for i, line in enumerate(display) if ":festa:" in line)
+                    x = wcswidth(display[y][: display[y].index(":festa:")])
+                    frames = len(t.stream.frames)
+                    t.click(y, x + 1)
+                    self.wait(t, "Formato:")
+
+                    def previews():
+                        found = []
+                        for i in range(frames, len(t.stream.frames)):
+                            size = self.raster_size(t, i)
+                            top, left = t.stream.frame_positions[i]
+                            if size == (64, 64) and top > title and left > x + 8:
+                                found.append((top, left))
+                        return found
+
+                    self.settled(t, lambda: bool(previews()), seconds=10)
+                    heading = next(
+                        i
+                        for i, line in enumerate(t.screen.display)
+                        if ":festa:" in line[x + 8 :] and "Formato" not in line
+                    )
+                    # Below the emoji's heading, in the form beside the list.
+                    self.assertTrue(
+                        any(top == heading + 1 for top, _ in previews()), (heading, previews())
+                    )
+                    self.assertNotIn("Carregando imagem", "\n".join(t.screen.display))
+                finally:
+                    self.assertTrue(t.close())
+
+    def test_media_viewer_preserve_history_avatars_and_inline_icons(self):
+        # The viewer floats over the history like the settings panels: the
+        # avatars and emoji around it stay, as do the ones it does not cover.
+        def select(t):
+            # Selecting the message repaints it, and its emoji, before the viewer opens.
+            t.send("\x1b\ue00a")
+            self.wait(t, "Foco: Seleção")
+            t.read(0.5)
+
+        def open_viewer(t):
+            t.send("\n")
+            self.wait(t, "Mídia · Esc: voltar")
+
+        for protocol in protocols("kitty", "sixel", "iterm2"):
+            with self.subTest(protocol=protocol):
+                self.panel_keeps_history_media(
+                    protocol,
+                    open_viewer,
+                    "Esc: voltar",
+                    title="Mídia · Esc",
+                    border_title=True,
+                    before_open=select,
+                )
+
+    def panel_keeps_history_media(
+        self,
+        protocol,
+        open_panel,
+        ready,
+        size=(48, 160),
+        resized=(44, 144),
+        title="Configurações",
+        border_title=False,
+        before_open=None,
+    ):
+        avatar = base64.b64encode(self.images["png"]).decode()
+        with self.serve(self.images["png"], "image/png") as server:
+            server.messages[0]["content"] = "Mensagem com 😀"
+            parent = server.api_handler
+
+            def route(method, path, body):
+                if path.split("?")[0].endswith("/users/profile_batch"):
+                    return 200, {
+                        "profiles": [
+                            {
+                                "id": user_id,
+                                "avatar_blob": avatar,
+                                "avatar_format": "PNG",
+                            }
+                            for user_id in body["ids"]
+                        ]
+                    }
+                return parent(method, path, body)
+
+            server.api_handler = route
+            self.include_icons = True
+            t = self.open(server, protocol=protocol, size=size)
+            try:
+                self.wait_frames(t)
+                t.send("draft ")
+
+                def history_images(first_frame=0, first_placement=0, *, live=False):
+                    if protocol == "kitty":
+                        dimensions = {
+                            int(header[b"i"]): (int(header[b"s"]), int(header[b"v"]))
+                            for header, _ in t.stream.kitty_frames
+                        }
+                        # Kitty placements survive text redraws. When a
+                        # floating panel opens, retained placements are
+                        # evidence that the uncovered pixels are still
+                        # displayed; the client only re-sends moved ones.
+                        start = 0 if live else first_placement
+                        latest = {
+                            (int(p[b"i"]), int(p[b"p"])): position
+                            for p, position in zip(
+                                t.stream.placements[start:],
+                                t.stream.placement_positions[start:],
+                            )
+                        }
+                        images = [
+                            (dimensions.get(pair[0], (0, 0)), position)
+                            for pair, position in latest.items()
+                            if pair in t.stream.live_placements
+                        ]
+                    else:
+                        images = [
+                            (self.raster_size(t, i), t.stream.frame_positions[i])
+                            for i in range(first_frame, len(t.stream.frames))
+                        ]
+                    return [
+                        (size, position)
+                        for size, position in images
+                        if size in ((48, 48), (16, 16)) and position[0] > 2 and position[1] >= 24
+                    ]
+
+                self.settled(
+                    t,
+                    lambda: any(size == (48, 48) for size, _ in history_images()),
+                    seconds=10,
+                )
+                before = history_images()
+                self.assertTrue(
+                    any(size == (48, 48) for size, _ in before),
+                    "The history avatar did not load\n" + "\n".join(t.screen.display),
+                )
+                self.assertTrue(
+                    any(size == (16, 16) for size, _ in before),
+                    "The inline emoji icon did not load\n" + "\n".join(t.screen.display),
+                )
+
+                def settings_frame():
+                    display = t.screen.display
+                    title_row = next(i for i, line in enumerate(display) if title in line)
+                    # The title is inside the frame; its top border is the
+                    # row above.
+                    top = title_row if border_title else title_row - 1
+                    title_x = wcswidth(display[title_row].split(title)[0])
+                    left = next(
+                        x
+                        for x in range(title_x, -1, -1)
+                        if t.screen.buffer[top][x].data in ("l", "┌")
+                    )
+                    right = (
+                        next(
+                            x
+                            for x in range(title_x, t.screen.columns)
+                            if t.screen.buffer[top][x].data in ("k", "┐")
+                        )
+                        + 1
+                    )
+                    bottom = None
+                    deadline = time.monotonic() + 8
+                    while bottom is None and time.monotonic() < deadline:
+                        bottom = next(
+                            (
+                                y
+                                for y in range(top + 1, t.screen.lines)
+                                if t.screen.buffer[y][left].data in ("m", "└")
+                                and t.screen.buffer[y][right - 1].data in ("j", "┘")
+                            ),
+                            None,
+                        )
+                        if bottom is None:
+                            t.read(0.03)
+                    self.assertIsNotNone(bottom, "\n".join(t.screen.display))
+                    return top, left, bottom + 1, right
+
+                def assert_outside_modal(images, label):
+                    top, left, bottom, right = settings_frame()
+                    self.assertTrue(images, label + "\n" + "\n".join(t.screen.display))
+                    for size, (y, x) in images:
+                        rows, columns = (size[1] + 15) // 16, (size[0] + 7) // 8
+                        self.assertTrue(
+                            y + rows <= top or y >= bottom or x + columns <= left or x >= right,
+                            (label, size, (y, x, rows, columns), (top, left, bottom, right)),
+                        )
+
+                if before_open:
+                    before_open(t)
+                frames = len(t.stream.frames)
+                placements = len(t.stream.placements)
+                open_panel(t)
+                self.wait(t, title)
+                self.wait(t, ready)
+                self.settled(
+                    t,
+                    lambda: bool(history_images(frames, placements, live=True)),
+                    seconds=10,
+                )
+                after = history_images(frames, placements, live=True)
+                self.assertTrue(
+                    any(size == (48, 48) for size, _ in after),
+                    "The history avatar disappeared behind settings\n"
+                    + "\n".join(t.screen.display),
+                )
+                self.assertTrue(
+                    any(size == (16, 16) for size, _ in after),
+                    "Inline history icons disappeared behind settings\n"
+                    + "\n".join(t.screen.display),
+                )
+                assert_outside_modal(after, "History pixels overlap settings")
+
+                frames = len(t.stream.frames)
+                placements = len(t.stream.placements)
+                t.resize(*resized)
+                self.wait(t, title)
+                self.settled(
+                    t,
+                    lambda: bool(history_images(frames, placements)),
+                    seconds=10,
+                )
+                assert_outside_modal(
+                    history_images(frames, placements),
+                    "History pixels disappeared after resize",
+                )
+
+                t.send("\x1b")
+                self.settled(t, lambda: title not in "\n".join(t.screen.display), seconds=8)
+                self.assertTrue(
+                    any(size == (48, 48) for size, _ in history_images()),
+                    "The history avatar did not return after settings closed",
+                )
+            finally:
+                self.assertTrue(t.close())
+
     def test_visible_video_has_automatic_static_poster_and_reuses_download(self):
         for protocol in protocols("kitty", "sixel", "iterm2"):
             with self.subTest(protocol=protocol), self.serve(self.video, "video/mp4") as server:
@@ -739,9 +1215,34 @@ class MediaTerminal(support.MediaTerminal):
                     self.assertNotIn("Anexo:", display)
                     self.assertNotIn("Tipo:", display)
                     self.assertNotIn("Reproduzindo", display)
-                    count = len(t.stream.frames)
+                    if protocol == "kitty":
+                        # The 32x24 blue cover carries a white play triangle
+                        # in its middle, inside a disc smaller than the cover.
+                        def poster():
+                            return next(
+                                (
+                                    pixels
+                                    for header, pixels in t.stream.kitty_frames
+                                    if (int(header[b"s"]), int(header[b"v"])) == (32, 24)
+                                ),
+                                None,
+                            )
+
+                        wait_for_screen(t, lambda: poster() is not None, "Poster was not drawn")
+                        pixels = poster()
+                        center = 4 * (12 * 32 + 16)
+                        self.assertGreater(
+                            min(pixels[center : center + 3]), 230, "Poster has no play mark"
+                        )
+                        self.assertTrue(
+                            pixels[0] < 30 and pixels[2] > 200,
+                            "The play mark must leave the cover visible around it",
+                        )
+                    count = picture_frame_count(t.stream)
                     t.read(0.3)
-                    self.assertEqual(len(t.stream.frames), count, "Poster must remain static")
+                    self.assertEqual(
+                        picture_frame_count(t.stream), count, "Poster must remain static"
+                    )
                     poster_ids = t.stream.live_ids.copy()
                     for key, title in (
                         ("@", "Menções"),
@@ -754,7 +1255,7 @@ class MediaTerminal(support.MediaTerminal):
                         self.wait(t, title)
                         if protocol == "kitty":
                             self.assertTrue(poster_ids <= t.stream.live_ids)
-                        self.assertEqual(len(t.stream.frames), count)
+                        self.assertEqual(picture_frame_count(t.stream), count)
                         t.send("\x1b")
                         wait_for_screen(
                             t,
@@ -773,7 +1274,7 @@ class MediaTerminal(support.MediaTerminal):
                                 ),
                                 "Search panel did not close",
                             )
-                    t.send("\x0b")
+                    t.send("\ue00a")
                     self.wait(t, "Mídia 1/1")
                     self.assertNotIn("[Info]", "\n".join(t.screen.display))
                     t.send("\n")
@@ -808,7 +1309,7 @@ class MediaTerminal(support.MediaTerminal):
                 count = len(t.stream.frames)
                 t.read(0.3)
                 self.assertEqual(len(t.stream.frames), count, "Poster must remain static")
-                t.send("\x0b")
+                t.send("\ue00a")
                 self.wait(t, "Mídia 1/1")
                 t.send("\n")
                 self.wait(t, "Reproduzindo")
@@ -816,6 +1317,209 @@ class MediaTerminal(support.MediaTerminal):
                 self.wait(t, "Foco: Seleção")
             finally:
                 self.assertTrue(t.close())
+
+    def audio_clock(self, terminal):
+        # The modal shows "0:05 / 0:30"; the footer mini-player "0:05/0:30".
+        match = re.search(r"(\d+):(\d\d) ?/ ?0:30", "\n".join(terminal.screen.display))
+        return int(match[1]) * 60 + int(match[2]) if match else None
+
+    def footer(self, terminal):
+        return terminal.screen.display[-3]
+
+    def test_audio_plays_in_background_and_ctrl_x_reopens_it(self):
+        with self.serve(self.audio, "audio/wave", name="nota.wav") as server:
+            t = self.open(server, protocol="kitty")
+            try:
+                self.wait(t, "[▶] nota.wav")
+                t.read(0.5)
+                display = "\n".join(t.screen.display)
+                # The inline bar shows the size until the audio plays.
+                self.assertRegex(display, r"\[▶\] nota\.wav  ─+  469 KB")
+                self.assertNotIn("Anexo:", display)
+                self.assertNotIn("Tipo:", display)
+                # Without a preview, nothing is downloaded before the player opens.
+                self.assertFalse(any("/attachments/" in r[1] for r in server.requests))
+                t.send("\ue00a")
+                self.wait(t, "Mídia 1/1")
+                t.send("\n")
+                self.wait(t, "Áudio · Esc: segundo plano")
+                self.wait(t, "Reproduzindo")
+                self.wait(t, "[Repetir: Não]")
+                self.assertIn("♪", "\n".join(t.screen.display))
+                t.send("]")
+                self.wait(t, "1.25×")
+                t.send("[[")
+                self.wait(t, "0.75×")
+                t.send("]")
+                self.wait(t, "1×")
+                t.send("l")
+                self.wait(t, "[Repetir: Sim]")
+                t.send("l")
+                self.wait(t, "[Repetir: Não]")
+                t.send("\x1b")
+                wait_for_screen(
+                    t,
+                    lambda: "Esc: segundo plano" not in "\n".join(t.screen.display),
+                    "The audio modal did not close",
+                )
+                wait_for_screen(t, lambda: "Ctrl+X" in self.footer(t), "Mini-player missing")
+                self.assertIn("♪ nota.wav", self.footer(t))
+                # The history bar of the playing audio follows its progress.
+                wait_for_screen(
+                    t,
+                    lambda: re.search(
+                        r"\[⏸\] nota\.wav  ━*●─*  \d:\d\d / 0:30", "\n".join(t.screen.display)
+                    ),
+                    "The inline bar does not show the background progress",
+                )
+                # Its button pauses and resumes without opening the player.
+                row = next(i for i, line in enumerate(t.screen.display) if "[⏸] nota.wav" in line)
+                t.click(row, t.screen.display[row].index("[⏸]") + 1)
+                self.wait(t, "[▶] nota.wav")
+                self.assertIn("[▶]", self.footer(t))
+                self.assertNotIn("Esc: segundo plano", "\n".join(t.screen.display))
+                t.click(row, t.screen.display[row].index("[▶]") + 1)
+                self.wait(t, "[⏸] nota.wav")
+                before = self.audio_clock(t)
+                self.assertIsNotNone(before, self.footer(t))
+                wait_for_screen(
+                    t,
+                    lambda: (self.audio_clock(t) or 0) > before,
+                    "Background audio did not keep playing",
+                )
+                # A conversation switch on the same server keeps it playing.
+                t.click(5, 4)
+                self.wait(t, "Conteúdo do outro canal")
+                self.assertIn("Ctrl+X", self.footer(t))
+                position = self.audio_clock(t)
+                t.send("\x18")
+                self.wait(t, "Áudio · Esc: segundo plano")
+                self.wait(t, "Reproduzindo")
+                self.assertNotIn("Conteúdo do outro canal", "\n".join(t.screen.display))
+                # The running player is reused: the position does not restart.
+                self.assertGreaterEqual(self.audio_clock(t), position)
+                self.assertEqual(sum("/attachments/" in r[1] for r in server.requests), 1)
+                t.send("x")
+                wait_for_screen(
+                    t,
+                    lambda: "Esc: segundo plano" not in "\n".join(t.screen.display),
+                    "Stop did not close the audio modal",
+                )
+                # Ctrl+X brought the history back to the audio's message.
+                self.wait(t, "Mensagem 0001")
+                t.read(0.3)
+                self.assertNotIn("Ctrl+X", self.footer(t))
+                t.send("\x18")
+                self.wait(t, "Nenhum áudio em segundo plano.")
+            finally:
+                self.assertTrue(t.close())
+
+    def test_leaving_the_server_tab_stops_background_audio(self):
+        with self.serve(self.audio, "audio/wave", name="nota.wav") as server:
+            t = self.open(server, protocol="kitty")
+            try:
+                self.wait(t, "[▶] nota.wav")
+                t.send("\ue00a\n")
+                self.wait(t, "Reproduzindo")
+                t.send("\x1b")
+                wait_for_screen(t, lambda: "Ctrl+X" in self.footer(t), "Mini-player missing")
+                # Panels stay above the inline bar while it repaints each second.
+                t.send("\x07")
+                self.wait(t, "Ajuda do contexto")
+                covered = "\n".join(t.screen.display)
+                t.read(2.2)
+                self.assertIn("Ajuda do contexto", "\n".join(t.screen.display))
+                help_rows = [i for i, line in enumerate(covered.split("\n")) if "Ajuda" in line]
+                for i in help_rows:
+                    self.assertNotIn("nota.wav", t.screen.display[i])
+                t.send("\x1b")
+                wait_for_screen(
+                    t,
+                    lambda: "Ajuda do contexto" not in "\n".join(t.screen.display),
+                    "Help did not close",
+                )
+                self.wait(t, "[⏸] nota.wav")
+                t.send("\x14")
+                self.wait(t, "[Renovar]")
+                t.send("\x14")
+                self.wait(t, "[▶] nota.wav")
+                t.read(0.3)
+                self.assertNotIn("Ctrl+X", self.footer(t))
+            finally:
+                self.assertTrue(t.close())
+
+    def test_audio_reported_as_a_generic_type_restarts_after_the_end(self):
+        with self.serve(self.short_audio, "application/octet-stream", name="voz.wav") as server:
+            t = self.open(server, protocol="kitty")
+            try:
+                self.wait(t, "[▶] voz.wav")
+                t.send("\ue00a\n")
+                self.wait(t, "Áudio · Esc: segundo plano")
+                self.wait(t, "Fim · ")
+                t.send(" ")
+                self.wait(t, "Reproduzindo")
+                self.wait(t, "Fim · ")
+                self.assertEqual(sum("/attachments/" in r[1] for r in server.requests), 1)
+            finally:
+                self.assertTrue(t.close())
+
+    def test_audio_player_works_with_chafa_characters(self):
+        # Without a graphics protocol the card, options and mini-player are text.
+        with self.serve(self.cover_audio, "audio/flac", name="faixa.flac") as server:
+            t = self.open(server, sixel=False)
+            try:
+                self.wait(t, "[▶] faixa.flac")
+                t.send("\ue00a\n")
+                self.wait(t, "Reproduzindo")
+                self.wait(t, "[Repetir: Não]")
+                t.send("\x1b")
+                wait_for_screen(t, lambda: "Ctrl+X" in self.footer(t), "Mini-player missing")
+                self.assertEqual(t.stream.frames, [])
+                t.send("\x18")
+                self.wait(t, "Reproduzindo")
+                t.send("x")
+                wait_for_screen(
+                    t,
+                    lambda: "Ctrl+X" not in self.footer(t),
+                    "Stop did not remove the mini-player",
+                )
+            finally:
+                self.assertTrue(t.close())
+
+    def test_audio_cover_is_shown_and_released_in_background(self):
+        for protocol in protocols("kitty", "sixel"):
+            with (
+                self.subTest(protocol=protocol),
+                self.serve(self.cover_audio, "audio/flac", name="faixa.flac") as server,
+            ):
+                t = self.open(server, protocol=protocol)
+                try:
+                    self.wait(t, "[▶] faixa.flac")
+                    frames = len(t.stream.frames)
+                    t.send("\ue00a\n")
+                    self.wait(t, "Reproduzindo")
+                    self.wait_frames(t, frames + 1)
+                    # The cover is a still picture: the audio keeps playing under it.
+                    self.wait(t, " / 0:10")
+                    self.assertNotIn("Fim · ", "\n".join(t.screen.display))
+                    if protocol == "kitty":
+                        header, pixels = t.stream.kitty_frames[-1]
+                        center = (
+                            int(header[b"v"]) // 2 * int(header[b"s"]) + int(header[b"s"]) // 2
+                        ) * 4
+                        self.assertGreater(pixels[center], 200)
+                        self.assertLess(pixels[center + 2], 40)
+                        player = int(header[b"i"])
+                    t.send("\x1b")
+                    wait_for_screen(t, lambda: "Ctrl+X" in self.footer(t), "Mini-player missing")
+                    if protocol == "kitty":
+                        wait_for_screen(
+                            t,
+                            lambda: player not in t.stream.live_ids,
+                            "The cover stayed on screen after the modal closed",
+                        )
+                finally:
+                    self.assertTrue(t.close())
 
     def test_video_plays_while_the_attachment_still_downloads(self):
         # The loopback bridge must expose the growing attachment before the
@@ -834,7 +1538,7 @@ class MediaTerminal(support.MediaTerminal):
             try:
                 self.wait(t, "▶ Fixture")
                 self.wait(t, "Carregando prévia do vídeo…")
-                t.send("\x0b")
+                t.send("\ue00a")
                 self.wait(t, "Mídia 1/1")
                 t.send("\n")
                 self.wait(t, "Carregando mídia")
@@ -924,7 +1628,7 @@ class MediaTerminal(support.MediaTerminal):
             t = self.open(server, protocol="kitty", size=(64, 160))
             try:
                 self.wait(t, "▶ Abrir player")
-                t.send("\x0b")
+                t.send("\ue00a")
                 self.wait(t, "Mídia 1/1")
                 t.send("\n")
                 self.wait(t, "Carregando mídia")
@@ -949,7 +1653,7 @@ class MediaTerminal(support.MediaTerminal):
             t = self.open(server, protocol="kitty")
             try:
                 self.wait_frames(t)
-                t.send("\x0b")
+                t.send("\ue00a")
                 self.wait(t, "Mídia 1/1")
                 t.send("\n")
                 self.wait(t, "Reproduzindo")
@@ -970,7 +1674,7 @@ class MediaTerminal(support.MediaTerminal):
                 )
                 try:
                     self.wait_frames(second)
-                    second.send("\x0b")
+                    second.send("\ue00a")
                     self.wait(second, "Mídia 1/1")
                     second.send("\n")
                     self.wait(second, " 65%")
@@ -989,7 +1693,7 @@ class MediaTerminal(support.MediaTerminal):
             t = self.open(server, protocol="kitty", environment={"TMPDIR": directory})
             try:
                 self.wait_frames(t)
-                t.send("Rascunho Kitty\x1b\x0b\n")
+                t.send("Rascunho Kitty\x1b\ue00a\n")
                 self.wait_frames(t, 2)
                 self.wait(t, "Reproduzindo")
                 self.assertEqual(set(t.stream.protocols), {"kitty"})
@@ -1024,8 +1728,34 @@ class MediaTerminal(support.MediaTerminal):
                 t.resize(28, 100)
                 self.wait_frames(t, frames + 1)
                 self.wait(t, "Pausado")
-                self.assertLessEqual(len(t.stream.live_ids), 1)
-                player_id = int(t.stream.kitty_frames[-1][0][b"i"])
+                # The player is the scaled placement; history media and editor
+                # icons may also be sent, but only around the modal.
+                player_id = next(
+                    int(v[b"i"]) for v in reversed(t.stream.placements) if v.get(b"c", b"0") != b"0"
+                )
+                display = t.screen.display
+                top = next(i for i, line in enumerate(display) if "Mídia · Esc" in line)
+                left = display[top].index("l")
+                right = display[top].rindex("k") + 1
+                bottom = (
+                    next(y for y in range(top + 1, t.screen.lines) if display[y][left] == "m") + 1
+                )
+                sizes = {
+                    int(h[b"i"]): (int(h[b"s"]), int(h[b"v"])) for h, _ in t.stream.kitty_frames
+                }
+                latest = {
+                    (int(v[b"i"]), int(v[b"p"])): (v, position)
+                    for v, position in zip(t.stream.placements, t.stream.placement_positions)
+                }
+                for pair in {pair for pair in t.stream.live_placements if pair[0] != player_id}:
+                    values, (y, x) = latest[pair]
+                    width = int(values.get(b"w", sizes.get(pair[0], (0, 0))[0]))
+                    height = int(values.get(b"h", sizes.get(pair[0], (0, 0))[1]))
+                    rows, columns = (height + 15) // 16, (width + 7) // 8
+                    self.assertTrue(
+                        y + rows <= top or y >= bottom or x + columns <= left or x >= right,
+                        (pair, (y, x, rows, columns), (top, left, bottom, right)),
+                    )
                 t.send("\x1b")
                 self.wait(t, "Rascunho Kitty")
                 self.assertNotIn(player_id, t.stream.live_ids)
@@ -1045,14 +1775,16 @@ class MediaTerminal(support.MediaTerminal):
                 try:
                     self.wait_frames(t)
                     t.read(0.2)
-                    frames = len(t.stream.frames)
+                    frames = picture_frame_count(t.stream)
                     deletes = len(t.stream.deleted_ids)
                     placements = len(t.stream.placements)
                     for key in ("draft", "\x1b", "\n", "\x1b", "\x1b", "\n"):
                         t.send(key)
                         t.read(0.08)
                         self.assertEqual(
-                            len(t.stream.frames), frames, "Stationary picture was retransmitted"
+                            picture_frame_count(t.stream),
+                            frames,
+                            "Stationary picture was retransmitted",
                         )
                         self.assertEqual(
                             len(t.stream.deleted_ids), deletes, "Stationary picture was deleted"
@@ -1063,6 +1795,54 @@ class MediaTerminal(support.MediaTerminal):
                     self.assertEqual(sum("/attachments/" in r[1] for r in server.requests), 1)
                 finally:
                     self.assertTrue(t.close())
+
+    def test_moderation_update_changes_the_open_viewer_properties(self):
+        from realtime_mock import RealtimeMock
+        from history_mock import CHANNEL
+
+        with RealtimeMock(count=1) as server:
+            server.messages[0]["attachments"] = [
+                {
+                    "id": uuid(901),
+                    "mime_type": "image/png",
+                    "original_file_name": "Fixture",
+                    "size_bytes": len(self.images["png"]),
+                    "moderation_status": "clean",
+                }
+            ]
+            original = server.route
+
+            def route(method, path, body):
+                if "/attachments/" in path:
+                    return 200, self.images["png"], None, None, "image/png"
+                return original(method, path, body)
+
+            server.api_handler = route
+            t = self.open(server, protocol="kitty")
+            try:
+                self.wait_frames(t)
+                t.send("\ue00a\n")
+                self.wait(t, "[Info]")
+                t.send("i")
+                self.wait(t, "Propriedades")
+                self.wait(t, "clean")
+                self.wait(t, "Tempo real conectado")
+                requests = sum("/messages" in r[1] for r in server.requests)
+                server.emit(
+                    {
+                        "type": "attachment_moderation_update",
+                        "channel_id": CHANNEL,
+                        "message_id": server.messages[0]["id"],
+                        "attachment_id": uuid(901),
+                        "status": "sensitive",
+                    }
+                )
+                self.wait(t, "sensitive")
+                self.assertNotIn("clean", "\n".join(t.screen.display))
+                self.assertEqual(sum("/messages" in r[1] for r in server.requests), requests)
+                self.assertEqual(sum("/attachments/" in r[1] for r in server.requests), 1)
+            finally:
+                self.assertTrue(t.close())
 
     def test_identical_embed_update_invalidates_pixels_in_history_and_account(self):
         from realtime_mock import RealtimeMock
@@ -1159,7 +1939,7 @@ class MediaTerminal(support.MediaTerminal):
                     self.assertEqual(len({header[b"i"] for header, _ in t.stream.kitty_frames}), 1)
                     t.send("Shared pixels")
                     self.assertEqual(len(t.stream.live_placements), 4)
-                    t.click(8, 4)
+                    t.click(5, 4)
                     self.wait(t, "Conteúdo do outro canal")
                     t.read(0.1)
                     self.assertFalse(t.stream.live_ids)
@@ -1259,7 +2039,9 @@ class MediaTerminal(support.MediaTerminal):
                 self.wait_frames(t)
                 t.read(0.2)
                 t.send("\x1b[5~")
-                for _ in range(3):
+                # PageUp moves a whole history viewport; four rows back leave
+                # the top of the image cropped at the bottom edge.
+                for _ in range(4):
                     t.send("\x1bOB")
                     t.read(0.08)
                 self.wait_frames(t, 2)
@@ -1337,7 +2119,7 @@ class MediaTerminal(support.MediaTerminal):
             t = self.open(server, protocol="kitty")
             try:
                 self.wait_frames(t)
-                t.send("\x0b\n")
+                t.send("\ue00a\n")
                 self.wait(t, "[Info]")
                 self.wait(t, "Imagem")
                 self.wait_raster(t, lambda w, h: w >= 232 and h >= 176)
@@ -1456,7 +2238,7 @@ class MediaTerminal(support.MediaTerminal):
                 self.assertLessEqual(tags[256], 640)
                 self.assertLessEqual(tags[257], 360)
                 self.assertGreater(payload[tags[273]], 230)
-                t.send("\x0b\n")
+                t.send("\ue00a\n")
                 self.wait_frames(t, 2)
                 t.send("\x1b")
                 self.wait(t, "Conversar em #")
@@ -1466,7 +2248,7 @@ class MediaTerminal(support.MediaTerminal):
             t = self.open(server, protocol="iterm2")
             try:
                 self.wait(t, "Mensagem 0001")
-                t.send("\x0b\n")
+                t.send("\ue00a\n")
                 self.wait_frames(t, 2)
                 self.wait(t, "Reproduzindo")
                 t.send(" ")
@@ -1485,20 +2267,23 @@ class MediaTerminal(support.MediaTerminal):
             try:
                 self.wait_frames(t)
                 t.send("Rascunho com imagem\x1b")
-                t.click(5, 4)
+                t.click(4, 4)
                 t.read(0.2)
                 conversation = [row[26:] for row in t.screen.display[5:-3]]
-                frames = len(t.stream.frames)
+                pictures = picture_frame_count(t.stream)
                 requests = [
                     r for r in server.requests if "/messages" in r[1] or "/attachments/" in r[1]
                 ]
                 for key in ("\x1bOB", "\x1bOA", "\x1bOH", "\x1bOF", "\x1b[5~", "\x1b[6~"):
                     t.send(key)
                     self.assertEqual([row[26:] for row in t.screen.display[5:-3]], conversation)
-                    self.assertEqual(len(t.stream.frames), frames, "Navigation redrew the image")
+                    self.assertEqual(
+                        picture_frame_count(t.stream), pictures, "Navigation redrew the image"
+                    )
+                frames = len(t.stream.frames)
                 t.send("\x1bOH\x1bOB\n")
                 self.wait(t, "Rascunho com imagem")
-                t.send("\x0b\n")
+                t.send("\ue00a\n")
                 self.wait(t, "Imagem")
                 self.wait_frames(t, frames + 1)
                 self.assertEqual(
@@ -1583,6 +2368,29 @@ class MediaTerminal(support.MediaTerminal):
             finally:
                 self.assertTrue(t.close())
 
+    def test_embed_with_only_an_image_shows_it_from_image_data(self):
+        # Without a thumbnail, image_data is the embed's image.
+        with self.serve(self.images["png"], "image/png", embed=True) as server:
+            server.messages[0]["embeds"] = [
+                {
+                    "id": uuid(902),
+                    "source_type": "custom",
+                    "title": "Embed fixture",
+                    "image": {"mime_type": "image/png", "size_bytes": len(self.images["png"])},
+                }
+            ]
+            t = self.open(server, protocol="kitty")
+            try:
+                self.wait_frames(t)
+                self.assertNotIn("indisponível no backend", "\n".join(t.screen.display))
+                self.assertEqual(sum("/embeds/" in r[1] for r in server.requests), 1)
+                t.send("\n")
+                self.wait(t, "[Info]")
+                self.wait(t, "Imagem do embed")
+                self.assertEqual(sum("/embeds/" in r[1] for r in server.requests), 1)
+            finally:
+                self.assertTrue(t.close())
+
     def test_corrupt_image_and_cancelled_video_leave_no_files(self):
         with (
             tempfile.TemporaryDirectory() as directory,
@@ -1601,7 +2409,7 @@ class MediaTerminal(support.MediaTerminal):
             t = self.open(server, environment={"TMPDIR": directory})
             try:
                 self.wait(t, "▶ Fixture")
-                t.send("\x0b\n")
+                t.send("\ue00a\n")
                 self.wait(t, "Carregando mídia")
                 t.send("\x1b")
                 self.wait(t, "Conversar em #geral")
@@ -1619,7 +2427,7 @@ class MediaTerminal(support.MediaTerminal):
             t = self.open(server, environment={"TMPDIR": directory})
             try:
                 self.wait(t, "Carregando imagem")
-                t.click(8, 4)
+                t.click(5, 4)
                 self.wait(t, "Conteúdo do outro canal")
                 t.read(2.2)
                 self.assertEqual(t.stream.frames, [])
@@ -1636,7 +2444,7 @@ class MediaTerminal(support.MediaTerminal):
             ):
                 t = self.open(server, protocol=protocol)
                 try:
-                    t.send("Rascunho\x1b\x0b\n")
+                    t.send("Rascunho\x1b\ue00a\n")
                     self.wait_frames(t, 2)
                     # Fit the 4:3 video; Kitty/iTerm2 pad the final terminal cell.
                     expected = (234 if protocol == "sixel" else 240, 176)
@@ -1702,7 +2510,7 @@ class MediaTerminal(support.MediaTerminal):
                     t = self.open(server, protocol="kitty")
                     try:
                         self.wait_frames(t)
-                        t.send("\x0b\n")
+                        t.send("\ue00a\n")
                         self.wait_frames(t, 2)
                         scale = min(320 / original[0], 176 / original[1])
                         expected = tuple(max(1, int(n * scale)) for n in original)
@@ -1748,7 +2556,7 @@ class MediaTerminal(support.MediaTerminal):
         with self.serve(self.video, "video/mp4") as server:
             t = self.open(server, protocol="kitty", environment={"KITTY_WINDOW_ID": "papo-test"})
             try:
-                t.send("Rascunho controles\x1b\x0b\n")
+                t.send("Rascunho controles\x1b\ue00a\n")
                 self.wait_frames(t, 2)
                 row, controls = self.player_controls(t)
 
@@ -1901,7 +2709,7 @@ class MediaTerminal(support.MediaTerminal):
             try:
                 self.assertIn(b"\x1b[?1006", bytes(t.output))
                 self.wait(t, "▶ Fixture")
-                t.send("\x0b\n")
+                t.send("\ue00a\n")
                 self.wait_frames(t, 2)
                 row, controls = self.player_controls(t)
                 # Release is a distinct packet, as with a real held click. Input
@@ -1951,7 +2759,7 @@ class MediaTerminal(support.MediaTerminal):
                 self.wait(t, "▶ Fixture")
                 t.send("Rascunho")
                 t.send("\x1b")
-                t.send("\x0b\n")
+                t.send("\ue00a\n")
                 self.wait_frames(t, 2)
                 self.wait(t, "Reproduzindo")
                 t.send(" ")
@@ -2000,7 +2808,7 @@ class MediaTerminal(support.MediaTerminal):
             t = self.open(server, protocol="kitty")
             try:
                 t.resize(34, 140)
-                t.send("\x0b\n")
+                t.send("\ue00a\n")
                 self.wait_frames(t, 2)
                 t.send(" ")
                 self.wait(t, "Pausado")
@@ -2062,7 +2870,7 @@ class MediaTerminal(support.MediaTerminal):
                 # Finish the failed cover before opening the player: both paths
                 # must share the downloaded file even when its decode fails.
                 self.wait(t, "Imagem inválida")
-                t.send("Rascunho retry\x1b\x0b\n")
+                t.send("Rascunho retry\x1b\ue00a\n")
                 self.wait(t, "Vídeo inválido ou codec indisponível")
                 self.assertEqual(sum("/attachments/" in r[1] for r in server.requests), 1)
                 parent = server.api_handler
@@ -2095,7 +2903,7 @@ class MediaTerminal(support.MediaTerminal):
             t = self.open(server)
             try:
                 self.wait_frames(t)
-                t.send("\x0b")
+                t.send("\ue00a")
                 self.wait(t, "Foco: Seleção")
                 t.send("\n")
                 self.wait_frames(t, 2)

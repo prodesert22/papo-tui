@@ -7,7 +7,8 @@ import resource
 import threading
 import time
 from history_mock import HistoryMock, CHANNEL, OTHER, VOICE, uuid
-from terminal_support import Terminal, TerminalStream, wait_for_screen
+from realtime_mock import RealtimeMock
+from terminal_support import Terminal, TerminalStream, hyperlink_runs, wait_for_screen
 
 
 import terminal_history as support
@@ -46,10 +47,10 @@ class HistoryTerminal(support.HistoryTerminal):
                 reads = [r[1] for r in server.requests if "/messages" in r[1]]
                 self.assertEqual(len(reads), 1)
                 self.assertIn(CHANNEL, reads[0])
-                self.assertEqual(terminal.screen.buffer[7][2].data, "#")
-                for row in range(6, 10):
+                self.assertEqual(terminal.screen.buffer[4][2].data, "#")
+                for row in range(5, 9):
                     self.assertNotIn(">", terminal.screen.display[row][1:24])
-                self.assertIn("Categoria", terminal.screen.display[6])
+                self.assertIn("Categoria", terminal.screen.display[3])
             finally:
                 self.assertTrue(terminal.close())
 
@@ -86,42 +87,42 @@ class HistoryTerminal(support.HistoryTerminal):
             terminal = self.open(server)
             try:
                 self.wait(terminal, "Mensagem 0001")
-                terminal.click(6, 4)
-                self.assertIn("Foco: Histórico", terminal.screen.display[2])
+                terminal.click(3, 4)
+                self.assertIn("Foco: Histórico", terminal.screen.display[-2])
                 terminal.send("\x1bOD")  # history -> channels
                 self.wait(terminal, "Foco: Canais")
                 wait_for_screen(
                     terminal,
-                    lambda: terminal.screen.buffer[7][2].fg != terminal.screen.buffer[10][2].fg,
+                    lambda: terminal.screen.buffer[4][2].fg != terminal.screen.buffer[7][2].fg,
                     "Focused channel highlight did not arrive",
                 )
-                selected = terminal.screen.buffer[7][2].fg
+                selected = terminal.screen.buffer[4][2].fg
 
                 def highlighted(row):
                     self.assertEqual(terminal.screen.buffer[row][2].fg, selected)
-                    for category in (6, 8, 9, 12):
+                    for category in (3, 5, 6, 9):
                         self.assertNotEqual(terminal.screen.buffer[category][2].fg, selected)
 
-                highlighted(7)
+                highlighted(4)
                 for key, row in (
-                    ("\x1bOB", 10),
-                    ("\x1bOA", 7),
-                    ("\x1bOF", 11),
-                    ("\x1b[6~", 11),
-                    ("\x1bOH", 7),
-                    ("\x1b[5~", 7),
+                    ("\x1bOB", 7),
+                    ("\x1bOA", 4),
+                    ("\x1bOF", 8),
+                    ("\x1b[6~", 8),
+                    ("\x1bOH", 4),
+                    ("\x1b[5~", 4),
                 ):
                     terminal.send(key)
                     highlighted(row)
                 terminal.send("\x1bOA")
                 self.wait(terminal, "Foco: Canais/DMs")
                 terminal.send("\x1bOB\x1bOB")
-                highlighted(10)
+                highlighted(7)
                 reads = [r for r in server.requests if "/messages" in r[1]]
-                for category in (6, 8, 9, 12):
+                for category in (3, 5, 6, 9):
                     terminal.click(category, 4)
-                    highlighted(10)
-                    self.assertIn("Foco: Canais", terminal.screen.display[2])
+                    highlighted(7)
+                    self.assertIn("Foco: Canais", terminal.screen.display[-2])
                 self.assertEqual([r for r in server.requests if "/messages" in r[1]], reads)
                 terminal.send("\n")
                 self.wait(terminal, "Conteúdo do outro canal")
@@ -170,7 +171,7 @@ class HistoryTerminal(support.HistoryTerminal):
                         previous = current
                     if time.monotonic() - stable_since >= 0.3:
                         break
-                before = terminal.screen.display[8][26:]
+                before = terminal.screen.display[5][26:]
                 requests = [r for r in server.requests if "/messages" in r[1]]
                 screen = ConversationObserver(80, 24)
                 stream = TerminalStream(screen)
@@ -190,23 +191,23 @@ class HistoryTerminal(support.HistoryTerminal):
                 # Return the highlight to the open channel and confirm it.
                 terminal.send("\x1bOH\n")
                 terminal.read(0.5)
-                self.assertEqual(terminal.screen.display[8][26:], before)
+                self.assertEqual(terminal.screen.display[5][26:], before)
                 self.assertIn("Rascunho preservado", "\n".join(terminal.screen.display))
-                for action in (lambda: terminal.click(7, 4), lambda: terminal.send("\x1bOD\x1bOC")):
+                for action in (lambda: terminal.click(4, 4), lambda: terminal.send("\x1bOD\x1bOC")):
                     output = len(terminal.output)
                     action()
                     terminal.read(0.5)
                     self.assertNotIn(b"Carregando hist", terminal.output[output:])
-                    self.assertEqual(terminal.screen.display[8][26:], before)
+                    self.assertEqual(terminal.screen.display[5][26:], before)
                 self.assertEqual([r for r in server.requests if "/messages" in r[1]], requests)
                 # Clicking the sidebar heading focuses navigation, not a read.
-                terminal.click(5, 4)
+                terminal.click(2, 4)
                 terminal.send("\x1bOB")
-                self.assertIn("Foco: Canais", terminal.screen.display[2])
-                self.assertEqual(terminal.screen.display[8][26:], before)
+                self.assertIn("Foco: Canais", terminal.screen.display[-2])
+                self.assertEqual(terminal.screen.display[5][26:], before)
                 self.assertEqual([r for r in server.requests if "/messages" in r[1]], requests)
                 # A different channel must still make exactly one new read.
-                terminal.click(8, 4)
+                terminal.click(5, 4)
                 self.wait(terminal, "Conteúdo do outro canal")
                 self.assertEqual(
                     len([r for r in server.requests if "/messages" in r[1]]), len(requests) + 1
@@ -221,7 +222,7 @@ class HistoryTerminal(support.HistoryTerminal):
                 self.wait(terminal, "Nenhuma mensagem neste canal")
                 requests = [r for r in server.requests if "/messages" in r[1]]
                 output = len(terminal.output)
-                terminal.click(7, 4)
+                terminal.click(4, 4)
                 terminal.send("\x1bOD\x1bOC")
                 terminal.read(0.2)
                 self.assertIn("Nenhuma mensagem neste canal", "\n".join(terminal.screen.display))
@@ -238,11 +239,12 @@ class HistoryTerminal(support.HistoryTerminal):
                 for _ in range(4):
                     terminal.send("\x1bOD\x1bOB\n")
                     self.wait(terminal, "Conteúdo do outro canal")
-                    terminal.click(7, 4)
+                    terminal.click(4, 4)
                     self.wait(terminal, "# geral · Histórico")
                     self.wait(terminal, "Mensagem 0001")
                     self.assertNotIn("Conteúdo do outro canal", "\n".join(terminal.screen.display))
-                self.assertEqual(sum("/messages" in r[1] for r in server.requests), 9)
+                # Each channel is read once; later switches reopen cached windows.
+                self.assertEqual(sum("/messages" in r[1] for r in server.requests), 2)
             finally:
                 self.assertTrue(terminal.close())
 
@@ -269,9 +271,9 @@ class HistoryTerminal(support.HistoryTerminal):
                     # Real clicks deliver a press and a later release, with a
                     # frame/network poll between them. No subsequent input may
                     # be needed to complete the new channel's HTTP response.
-                    terminal.send("\x1b[<0;5;8M")
+                    terminal.send("\x1b[<0;5;5M")
                     self.wait(terminal, "# geral · Histórico")
-                    terminal.send("\x1b[<0;5;8m")
+                    terminal.send("\x1b[<0;5;5m")
                     self.wait(terminal, "Mensagem 0001")
                     self.assertNotIn("Conteúdo do outro canal", "\n".join(terminal.screen.display))
                 finally:
@@ -282,7 +284,7 @@ class HistoryTerminal(support.HistoryTerminal):
             terminal = self.open(server)
             try:
                 self.assertTrue(server.history_started.wait(1))
-                terminal.click(7, 4)
+                terminal.click(4, 4)
                 terminal.send("\x1bOD\x1bOC")
                 self.wait(terminal, "Mensagem 0250")
                 terminal.read(0.5)
@@ -361,7 +363,7 @@ class HistoryTerminal(support.HistoryTerminal):
                 t.read(0.3)
                 self.assertEqual(server.refresh_count, 1)
                 self.assertIn("[Canais]", "\n".join(t.screen.display))
-                self.assertNotIn("[+ Adicionar]", "\n".join(t.screen.display))
+                self.assertNotIn("+ Adicionar", "\n".join(t.screen.display))
                 t.send("\n")
                 self.wait(t, "Você saiu da conta")
                 t.send("Synthetic!123\n")
@@ -538,8 +540,21 @@ class HistoryTerminal(support.HistoryTerminal):
                             break
                     self.assertIn(f"Mensagem {expected:04d}", "\n".join(t.screen.display))
                 t.resize(60, 100)
+                # One page at a time, each seen before the next: keys sent ahead would keep
+                # scrolling after the prefetch starts, up to the edge where loading shows.
                 for _ in range(30):
+                    before = "\n".join(t.screen.display[:-2])
                     t.send("\x1b[6~")
+                    wait_for_screen(
+                        t,
+                        lambda: started.is_set() or "\n".join(t.screen.display[:-2]) != before,
+                        "page down scrolled",
+                    )
+                    # The scroll that starts the prefetch sends it with the redraw: give the
+                    # request time to reach the server before the next page.
+                    settle = time.monotonic() + 0.5
+                    while not started.is_set() and time.monotonic() < settle:
+                        t.read(0.03)
                     if started.is_set():
                         break
                 self.assertTrue(started.is_set(), "No forward prefetch after sliding the window")
@@ -569,7 +584,7 @@ class HistoryTerminal(support.HistoryTerminal):
             try:
                 self.assertTrue(server.history_started.wait(1))
                 # click another channel before the delayed history completes
-                t.click(8, 4)
+                t.click(5, 4)
                 self.wait(t, "Conteúdo do outro canal")
                 self.assertNotIn("Mensagem 0250", "\n".join(t.screen.display))
                 self.assertTrue(any(OTHER in r[1] for r in server.requests))
@@ -617,7 +632,8 @@ class HistoryTerminal(support.HistoryTerminal):
                 m["content"] = "á" * 8182 + "FIMDOREMOTO"
                 m["attachments"] = []
                 m["embeds"] = []
-                t.send("\x1bOF")
+                # End at the newest messages no longer reloads; Ctrl+R does.
+                t.send("\x12")
                 self.wait(t, "EMOTO")
                 self.assertIn("FIMDOR", "\n".join(t.screen.display))
             finally:
@@ -669,6 +685,133 @@ class HistoryTerminal(support.HistoryTerminal):
             finally:
                 self.assertTrue(t.close())
 
+    def test_wrapped_link_rows_are_hyperlinks_to_the_whole_address(self):
+        # A text fragment: the terminal's own detection sees one row of it.
+        url = (
+            "https://windowsforum.com/news/alleged-gta-6-xbox-executable-leak-no-playable-"
+            "windows-port-and-malware-risks.453778/#:~:text=Rather%20than%20relying%20solely"
+            "%20on%20slow%2C%20traditional,translates%20RDNA%202%20shaders%20to%20Vulkan%20SPIR-V"
+        )
+        with HistoryMock(count=1) as server:
+            server.messages[0]["content"] = (
+                f"{url}\nveja https://exemplo.org/ação|x e [SITE](https://e.io) FIM"
+            )
+            t = self.open(server)
+            try:
+                self.wait(t, "SPIR-V")
+                self.wait(t, "FIM")
+                # Opening the conversation repaints it a few times; let it settle.
+                deadline, seen, quiet = time.monotonic() + 8, -1, time.monotonic()
+                while time.monotonic() - quiet < 0.5 and time.monotonic() < deadline:
+                    t.read(0.05)
+                    if len(t.output) != seen:
+                        seen, quiet = len(t.output), time.monotonic()
+                self.assertGreaterEqual(time.monotonic() - quiet, 0.5)
+                # The last run written at each place is what the terminal holds.
+                held = {
+                    (row, column): run
+                    for run in hyperlink_runs(t.output)
+                    for row, column, *_ in [run]
+                }
+                whole = sorted(run for run in held.values() if run[3] == url)
+                self.assertGreater(len(whole), 2)  # The link wraps over several rows.
+                self.assertEqual("".join(run[4] for run in whole), url)
+                self.assertEqual(len({run[2] for run in whole}), 1)  # One link, one id.
+                for row, column, _, _, text in held.values():
+                    # Exactly the cells that show the link, nothing around them.
+                    self.assertEqual(t.screen.display[row][column : column + len(text)], text)
+                    self.assertTrue(
+                        all(t.screen.buffer[row][column + i].underscore for i in range(len(text)))
+                    )
+                # Only printable ASCII reaches the terminal as an address.
+                other = [run for run in held.values() if run[3] != url]
+                self.assertEqual(
+                    {(run[3], run[4]) for run in other},
+                    {("https://exemplo.org/a%C3%A7%C3%A3o%7Cx", "https://exemplo.org/ação|x")},
+                )
+                # Nothing is written again while the screen stays as it is.
+                t.read(1)
+                self.assertEqual(len(t.output), seen)
+            finally:
+                self.assertTrue(t.close())
+
+    def test_linux_console_gets_no_hyperlink_sequences(self):
+        with HistoryMock(count=1) as server:
+            server.messages[0]["content"] = "https://example.com/a#:~:text=b FIM"
+            t = self.open(server, terminal_type="linux")
+            try:
+                self.wait(t, "FIM")
+                t.read(0.3)
+                self.assertNotIn(b"\x1b]8;", bytes(t.output))
+            finally:
+                self.assertTrue(t.close())
+
+    def test_markdown_content_is_rendered_without_markers(self):
+        with HistoryMock(count=1) as server:
+            server.messages[0]["content"] = (
+                "**FORTE** _INCLINADO_ ~~RISCADO~~ ~~**AMBOS**~~\n__SUB__ `CODIGO` [SITE](https://e.io)\n"
+                "> CITADO\n- ITEM\n```\n**LITERAL**\n```\nDEPOIS"
+            )
+            t = self.open(server)
+            try:
+                self.wait(t, "• ITEM")
+                self.wait(t, "DEPOIS")
+
+                # Struck cells carry a combining stroke, so compare base glyphs.
+                def plain(row):
+                    line = t.screen.buffer[row]
+                    return "".join(
+                        (line[column].data or " ")[0] for column in range(t.screen.columns)
+                    )
+
+                rows = [plain(row) for row in range(t.screen.lines)]
+                screen = "\n".join(rows)
+                self.assertIn("FORTE INCLINADO RISCADO AMBOS", screen)
+                self.assertIn("SUB CODIGO SITE (https://e.io)", screen)
+                self.assertIn("│ CITADO", screen)
+                self.assertIn("**LITERAL**", screen)
+                self.assertNotIn("**FORTE**", screen)
+                self.assertNotIn("~", screen)
+                self.assertNotIn("```", screen)
+
+                def find(text):
+                    for row, line in enumerate(rows):
+                        column = line.find(text)
+                        if column >= 0:
+                            return row, column
+                    self.fail(text)
+
+                def cell(text):
+                    row, column = find(text)
+                    return t.screen.buffer[row][column]
+
+                self.assertTrue(cell("FORTE").bold)
+                self.assertTrue(cell("INCLINADO").italics)
+                self.assertFalse(cell("INCLINADO").bold)
+                self.assertEqual(cell("RISCADO").data, "R\u0336")
+                self.assertFalse(cell("RISCADO").bold)
+                self.assertEqual(cell("AMBOS").data, "A\u0336")
+                self.assertTrue(cell("AMBOS").bold)
+                self.assertTrue(cell("SITE").underscore)
+                self.assertTrue(cell("SUB").underscore)
+                self.assertFalse(cell("SUB").bold)
+                self.assertFalse(cell("SUB").italics)
+                self.assertNotEqual(cell("CODIGO").bg, cell("FORTE").bg)
+                self.assertFalse(cell("LITERAL").bold)
+                # The code block is a box: inset by one cell, and its
+                # background runs past the text across the message width.
+                row, column = find("**LITERAL**")
+                block = t.screen.buffer[row]
+                self.assertEqual(find("DEPOIS")[1], column - 1)
+                self.assertNotEqual(block[column].bg, cell("DEPOIS").bg)
+                self.assertEqual(block[column - 1].bg, block[column].bg)
+                tail = column + len("**LITERAL**")
+                self.assertTrue(
+                    all(block[x].bg == block[column].bg for x in range(tail, tail + 20))
+                )
+            finally:
+                self.assertTrue(t.close())
+
     def test_narrow_navigation_errors_and_return_account(self):
         with HistoryMock("forbidden") as server:
             t = self.open(server)
@@ -707,15 +850,15 @@ class HistoryTerminal(support.HistoryTerminal):
             t = self.open(first)
             try:
                 self.wait(t, "Mensagem 0250")
-                self.assertIn("[Comunidade]", t.screen.display[1])
-                self.assertIn("[+ Adicionar]", t.screen.display[1])
+                self.assertIn("[Comunidade]", t.screen.display[0])
+                self.assertIn("+ Adicionar", t.screen.display[0])
                 self.assertIn("Conversar em #", "\n".join(t.screen.display))
                 self.assertNotEqual(t.screen.display[0].strip(), "")  # outer frame
                 t.send("rascunho sem enviar")
                 self.assertFalse(
                     any(r[1].endswith("/messages") and r[0] == "POST" for r in first.requests)
                 )
-                self.click_text(t, "[+ Adicionar]")
+                self.click_text(t, "+ Adicionar")
                 self.wait(t, "URL do servidor")
                 self.assertNotIn(first.url, "\n".join(t.screen.display))
                 self.assertNotIn("josé", "\n".join(t.screen.display))
@@ -726,7 +869,7 @@ class HistoryTerminal(support.HistoryTerminal):
                 t.send(second.url + "\tjosé\tSynthetic!123\n")
                 self.wait(t, "[Trabalho]")
                 self.wait(t, "geral")
-                self.assertIn("Comunidade", t.screen.display[1])
+                self.assertIn("Comunidade", t.screen.display[0])
                 t.send("\x1bOB\n")
                 self.wait(t, "Segunda instância")
                 self.click_text(t, "Comunidade")
@@ -762,29 +905,35 @@ class HistoryTerminal(support.HistoryTerminal):
                 t.send(
                     "\x1bOD\x1bOH\x1bOA\x1bOA\x1bOC"
                 )  # history -> first channel -> buttons -> tabs -> add
-                self.assertIn("Foco: Abas", "\n".join(t.screen.display))
-                self.assertIn(">+ Adicionar<", t.screen.display[1])
+                self.assertIn("Foco: Servidores", "\n".join(t.screen.display))
+                self.assertIn(">+ Adicionar<", t.screen.display[0])
                 t.send("\x1bOD")
-                self.assertIn("[+ Adicionar]", t.screen.display[1])
+                self.assertIn("+ Adicionar", t.screen.display[0])
                 t.send("\x1bOC")
-                self.assertIn(">+ Adicionar<", t.screen.display[1])
+                self.assertIn(">+ Adicionar<", t.screen.display[0])
                 t.send("\n")
                 self.wait(t, "URL do servidor")
                 t.send("\x1b")
                 self.wait(t, "[Comunidade]")
                 self.assertEqual(sum(r[1].endswith("/auth/login") for r in server.requests), 1)
                 t.send("\x1b[C")  # CSI arrows emitted by some terminals
-                self.assertIn(">+ Adicionar<", t.screen.display[1])
+                self.assertIn(">+ Adicionar<", t.screen.display[0])
                 t.send("\x1b[D")
-                self.assertIn("[+ Adicionar]", t.screen.display[1])
+                self.assertIn("+ Adicionar", t.screen.display[0])
                 t.resize(22, 44)
-                self.assertIn("[+ Adicionar]", t.screen.display[1])
+                self.assertIn("+ Adicionar", t.screen.display[0])
                 self.assertIn("[Canais]", "\n".join(t.screen.display))
                 t.send("\x1b[200~\x1bOC\n\x1b[201~")
                 self.assertNotIn("URL do servidor", "\n".join(t.screen.display))
-                self.click_text(t, "[+ Adicionar]")
+                self.click_text(t, "+ Adicionar")
                 self.wait(t, "URL do servidor")
+                # At the minimum height the tabs cover only the card's top border.
+                self.wait(t, "[Novo servidor]")
+                self.assertIn(" Comunidade ", t.screen.display[0])
+                self.assertIn("papo", t.screen.display[1])
                 t.resize(24, 80)
+                self.wait(t, "[Novo servidor]")
+                self.assertIn(" Comunidade ", t.screen.display[0])
                 t.send("\x1b")
                 self.wait(t, "[Comunidade]")
             finally:
@@ -795,24 +944,63 @@ class HistoryTerminal(support.HistoryTerminal):
             rejected.scenario = "unauthorized"
             t = self.open(server)
             try:
-                self.click_text(t, "[+ Adicionar]")
+                self.click_text(t, "+ Adicionar")
                 self.wait(t, "URL do servidor")
                 t.send(rejected.url + "\tjosé\tWrong!123\n")
                 self.wait(t, "Usuário ou senha")
                 t.send("\x1b")
                 self.wait(t, "[Comunidade]")
-                self.assertEqual(t.screen.display[1].count("Comunidade"), 1)
+                self.assertEqual(t.screen.display[0].count("Comunidade"), 1)
                 self.assertFalse(any(r[1].endswith("/auth/logout") for r in server.requests))
-                self.click_text(t, "[+ Adicionar]")
+                self.click_text(t, "+ Adicionar")
                 self.wait(t, "URL do servidor")
                 t.send(server.url + "\tjosé\tSynthetic!123\n")
                 self.wait(t, "[Comunidade]")
                 self.wait(t, "geral")
-                self.assertEqual(t.screen.display[1].count("Comunidade"), 1)
+                self.assertEqual(t.screen.display[0].count("Comunidade"), 1)
                 self.assertEqual(sum(r[1].endswith("/auth/login") for r in server.requests), 2)
                 t.send("\x0c")
                 self.wait(t, "Você saiu da conta")
-                self.assertNotIn("[+ Adicionar]", "\n".join(t.screen.display))
+                self.assertNotIn("+ Adicionar", "\n".join(t.screen.display))
+            finally:
+                self.assertTrue(t.close())
+
+    def test_second_account_of_the_same_server_opens_its_own_tab(self):
+        with HistoryMock() as server:
+            server.accounts["maria"] = {"id": uuid(77), "cookie": "maria-fixture"}
+            t = self.open(server)
+            try:
+                self.assertIn("[Comunidade]", t.screen.display[0])
+                self.click_text(t, "+ Adicionar")
+                self.wait(t, "URL do servidor")
+                t.send(server.url + "\tmaria\tSynthetic!123\n")
+                # Two tabs of one server say whose each is; the new one is shown.
+                self.wait(t, "[Comunidade (maria)")
+                self.wait(t, "geral")
+                row = t.screen.display[0]
+                self.assertIn("Comunidade (josé)", row)
+                # The selected tab may carry its unread mark before the closing bracket.
+                self.assertLess(row.index("Comunidade (josé)"), row.index("[Comunidade (maria)"))
+                self.assertEqual(row.count("Comunidade"), 2)
+                self.assertEqual(sum(r[1].endswith("/auth/login") for r in server.requests), 2)
+                # The first account was neither signed out nor replaced: its tab
+                # still answers with its own session.
+                self.assertFalse(any(r[1].endswith("/auth/logout") for r in server.requests))
+                self.click_text(t, "Comunidade (josé)")
+                self.wait(t, "[Comunidade (josé)")
+                self.wait(t, "geral")
+                self.assertIn("Comunidade (maria)", t.screen.display[0])
+                cookies = {r[2] for r in server.requests if r[1].endswith("/auth/whoami")}
+                self.assertEqual(cookies, {"Auth=user-fixture", "Auth=maria-fixture"})
+                # Signing out of one account leaves the other, named as a lone server.
+                t.send("\x0c")
+                self.wait(t, "Você saiu da conta")
+                wait_for_screen(
+                    t, lambda: "Comunidade (" not in t.screen.display[0], "a lone server tab"
+                )
+                self.assertEqual(t.screen.display[0].count("Comunidade"), 1)
+                logouts = [r for r in server.requests if r[1].endswith("/auth/logout")]
+                self.assertEqual([r[2] for r in logouts], ["Auth=user-fixture"])
             finally:
                 self.assertTrue(t.close())
 
@@ -822,27 +1010,222 @@ class HistoryTerminal(support.HistoryTerminal):
             second.name = "Segunda界" * 8
             t = self.open(first)
             try:
-                self.click_text(t, "[+ Adicionar]")
+                self.click_text(t, "+ Adicionar")
                 self.wait(t, "URL do servidor")
                 t.send(second.url + "\tjosé\tSynthetic!123\n")
                 self.wait(t, "Segunda界")
                 self.wait(t, "geral")
-                self.assertIn("[+ Adicionar]", t.screen.display[1])
-                self.assertIn("‹", t.screen.display[1])
-                self.click_text(t, "‹")
-                self.wait(t, "Primeira界")
+                self.assertIn("+ Adicionar", t.screen.display[0])
+                # Names show at most 28 cells, so both tabs still fit in 80 columns.
+                self.assertNotIn("‹", t.screen.display[0])
+                # The cut name dissolves into its tab instead of ending in an
+                # ellipsis: a padding cell, then 28 cells whose last four move
+                # toward the fill. The selected second tab has a fill of its own.
+                row = t.screen.buffer[0]
+                self.assertTrue(t.screen.display[0].startswith(" Primeira界Primeira界Primeira"))
+                self.assertNotIn("…", t.screen.display[0])
+                self.assertEqual(row[24].fg, row[1].fg, row[24])
+                fades = [row[column].fg for column in range(25, 29)]
+                self.assertNotIn(row[1].fg, fades, fades)
+                self.assertEqual({row[column].bg for column in range(0, 30)}, {row[1].bg})
+                selected = next(column for column in range(30, 79) if row[column].data == "S")
+                self.assertNotEqual(row[selected].bg, row[1].bg, row[selected])
                 self.click_text(t, "Primeira界")
                 self.wait(t, "[Primeira界")
                 t.resize(22, 44)
                 self.wait(t, "[Primeira界")
-                self.assertIn("[+ Adicionar]", t.screen.display[1])
-                self.assertIn("›", t.screen.display[1])
+                self.assertIn("+ Adicionar", t.screen.display[0])
+                self.assertIn("›", t.screen.display[0])
                 self.click_text(t, "›")
                 self.wait(t, "Segunda界")
                 self.click_text(t, "Segunda界")
                 self.wait(t, "[Segunda界")
                 self.assertEqual(sum(r[1].endswith("/auth/login") for r in first.requests), 1)
                 self.assertNotIn(b"\x1b]52;c;REMOTE", t.output)
+            finally:
+                self.assertTrue(t.close())
+
+    def test_a_view_that_reaches_the_end_without_scrolling_follows_new_messages(self):
+        # Scrolled up a little, then the terminal grows until the end is on
+        # screen: a new message is then followed and read, not counted unseen.
+        with RealtimeMock(count=40) as server:
+            t = Terminal()
+            try:
+                t.resize(24, 100)
+                t.send(server.url + "\tjosé\tSynthetic!123\n")
+                self.wait(t, "Mensagem 0040")
+                t.send("\x1bOB\n")
+                self.wait(t, "Foco: Histórico")
+                t.send("\x1b[<64;60;10M")
+                wait_for_screen(
+                    t,
+                    lambda: "Mensagem 0040" not in "\n".join(t.screen.display),
+                    "scrolled up",
+                )
+                t.resize(44, 100)
+                self.wait(t, "Mensagem 0040")
+                message = dict(
+                    server.message(1),
+                    id=uuid(991),
+                    author_id=uuid(21),
+                    content="Chegou agora",
+                    created_at="2026-12-10T13:00:01Z",
+                )
+                server.messages.append(message)
+                server.emit(dict(message, type="message"))
+                self.wait(t, "Chegou agora")
+                deadline = time.monotonic() + 5
+                while (CHANNEL, message["id"]) not in server.channel_reads and (
+                    time.monotonic() < deadline
+                ):
+                    t.read(0.05)
+                self.assertIn((CHANNEL, message["id"]), server.channel_reads)
+                self.assertNotIn("novas mensagens", "\n".join(t.screen.display))
+            finally:
+                self.assertTrue(t.close())
+
+    def test_incoming_messages_keep_the_reading_position_and_sending_jumps_to_the_newest(self):
+        def history_rows(t):
+            return "\n".join(line[26:] for line in t.screen.display[6:16])
+
+        def whole_view(t):
+            """Whether the view holds three consecutive messages, each drawn whole.
+
+            The mock gives message n the author n % 3: "Autor 4", "Apelido" and one it never
+            names. A redraw arrives in pieces, so a row can still be the old one, or hold a
+            new name followed by the end of the longer one it replaces."""
+            names = ("Autor 4", "Apelido", "Autor indisponível")
+            rows = [row[:-1].split() for row in history_rows(t).split("\n")[:9]]
+            numbers = []
+            for author, content, blank in zip(rows[0::3], rows[1::3], rows[2::3]):
+                if blank or content[:1] != ["Mensagem"] or len(content) != 2:
+                    return False
+                if not content[1].isdigit():
+                    return False
+                number = int(content[1])
+                # Avatar letters, the name, a separator, the date and the time.
+                if author[1:-3] != names[number % 3].split() or author[-3:-2] != ["·"]:
+                    return False
+                numbers.append(number)
+            return numbers == list(range(numbers[0], numbers[0] + 3))
+
+        with RealtimeMock(count=40) as server:
+            t = Terminal()
+            try:
+                t.resize(24, 100)
+                t.send(server.url + "\tjosé\tSynthetic!123\n")
+                self.wait(t, "Mensagem 0040")
+                t.send("\x1bOB\n")
+                self.wait(t, "Foco: Histórico")
+                # Wait for each wheel step, so the reading position below is taken
+                # after the scroll ends rather than while later steps still move it.
+                for _ in range(4):
+                    before = history_rows(t)
+                    t.send("\x1b[<64;60;10M")
+                    wait_for_screen(t, lambda: history_rows(t) != before, "wheel step scrolled")
+                self.assertNotIn("Mensagem 0040", history_rows(t))
+                # Authors show as unavailable until their profiles load, after the scroll or
+                # during it. The reading position is taken once both redraws are whole.
+                wait_for_screen(t, lambda: whole_view(t), "messages in view with their authors")
+                reading = history_rows(t)
+                # Another user's and a webhook's messages never move the view.
+                for n, extra in (
+                    (1, {"author_id": uuid(21)}),
+                    (
+                        2,
+                        {
+                            "author_id": None,
+                            "webhook_id": uuid(70),
+                            "external_author": {"name": "Bot"},
+                        },
+                    ),
+                ):
+                    message = dict(
+                        server.message(1),
+                        id=uuid(990 + n),
+                        content=f"Chegou {n}",
+                        created_at=f"2026-12-10T13:00:0{n}Z",
+                        **extra,
+                    )
+                    server.emit(dict(message, type="message"))
+                self.wait(t, "2 novas mensagens")
+                t.read(0.5)
+                self.assertEqual(history_rows(t), reading)
+                # Sending your own message shows the newest messages at once.
+                t.send("\t")
+                self.wait(t, "Foco: Mensagem")
+                t.send("Minha resposta\n")
+                wait_for_screen(t, lambda: "Chegou 2" in history_rows(t), "newest messages")
+                self.assertNotIn("novas mensagens", "\n".join(t.screen.display))
+            finally:
+                self.assertTrue(t.close())
+
+    @staticmethod
+    def row_of(terminal, text):
+        return next(i for i, line in enumerate(terminal.screen.display) if text in line)
+
+    def test_new_messages_separator_marks_where_reading_stopped_for_this_visit(self):
+        with HistoryMock() as server:
+            geral = next(c for c in server.channels if c["id"] == CHANNEL)
+            stamp = server.message(1)["created_at"]
+            geral.update(
+                last_message={"id": uuid(350), "created_at": stamp},
+                last_read_message=uuid(347),
+                last_read_at=stamp,
+            )
+            t = self.open(server)
+            try:
+                self.wait(t, "Mensagem 0250")
+                t.resize(40, 100)
+                self.wait(t, "Mensagem 0246")
+                self.wait(t, "Novas mensagens")
+                separator = self.row_of(t, "Novas mensagens")
+                self.assertLess(self.row_of(t, "Mensagem 0247"), separator)
+                self.assertLess(separator, self.row_of(t, "Mensagem 0248"))
+                # It is a rule of its own, not a message; line drawing reaches
+                # the observer as "q".
+                rule = t.screen.display[separator]
+                self.assertTrue("─" in rule or "qqq Novas mensagens qqq" in rule, rule)
+                # Reaching the newest message reads the conversation; the
+                # separator stays where it was for the rest of this visit.
+                wait_for_screen(
+                    t,
+                    lambda: (CHANNEL, uuid(350)) in server.channel_reads,
+                    "The conversation was not read",
+                )
+                t.read(0.3)
+                self.assertIn("Novas mensagens", "\n".join(t.screen.display))
+                self.assertLess(self.row_of(t, "Mensagem 0247"), self.row_of(t, "Novas mensagens"))
+                before = sum("/messages" in r[1] for r in server.requests)
+                # Coming back after the read shows no separator.
+                t.send("\x0boutro\n")
+                self.wait(t, "Conteúdo do outro canal")
+                t.send("\x0bgeral\n")
+                self.wait(t, "Mensagem 0250")
+                t.read(0.3)
+                self.assertNotIn("Novas mensagens", "\n".join(t.screen.display))
+                # Nothing was fetched to place the separator.
+                self.assertLessEqual(sum("/messages" in r[1] for r in server.requests), before + 1)
+            finally:
+                self.assertTrue(t.close())
+
+    def test_messages_arriving_while_the_conversation_is_open_add_no_separator(self):
+        with RealtimeMock(count=3) as server:
+            geral = next(c for c in server.channels if c["id"] == CHANNEL)
+            stamp = server.message(1)["created_at"]
+            geral.update(
+                last_message={"id": uuid(103), "created_at": stamp},
+                last_read_message=uuid(103),
+                last_read_at=stamp,
+            )
+            t = self.open(server)
+            try:
+                self.wait(t, "Mensagem 0003")
+                message = dict(server.message(4), content="Chegou agora")
+                server.emit(dict(message, type="message"))
+                self.wait(t, "Chegou agora")
+                t.read(0.5)
+                self.assertNotIn("Novas mensagens", "\n".join(t.screen.display))
             finally:
                 self.assertTrue(t.close())
 

@@ -4,7 +4,10 @@ from test_context import main as test_main, panels
 
 from test_context import argument
 
+import base64
+import hashlib
 import json
+import re
 import os
 from pathlib import Path
 import shutil
@@ -19,6 +22,7 @@ import terminal_media as media  # noqa: E402 - prepare test arguments before imp
 import terminal_support as test_terminal  # noqa: E402
 import terminal_emojis as emoji_tests  # noqa: E402
 from history_mock import uuid  # noqa: E402
+from member_mock import MemberMock  # noqa: E402
 from interaction_mock import InteractionMock  # noqa: E402
 
 
@@ -77,8 +81,9 @@ class AppModes(unittest.TestCase):
         )
         selected = ["normal", "light", "ultralight"].index(current)
         wanted = ["normal", "light", "ultralight"].index(mode)
+        # Settings open on Perfil; the modes are one tab to the right.
         t.send(
-            "\t"
+            "\x1bOC\t"
             + (
                 "\x1bOB" * (wanted - selected)
                 if wanted >= selected
@@ -97,15 +102,17 @@ class AppModes(unittest.TestCase):
     def children(self, t):
         found = []
         for task in Path(f"/proc/{t.process.pid}/task").iterdir():
+            # A thread or child that exits between the listing and the read is gone:
+            # /proc then answers ENOENT or, while the process is being reaped, ESRCH.
             try:
                 pids = (task / "children").read_text(encoding="utf-8").split()
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
                 continue
             for pid in pids:
                 try:
                     if b"papo-media-worker" in Path(f"/proc/{pid}/cmdline").read_bytes():
                         found.append(int(pid))
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     pass
         return list(set(found))
 
@@ -155,6 +162,51 @@ class AppModes(unittest.TestCase):
             finally:
                 self.assertTrue(t.close())
 
+    def test_embed_image_without_thumbnail_draws_in_light_and_is_named_in_ultralight(self):
+        for mode in ("light", "ultralight"):
+            with self.subTest(mode=mode):
+                self.seed(mode)
+                with self.helper.serve(
+                    media.MediaTerminal.images["png"], "image/png", embed=True
+                ) as server:
+                    server.messages[0]["embeds"] = [
+                        dict(
+                            id=uuid(902),
+                            source_type="custom",
+                            title="Embed fixture",
+                            image=dict(mime_type="image/png", size_bytes=100),
+                        )
+                    ]
+                    t = self.open(server)
+                    try:
+                        self.helper.wait(t, "Embed fixture")
+                        if mode == "ultralight":
+                            self.helper.wait(t, "Imagem: Imagem do embed")
+                            self.assertFalse(any("/embeds/" in req[1] for req in server.requests))
+                            self.assert_no_media_libs(t)
+                        else:
+                            # The red fixture is drawn as cells below the embed's title.
+                            title = next(
+                                y
+                                for y, row in enumerate(t.screen.display)
+                                if "Embed fixture" in row
+                            )
+
+                            def red():
+                                return any(
+                                    "ff0000" in (cell.fg, cell.bg)
+                                    for y in range(title + 1, t.screen.lines)
+                                    for cell in t.screen.buffer[y].values()
+                                )
+
+                            self.wait(t, red)
+                            self.assertEqual(
+                                sum("/embeds/" in req[1] for req in server.requests), 1
+                            )
+                        self.assertNotIn("indisponível no backend", "\n".join(t.screen.display))
+                    finally:
+                        self.assertTrue(t.close())
+
     def test_light_and_normal_fallback_animate_cells_without_graphics_protocols(self):
         for mode in ("light", "normal"):
             with self.subTest(mode=mode):
@@ -180,13 +232,13 @@ class AppModes(unittest.TestCase):
                                         t.screen.buffer[y][x].fg,
                                         t.screen.buffer[y][x].bg,
                                     )
-                                    for y in range(8, 16)
+                                    for y in range(7, 15)
                                     for x in range(32, 75)
                                 )
                             )
                             seen_colors.update(
                                 color
-                                for y in range(8, 16)
+                                for y in range(7, 15)
                                 for x in range(32, 75)
                                 for color in (t.screen.buffer[y][x].fg, t.screen.buffer[y][x].bg)
                             )
@@ -425,7 +477,7 @@ class AppModes(unittest.TestCase):
             t = self.open(server)
             try:
                 t.send("draft remains")
-                t.send("\x13\t\x1bOB\x1bOB\t\x1bOC\x1bOA\x1bOA\n\t\n")
+                t.send("\x13\x1bOC\t\x1bOB\x1bOB\t\x1bOC\x1bOA\x1bOA\n\t\n")
                 self.wait(
                     t,
                     lambda: (
@@ -434,33 +486,117 @@ class AppModes(unittest.TestCase):
                 )
                 self.helper.wait(t, "draft remains")
                 # General: Up from Save returns to the highlighted mode.
-                t.send("\x13\t\t\x1bOA\x1bOA\n\t\n")
+                t.send("\x13\x1bOC\t\t\x1bOA\x1bOA\n\t\n")
                 self.wait(
                     t,
                     lambda: (
                         json.loads(self.config.read_text(encoding="utf-8"))["app_mode"] == "normal"
                     ),
                 )
-                # Placeholder: Up from Cancel returns to the section selector.
-                t.send("\x13\x1bOC\n\x1bOC\x1bOA\x1bOD")
+                # Acessibilidade: Up from its first item returns to the section
+                # selector, and Left goes back to Aparência.
+                t.send("\x13" + "\x1bOC" * 4 + "\n\x1bOA" + "\x1bOD" * 3)
                 self.helper.wait(t, "Ultralight")
                 t.send("\x1b")
             finally:
                 self.assertTrue(t.close())
 
-    def test_light_video_never_downloads_or_loads_player(self):
+    def test_light_video_plays_as_chafa_characters_and_survives_pause(self):
         self.seed("light")
         with self.helper.serve(media.MediaTerminal.video, "video/mp4") as server:
             t = self.open(server)
             try:
                 self.helper.wait(t, "Fixture")
-                t.send("\x0b\n")
-                self.helper.wait(t, "Vídeos desativados")
-                self.assertFalse(any("/attachments/" in req[1] for req in server.requests))
-                for pid in self.children(t):
-                    self.assertNotIn(
-                        "libmpv.", Path(f"/proc/{pid}/maps").read_text(encoding="utf-8")
+                # The cover drawn with characters carries its own play mark,
+                # apart from the one of the label above it.
+                self.wait(
+                    t,
+                    lambda: any("▶" in line and "Fixture" not in line for line in t.screen.display),
+                )
+                t.send("rascunho do vídeo\x1b\ue00a\n")
+                self.helper.wait(t, "Reproduzindo")
+                self.assertNotIn("Vídeos desativados", "\n".join(t.screen.display))
+                self.assertEqual(t.stream.frames, [])
+                self.assertTrue(
+                    any(
+                        "libmpv." in Path(f"/proc/{pid}/maps").read_text(encoding="utf-8")
+                        for pid in self.children(t)
                     )
+                )
+                t.send(" ")
+                self.helper.wait(t, "Pausado")
+                helpers = self.children(t)
+                # Longer than Light's three-second idle exit: the paused
+                # player keeps polling, so the helper stays and resumes.
+                deadline = time.monotonic() + 4
+                while time.monotonic() < deadline:
+                    t.read(0.1)
+                self.assertEqual(self.children(t), helpers)
+                t.send(" ")
+                self.helper.wait(t, "Reproduzindo")
+                t.send("\x1b")
+                self.helper.wait(t, "rascunho do vídeo")
+                # Closing the player lets the idle helper exit again.
+                self.wait(t, lambda: not self.children(t), timeout=8)
+            finally:
+                self.assertTrue(t.close())
+
+    def test_hardware_acceleration_is_on_until_unchecked_and_reaches_the_player(self):
+        # Light draws the video with characters, so the player opens without a
+        # graphics protocol; what it was asked to decode with is in its diagnostics.
+        self.seed("light")
+        log = Path(self.root.name, "video.log")
+        self.environment["PAPO_VIDEO_DIAGNOSTICS"] = str(log)
+
+        def asked():
+            if not log.exists():
+                return []
+            lines = log.read_text(encoding="utf-8").splitlines()
+            return [line.split()[-1] for line in lines if " open hwdec " in line]
+
+        def cover():
+            return any("▶" in line and "Fixture" not in line for line in t.screen.display)
+
+        def saved():
+            return json.loads(self.config.read_text(encoding="utf-8"))
+
+        with self.helper.serve(media.MediaTerminal.video, "video/mp4") as server:
+            t = self.open(server)
+            try:
+                self.helper.wait(t, "Fixture")
+                self.wait(t, cover)
+                t.send("rascunho do vídeo\x1b\ue00a\n")
+                self.helper.wait(t, "Reproduzindo")
+                self.wait(t, lambda: asked() == ["auto-copy"])
+                t.send("\x1b")
+                self.helper.wait(t, "rascunho do vídeo")
+                # Aparência opens on the mode in use: the language and then the
+                # switch follow the three modes.
+                t.send("\x13")
+                self.helper.wait(t, "Configurações")
+                t.send("\x1bOC\t" + "\x1bOB" * 3)
+                self.helper.wait(t, "[x] Aceleração por hardware")
+                # The selected item says what it does.
+                self.helper.wait(t, "Usa a placa de vídeo para decodificar vídeos")
+                t.send(" ")
+                self.helper.wait(t, "[ ] Aceleração por hardware")
+                self.assertNotIn("hardware_acceleration", saved())
+                t.send("\t\n")
+                self.wait(t, lambda: saved().get("hardware_acceleration") is False)
+                self.assertEqual(saved()["version"], 18)
+                self.wait(t, lambda: "Configurações" not in "\n".join(t.screen.display))
+                # The next video opened is the processor's.
+                self.wait(t, cover)
+                t.send("\x1b\ue00a\n")
+                self.helper.wait(t, "Reproduzindo")
+                self.wait(t, lambda: asked() == ["auto-copy", "no"])
+                t.send("\x1b")
+                # The choice is this device's: it is there when Settings open again.
+                self.wait(t, lambda: "Reproduzindo" not in "\n".join(t.screen.display))
+                t.send("\x13")
+                self.helper.wait(t, "Configurações")
+                t.send("\x1bOC\t" + "\x1bOB" * 3)
+                self.helper.wait(t, "[ ] Aceleração por hardware")
             finally:
                 self.assertTrue(t.close())
 
@@ -478,7 +614,7 @@ class AppModes(unittest.TestCase):
                     t = self.open(server, size=(32, 100))
                     try:
                         self.helper.wait(t, "Mensagem 0001")
-                        t.send("draft stays\x0bE")
+                        t.send("draft stays\ue00aE")
                         self.helper.wait(t, "Quem reagiu")
                         self.helper.wait(t, "Pessoas")
                         self.wait(
@@ -496,7 +632,7 @@ class AppModes(unittest.TestCase):
                         self.assertNotIn("Respondendo a", "\n".join(t.screen.display))
                         t.send(" tail")
                         self.helper.wait(t, "draft stays tail")
-                        t.send("\x0be")
+                        t.send("\ue00ae")
                         self.helper.wait(t, "Reagir · Esc voltar")
                         self.choose(t, destination)
                         self.assertNotIn("Reagir · Esc voltar", "\n".join(t.screen.display))
@@ -510,6 +646,64 @@ class AppModes(unittest.TestCase):
                             self.wait(t, lambda: not self.children(t))
                     finally:
                         self.assertTrue(t.close())
+
+    def test_light_perfil_paints_the_avatar_and_banner_preview_in_characters(self):
+        def solid(color, size):
+            return subprocess.run(
+                [str(FFMPEG), "-v", "error", "-f", "lavfi", "-i", f"color={color}:s={size}"]
+                + ["-frames:v", "1", "-threads", "1", "-f", "image2pipe", "-vcodec", "png"]
+                + ["pipe:1"],
+                check=True,
+                capture_output=True,
+            ).stdout
+
+        # A square red banner still fills the whole band, cropped at the center, and
+        # a square blue avatar fills its box.
+        banner, avatar = solid("red", "512x512"), solid("blue", "256x256")
+        with MemberMock() as server:
+            server.avatar = base64.b64encode(avatar).decode()
+            server.banner = hashlib.sha256(banner).hexdigest()
+            parent = server.api_handler
+
+            def route(method, path, body):
+                if path.split("?")[0].endswith("/media/" + server.banner):
+                    return 200, banner, None, None, "image/png"
+                return parent(method, path, body)
+
+            server.api_handler = route
+            self.seed("light")
+            t = self.open(server, size=(48, 160))
+            try:
+                t.send("\x13")
+                self.helper.wait(t, "Seu perfil em")
+                self.helper.wait(t, "Apelido:")
+                display = t.screen.display
+                title = next(i for i, line in enumerate(display) if "Configurações" in line)
+                left = display[title].index("Configurações") - 2
+                fields = next(i for i, line in enumerate(display) if "Apelido:" in line)
+
+                def cells(color, rows, columns):
+                    return sum(
+                        color in (t.screen.buffer[y][x].fg, t.screen.buffer[y][x].bg)
+                        for y in rows
+                        for x in columns
+                    )
+
+                # Rows: the banner band, then the avatar beside its name, then a gap.
+                bands = range(title + 5, fields - 4), range(fields - 4, fields - 1)
+                inside = range(left + 2, left + 74)
+                full = len(bands[0]) * len(inside)
+                self.wait(t, lambda: cells("ff0000", bands[0], inside) >= full * 0.95)
+                self.wait(t, lambda: cells("0000ff", bands[1], range(left + 2, left + 10)) > 15)
+                self.assertEqual(cells("0000ff", bands[1], range(left + 12, left + 74)), 0)
+                self.assertEqual(cells("ff0000", bands[1], inside), 0)
+                self.assertIn("@josé", "\n".join(t.screen.display[fields - 4 : fields - 1]))
+                t.send("\x1b")
+                self.wait(t, lambda: "Configurações" not in "\n".join(t.screen.display))
+                # Nothing of the preview stays behind.
+                self.wait(t, lambda: cells("ff0000", range(title, fields), range(0, 160)) == 0)
+            finally:
+                t.close()
 
     def test_chafa_keeps_uncovered_chat_pixels_behind_floating_panels(self):
         image = subprocess.run(
@@ -536,8 +730,11 @@ class AppModes(unittest.TestCase):
         ).stdout
         for mode in ("normal", "light"):
             for key, title in panels(
+                ("\x13", "Configurações"),
+                ("server-settings", "Configurações do servidor ·"),
                 ("\x07", "Ajuda do contexto"),
                 ("\x1f", "Ajuda global"),
+                ("\x0b", "Ir para conversa"),
                 ("\x0f", "Anexar arquivos"),
                 ("attachment-remove", "Remover anexo?"),
                 ("\x05", "Emojis · Esc voltar"),
@@ -548,6 +745,8 @@ class AppModes(unittest.TestCase):
                 ("\x06\t\t\n", "Filtros da busca"),
                 ("\x02", "Mensagens fixadas"),
                 ("\x02", "Ir para mensagem"),
+                # After Ctrl+A, the message menu down to Ver perfil, the last content item.
+                ("m\x1bOB\x1bOB\x1bOB\x1bOB\x1bOB\n", "Perfil do membro"),
             ):
                 with self.subTest(mode=mode, modal=title):
                     self.seed(mode)
@@ -591,8 +790,8 @@ class AppModes(unittest.TestCase):
                                 }
 
                             self.wait(t, lambda: len(red_cells()) > 200)
-                            if key == "E":
-                                t.send("\x0b")
+                            if key == "E" or title == "Perfil do membro":
+                                t.send("\ue00a")
                                 self.wait(t, lambda: len(red_cells()) > 200)
                             if key == "attachment-remove":
                                 t.send("\x0f")
@@ -605,6 +804,13 @@ class AppModes(unittest.TestCase):
                                 self.helper.wait(t, "landscape.png 🗙]")
                                 self.wait(t, lambda: len(red_cells()) > 200)
                             before = red_cells()
+                            if key == "server-settings":
+                                # The server tab's menu opens the server's settings.
+                                row = t.screen.display[0]
+                                column = row.index("Comunidade") + 2
+                                t.send(f"\x1b[<2;{column};1M\x1b[<2;{column};1m")
+                                self.helper.wait(t, "Configurações do servidor")
+                                key = "\n"
                             t.send("\x1b[Z\n" if key == "attachment-remove" else key)
                             if title == "Ir para mensagem":
                                 self.helper.wait(t, "1 resultado(s)")
@@ -615,9 +821,13 @@ class AppModes(unittest.TestCase):
                             )
                             title_x = t.screen.display[top].index(title)
                             if title in (
+                                "Configurações",
+                                "Configurações do servidor ·",
                                 "Notificações",
+                                "Perfil do membro",
                                 "Ajuda do contexto",
                                 "Ajuda global",
+                                "Ir para conversa",
                                 "Remover anexo?",
                                 "Buscar mensagens no servidor",
                                 "Filtros da busca",
@@ -668,6 +878,8 @@ class AppModes(unittest.TestCase):
                             self.wait(t, lambda: exposed <= red_cells())
                             self.assertEqual(t.stream.frames, [])
                             if title in (
+                                "Configurações",
+                                "Configurações do servidor ·",
                                 "Menções",
                                 "Notificações",
                                 "Ajuda do contexto",
@@ -680,6 +892,12 @@ class AppModes(unittest.TestCase):
                                 "Ir para mensagem",
                             ):
                                 active_title = title
+                                if title == "Configurações":
+                                    t.send("\x1bOC" * 3)
+                                    self.helper.wait(t, "Entrada:")
+                                if title == "Configurações do servidor ·":
+                                    t.send("\x1bOC")
+                                    self.helper.wait(t, "+ Novo cargo")
                                 if title == "Notificações":
                                     t.send("\x1bOC\ngeral")
                                     active_title = "Selecionar canal"
@@ -791,6 +1009,82 @@ class AppModes(unittest.TestCase):
                     finally:
                         self.assertTrue(t.close())
 
+    def mode_list(self, t, right="\x1bOC"):
+        t.send("\x13")
+        self.helper.wait(t, "Configurações")
+        t.send(right)  # From Perfil to the modes in Aparência.
+        self.helper.wait(t, "Ultralight")
+        return "\n".join(t.screen.display)
+
+    def assert_light_without_normal(self, t, up="\x1bOA", down="\x1bOB"):
+        # The Linux console sends CSI arrows; application mode uses SS3.
+        screen = self.mode_list(t, "\x1b[C" if up.startswith("\x1b[") else "\x1bOC")
+        # The Normal mode is not offered; "Densidade: < Normal >" is another item.
+        self.assertNotIn(") Normal", screen)
+        self.assertIn("(*) Light", screen)
+        self.assertIn("( ) Ultralight", screen)
+        # Up from the first listed mode reaches the section tabs, so the hidden
+        # Normal is never selected; Down then Space marks Ultralight.
+        t.send("\t" + up + down + down + " ")
+        self.helper.wait(t, "(*) Ultralight")
+        self.assertIn("( ) Light", "\n".join(t.screen.display))
+        t.send("\x1b")
+        self.wait(t, lambda: "Configurações" not in "\n".join(t.screen.display))
+
+    def red_cells(self, t):
+        return any(
+            "ff0000" in (t.screen.buffer[y][x].fg, t.screen.buffer[y][x].bg)
+            for y in range(7, 15)
+            for x in range(32, 75)
+        )
+
+    def test_terminal_without_graphics_protocols_runs_light_without_normal(self):
+        self.seed("normal")
+        with self.helper.serve(media.MediaTerminal.images["png"], "image/png") as server:
+            t = self.open(server)
+            try:
+                self.wait(t, lambda: self.red_cells(t))
+                # Device attributes without Sixel, after no Kitty reply and
+                # without an iTerm2 environment.
+                t.send("\x1b[?62;22c\x1b[6;16;8t")
+                self.assert_light_without_normal(t)
+                # The image is drawn again in Light, whose idle helper exits.
+                self.wait(t, lambda: self.red_cells(t))
+                self.wait(t, lambda: not self.children(t), timeout=8)
+                self.assertTrue(self.red_cells(t))
+                # The saved preference stays Normal for graphics terminals.
+                self.assertEqual(
+                    json.loads(self.config.read_text(encoding="utf-8"))["app_mode"], "normal"
+                )
+            finally:
+                self.assertTrue(t.close())
+
+    def test_linux_console_runs_light_without_normal(self):
+        self.seed("normal")
+        with self.helper.serve(media.MediaTerminal.images["png"], "image/png") as server:
+            shutil.rmtree(Path(self.root.name, "state"), ignore_errors=True)
+            # The Linux console answers nothing graphic; its arrows are CSI keys.
+            t = test_terminal.Terminal(environment=self.environment, terminal_type="linux")
+            self.addCleanup(lambda: t.close() if t.process.poll() is None else None)
+            t.send(server.url + "\tjosé\tSynthetic!123\n")
+            try:
+                self.helper.wait(t, "Conversar em #geral")
+                self.assert_light_without_normal(t, "\x1b[A", "\x1b[B")
+            finally:
+                self.assertTrue(t.close())
+
+    def test_graphics_terminal_keeps_normal_in_settings(self):
+        self.seed("normal")
+        with self.helper.serve(media.MediaTerminal.images["png"], "image/png") as server:
+            shutil.rmtree(Path(self.root.name, "state"), ignore_errors=True)
+            t = self.helper.open(server, environment=self.environment)
+            try:
+                screen = self.mode_list(t)
+                self.assertIn("(*) Normal", screen)
+                self.assertIn("( ) Light", screen)
+            finally:
+                self.assertTrue(t.close())
+
     def test_light_idle_worker_releases_codecs_and_restarts_for_modal(self):
         self.seed("light")
         with self.helper.serve(media.MediaTerminal.images["png"], "image/png") as server:
@@ -801,7 +1095,7 @@ class AppModes(unittest.TestCase):
                 def red_cells():
                     return any(
                         "ff0000" in (t.screen.buffer[y][x].fg, t.screen.buffer[y][x].bg)
-                        for y in range(8, 16)
+                        for y in range(7, 15)
                         for x in range(32, 75)
                     )
 
@@ -813,7 +1107,7 @@ class AppModes(unittest.TestCase):
                 self.assertTrue(red_cells())
                 self.assertEqual(self.children(t), [])
                 t.send("\x1b")
-                t.send("\x0b\n")
+                t.send("\ue00a\n")
                 self.helper.wait(t, "[Info]")
                 self.wait(t, lambda: bool(self.children(t)))
                 self.assertEqual(sum("/attachments/" in r[1] for r in server.requests), requests)
@@ -826,7 +1120,7 @@ class AppModes(unittest.TestCase):
             t = self.open(server)
             try:
                 self.helper.wait(t, "Fixture")
-                t.send("rascunho do vídeo\x1b\x0b\n")
+                t.send("rascunho do vídeo\x1b\ue00a\n")
                 self.helper.wait(t, "Reproduzindo")
                 self.assertEqual(t.stream.frames, [])
                 self.assertTrue(
@@ -868,26 +1162,186 @@ class AppModes(unittest.TestCase):
                 self.assertEqual(
                     json.loads(self.config.read_text(encoding="utf-8"))["app_mode"], "light"
                 )
-                self.assertNotIn(b"\x1b_G", restarted.output)
+                # Light only asks whether Kitty graphics exist, to know if
+                # Normal is available; it never transmits an image.
+                commands = re.findall(rb"\x1b_G([^;\x1b]*)", bytes(restarted.output))
+                self.assertTrue(all(b",a=q," in c for c in commands), commands)
             finally:
                 self.assertTrue(restarted.close())
+
+    def test_audio_settings_save_cancel_and_small_terminal(self):
+        self.seed("ultralight")
+        with self.helper.serve(media.MediaTerminal.images["png"], "image/png") as server:
+            t = self.open(server)
+            try:
+                if not test_terminal.voice_supported(t):
+                    self.skipTest("Build without the GStreamer WebRTC stack.")
+                t.send("draft audio settings\x13")
+                self.helper.wait(t, "Configurações")
+                self.helper.wait(t, "Perfil")
+                row = next(
+                    y
+                    for y, line in enumerate(t.screen.display)
+                    if "Perfil" in line and "Áudio" in line
+                )
+                self.assertIn("Aparência", t.screen.display[row])
+                self.assertIn("Acessibilidade", t.screen.display[row])
+                self.assertIn("Atalhos", t.screen.display[row])
+                t.click(row, t.screen.display[row].index("Áudio"))
+                self.helper.wait(t, "Entrada:")
+                self.helper.wait(t, "Atualizar dispositivos")
+                for text in (
+                    "Entrada:",
+                    "Saída:",
+                    "Volume do microfone: < 100% >",
+                    "Volume da chamada: < 100% >",
+                    "teste do microfone",
+                    "Pressionar para falar: < Desativado >",
+                    "Tecla para falar:",
+                ):
+                    self.assertIn(text, "\n".join(t.screen.display))
+                t.send("\t\x1bOB\x1bOB\x1bOD")
+                self.helper.wait(t, "Volume do microfone: < 95% >")
+                t.send("\x1bOB\x1bOD")
+                self.helper.wait(t, "Volume da chamada: < 95% >")
+                t.send("\x1bOB\x1bOB\n")
+                self.helper.wait(t, "Pressionar para falar: < Ativado >")
+                t.resize(22, 44)
+                self.helper.wait(t, "Configurações")
+                t.send("\t\n")
+                self.wait(
+                    t,
+                    lambda: (
+                        json.loads(self.config.read_text())
+                        .get("audio", {})
+                        .get("push_to_talk", {})
+                        .get("enabled")
+                    ),
+                )
+                saved = json.loads(self.config.read_text())
+                self.assertEqual(saved["audio"]["microphone_volume"], 95)
+                self.assertEqual(saved["audio"]["output_volume"], 95)
+                t.resize(24, 80)
+                t.send("\x13\x1bOC\x1bOC\x1bOC\t\x1bOB\x1bOB\x1bOD\x1b")
+                self.helper.wait(t, "draft audio settings")
+                self.assertEqual(json.loads(self.config.read_text())["audio"], saved["audio"])
+                self.assert_no_media_libs(t)
+            finally:
+                self.assertTrue(t.close())
+
+    def test_audio_push_to_talk_captures_keyboard_and_mouse(self):
+        self.seed("ultralight")
+        with self.helper.serve(media.MediaTerminal.images["png"], "image/png") as server:
+            t = self.open(server)
+            try:
+                if not test_terminal.voice_supported(t):
+                    self.skipTest("Build without the GStreamer WebRTC stack.")
+                t.send("\x13")
+                self.helper.wait(t, "Configurações")
+                row = next(
+                    y
+                    for y, line in enumerate(t.screen.display)
+                    if "Perfil" in line and "Áudio" in line
+                )
+                t.click(row, t.screen.display[row].index("Áudio"))
+                self.helper.wait(t, "Tecla para falar:")
+                t.send("\t" + "\x1bOB" * 6)
+                self.helper.wait(t, "Enter captura qualquer combinação")
+                t.send("\n")
+                self.helper.wait(t, "pressione uma combinação")
+                # Kitty reports Ctrl/Alt alone as private-use characters; they
+                # must not become a binding or end the capture.
+                t.send(
+                    "\x1b[57442;5u\x1b[57442;5:3u"  # left Ctrl press/release
+                    "\x1b[57443;3u\x1b[57443;3:3u"  # left Alt press/release
+                )
+                t.send("\x1b[121;5u")
+                self.helper.wait(t, "Tecla para falar: < Ctrl+Y >")
+                self.helper.wait(t, "Enter captura qualquer combinação")
+                t.send("\n")
+                self.helper.wait(t, "pressione uma combinação")
+                # The terminal reports the release after the capture ends. An
+                # unmapped legacy event report must not close the modal.
+                t.send("\x1b[109;6u\x1b[109;6:3u\x1b[1;5:3A")
+                self.helper.wait(t, "Tecla para falar: < Ctrl+Shift+M >")
+                t.send("\x1bOB")
+                self.helper.wait(t, "←/→ ajusta; Enter alterna.")
+                t.send("\x1bOA")
+                self.helper.wait(t, "Enter captura qualquer combinação")
+                t.send("\n")
+                self.helper.wait(t, "pressione uma combinação")
+                t.send("\x1b[<64;10;5M")
+                self.helper.wait(t, "Tecla para falar: < Mouse 4 >")
+                t.send("\n")
+                self.helper.wait(t, "pressione uma combinação")
+                t.send("\x1b[<65;10;5M")
+                self.helper.wait(t, "Tecla para falar: < Mouse 5 >")
+                t.send("\n")
+                self.helper.wait(t, "pressione uma combinação")
+                t.send("\x1b")
+                self.helper.wait(t, "Enter captura qualquer combinação")
+                self.assertIn("Tecla para falar: < Mouse 5 >", "\n".join(t.screen.display))
+                self.assertIn("Configurações", "\n".join(t.screen.display))
+                t.send("\t\n")
+                self.wait(
+                    t,
+                    lambda: (
+                        json.loads(self.config.read_text())
+                        .get("audio", {})
+                        .get("push_to_talk", {})
+                        .get("key")
+                        == "mouse5"
+                    ),
+                )
+            finally:
+                self.assertTrue(t.close())
+
+    def test_sidebar_name_and_controls_use_separate_rows(self):
+        self.seed("normal")
+        with self.helper.serve(media.MediaTerminal.images["png"], "image/png") as server:
+            t = self.open(server)
+            try:
+                self.wait(
+                    t,
+                    lambda: (
+                        any("+ Adicionar" in line for line in t.screen.display)
+                        and any("josé" in line for line in t.screen.display)
+                    ),
+                )
+                header = next(y for y, line in enumerate(t.screen.display) if "+ Adicionar" in line)
+                self.assertNotIn(
+                    "josé",
+                    t.screen.display[header],
+                    "The header must not repeat the signed-in name",
+                )
+                name = next(y for y, line in enumerate(t.screen.display) if "josé" in line)
+                self.assertGreater(name, header)
+                self.assertNotIn("⚙", t.screen.display[name])
+                controls = t.screen.display[name + 1]
+                self.assertIn("⚙", controls)
+                if "♪" in controls:
+                    self.assertLess(controls.index("♪"), controls.index("⚙"))
+                    self.assertLess(controls.index("●"), controls.index("⚙"))
+            finally:
+                self.assertTrue(t.close())
 
     def test_gear_cancel_placeholders_and_legacy_migration(self):
         self.seed("normal", version=1)
         with self.helper.serve(media.MediaTerminal.images["png"], "image/png") as server:
             t = self.open(server)
             try:
-                t.click(19, 21)
+                row = next(y for y, line in enumerate(t.screen.display) if "⚙" in line)
+                t.click(row, t.screen.display[row].index("⚙"))
                 self.helper.wait(t, "Configurações")
-                t.send("\x1bOC")
-                self.helper.wait(t, "Em breve")
+                t.send("\x1bOC" * 4)
+                self.helper.wait(t, "Contraste: < Padrão >")
                 t.resize(22, 44)
                 self.helper.wait(t, "Configurações")
                 t.send("\x1b")
                 self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["version"], 1)
                 t.resize(24, 80)
                 self.choose(t, "ultralight")
-                self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["version"], 6)
+                self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["version"], 18)
             finally:
                 self.assertTrue(t.close())
 

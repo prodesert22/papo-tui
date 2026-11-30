@@ -1,18 +1,23 @@
 """Distribution invariants: reject incomplete releases, unsafe archives and bad locks."""
 
+from contextlib import redirect_stdout
 import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path, PureWindowsPath
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import urllib.error
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "dist"))
@@ -26,6 +31,90 @@ spec.loader.exec_module(flatpak)
 
 
 class DistributionTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux ELF runtime bundling")
+    def test_runtime_bundle_installs_once_with_and_without_destdir(self):
+        for tool in ("cmake", "cc", "objdump", "patchelf"):
+            if not shutil.which(tool):
+                self.skipTest(f"Runtime bundle fixture requires {tool}")
+        with tempfile.TemporaryDirectory(prefix="papo bundle staging ") as directory:
+            root = Path(directory)
+            source, build = root / "source", root / "build"
+            source.mkdir()
+            (source / "runtime.c").write_text("int bundle_value(void) { return 7; }\n")
+            (source / "main.c").write_text(
+                "int bundle_value(void);\nint main(void) { return bundle_value() != 7; }\n"
+            )
+            (source / "module.c").write_text(
+                "int bundle_value(void);\nint module_value(void) { return bundle_value(); }\n"
+            )
+            (source / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.21)\n"
+                "project(bundle_fixture C)\n"
+                "set(CMAKE_INSTALL_LIBDIR lib)\n"
+                "set(CMAKE_INSTALL_BINDIR bin)\n"
+                "set(CMAKE_INSTALL_DATADIR share)\n"
+                'set(CMAKE_INSTALL_RPATH "$ORIGIN/../lib/papo-tui")\n'
+                "add_library(papo_bundle_fixture SHARED runtime.c)\n"
+                "set_target_properties(papo_bundle_fixture PROPERTIES VERSION 1.0 SOVERSION 1)\n"
+                "foreach(target papo-tui papo-media-worker)\n"
+                "  add_executable(${target} main.c)\n"
+                "  target_link_libraries(${target} PRIVATE papo_bundle_fixture)\n"
+                "  install(TARGETS ${target} RUNTIME DESTINATION bin)\n"
+                "endforeach()\n"
+                "foreach(target papo_image_codec papo_video_player papo_sound_player)\n"
+                "  add_library(${target} MODULE module.c)\n"
+                "  target_link_libraries(${target} PRIVATE papo_bundle_fixture)\n"
+                "endforeach()\n"
+                'set(PAPO_RUNTIME_SEARCH_DIRS "\\"${CMAKE_BINARY_DIR}\\"")\n'
+                f'configure_file("{ROOT.as_posix()}/cmake/BundleRuntime.cmake.in" '
+                '"${CMAKE_BINARY_DIR}/BundleRuntime.in" @ONLY)\n'
+                'file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/BundleRuntime.cmake" '
+                'INPUT "${CMAKE_BINARY_DIR}/BundleRuntime.in")\n'
+                'install(SCRIPT "${CMAKE_BINARY_DIR}/BundleRuntime.cmake")\n'
+            )
+            subprocess.run(
+                ["cmake", "-S", str(source), "-B", str(build)], check=True, capture_output=True
+            )
+            subprocess.run(["cmake", "--build", str(build)], check=True, capture_output=True)
+            for staged in (False, True):
+                with self.subTest(destdir=staged):
+                    stage = root / ("destdir" if staged else "standalone")
+                    prefix = "/usr" if staged else str(stage)
+                    environment = dict(os.environ)
+                    environment.pop("DESTDIR", None)
+                    environment.pop("LD_LIBRARY_PATH", None)
+                    if staged:
+                        environment["DESTDIR"] = str(stage)
+                    subprocess.run(
+                        ["cmake", "--install", str(build), "--prefix", prefix],
+                        env=environment,
+                        check=True,
+                        capture_output=True,
+                    )
+                    installed = stage / "usr" if staged else stage
+                    library = installed / "lib/papo-tui/libpapo_bundle_fixture.so.1.0"
+                    self.assertEqual(list(stage.rglob(library.name)), [library])
+                    self.assertEqual(
+                        subprocess.check_output(
+                            ["patchelf", "--print-rpath", str(library)], text=True
+                        ).strip(),
+                        "$ORIGIN",
+                    )
+                    self.assertTrue((library.parent / "libpapo_bundle_fixture.so.1").is_symlink())
+                    records = json.loads(
+                        (installed / "share/doc/papo-tui/runtime-libraries.json").read_text()
+                    )
+                    record = next(
+                        item
+                        for item in records
+                        if Path(item["source"]).resolve().name == library.name
+                    )
+                    self.assertEqual(
+                        record["sha256"],
+                        hashlib.sha256(Path(record["source"]).read_bytes()).hexdigest(),
+                    )
+                    subprocess.run([str(installed / "bin/papo-tui")], env=environment, check=True)
+
     def test_checksums_and_unique_sources(self):
         lock = json.loads((ROOT / "dist/dependencies.json").read_text(encoding="utf-8"))
         self.assertEqual(len(lock["sources"]), len({x["name"] for x in lock["sources"]}))
@@ -49,6 +138,8 @@ class DistributionTests(unittest.TestCase):
         self.assertIn("--with-shared", module["config-opts"])
         self.assertNotIn("--enable-term-driver", module["config-opts"])
         self.assertNotIn("--disable-home-terminfo", module["config-opts"])
+        # Windows packages ship terminfo in hex directories (78/xterm-256color).
+        self.assertIn("--disable-mixed-case", bootstrap.ncurses_options("C:/deps", windows=True))
 
     def test_flatpak_uses_locked_sources_and_restricted_permissions(self):
         manifest = flatpak.manifest({"path": "/tmp/source.tar.gz"}, "a" * 64)
@@ -61,10 +152,24 @@ class DistributionTests(unittest.TestCase):
         self.assertIn("--disable-gpl", ffmpeg["config-opts"])
         self.assertIn("--disable-nonfree", ffmpeg["config-opts"])
         self.assertIn("--enable-vaapi", ffmpeg["config-opts"])
+        self.assertEqual(
+            ffmpeg["config-opts"].count("--disable-protocols"), 1, "only listed protocols are built"
+        )
+        protocols = next(x for x in ffmpeg["config-opts"] if x.startswith("--enable-protocol="))
+        # The player reads files, and HTTP only from its loopback relay of a video still being
+        # downloaded; nothing else reaches the network.
+        self.assertEqual(
+            set(protocols.split("=", 1)[1].split(",")) & {"http", "tcp", "https", "tls", "udp"},
+            {"http", "tcp"},
+        )
         mpv = next(x for x in manifest["modules"] if x["name"] == "mpv")
         self.assertIn("-Dvaapi=enabled", mpv["config-opts"])
         self.assertIn("-Dvaapi-drm=enabled", mpv["config-opts"])
         self.assertIn("--device=dri", manifest["finish-args"])
+        self.assertLess(
+            [x["name"] for x in manifest["modules"]].index("libdisplay-info"),
+            [x["name"] for x in manifest["modules"]].index("mpv"),
+        )
         libplacebo = next(x for x in manifest["modules"] if x["name"] == "libplacebo")
         self.assertEqual(
             libplacebo["build-options"]["env"]["PYTHONPATH"],
@@ -141,6 +246,30 @@ class DistributionTests(unittest.TestCase):
             self.assertIn("-Dd3d-hwaccel=enabled", setup)
             self.assertIn("--prefix=C:/Users/Pedro/Documents/papo-tui/build/release-deps", setup)
 
+    def test_static_libvpx_links_with_its_thread_libraries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory) / "prefix with spaces"
+            pc = prefix / "lib/pkgconfig"
+            pc.mkdir(parents=True)
+            (pc / "vpx.pc").write_text(
+                "prefix=/usr\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n"
+                "Name: vpx\nDescription: synthetic libvpx metadata\nVersion: 1.17.0\n"
+                "Libs: -L${libdir} -lvpx -lm\nLibs.private: -lm -lpthread\n"
+                "Cflags: -I${includedir}\n"
+            )
+            bootstrap.link_vpx_threads(prefix)
+            # Cached prefixes pass through the same change again.
+            bootstrap.link_vpx_threads(prefix)
+            flags = shlex.split(
+                subprocess.check_output(
+                    ["pkg-config", "--libs", "vpx"], env={"PKG_CONFIG_LIBDIR": str(pc)}, text=True
+                )
+            )
+            # Without --static, as the GStreamer plugin's build asks.
+            self.assertEqual(flags.count("-lpthread"), 1)
+            self.assertEqual(flags.count("-lm"), 1)
+            self.assertIn("-lvpx", flags)
+
     def test_ncurses_pkg_config_uses_native_relocatable_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             prefix = Path(directory) / "prefix with spaces"
@@ -166,6 +295,40 @@ class DistributionTests(unittest.TestCase):
                 self.assertIn("-I" + str(prefix / "include"), flags)
                 self.assertIn("-L" + str(prefix / "lib"), flags)
                 self.assertNotIn("/d/cache/deps", (pc / (name + ".pc")).read_text(encoding="utf-8"))
+
+    def test_the_build_without_voice_defines_everything_the_voice_header_declares(self):
+        # The Termux package is built without voice calls, which no CI job is: a function the
+        # interface calls and that build lacks shows only when that package is linked.
+        header = (ROOT / "src/net/voice/client.h").read_text(encoding="utf-8")
+        stub = (ROOT / "src/net/voice/stub.c").read_text(encoding="utf-8")
+        declared = set(re.findall(r"\b(voice_[a-z_0-9]+)\s*\(", header))
+        defined = set(
+            re.findall(
+                r"^[A-Za-z_][A-Za-z_0-9 \*]*?\b(voice_[a-z_0-9]+)\s*\([^;{]*\)\s*\{", stub, re.M
+            )
+        )
+        self.assertGreater(len(declared), 40)
+        self.assertEqual(sorted(declared - defined), [])
+
+    def test_termux_recipe_bundles_unicode_segmentation_library(self):
+        recipe = (ROOT / "dist/termux/build.sh").read_text(encoding="utf-8")
+        depends = re.search(r'TERMUX_PKG_DEPENDS="([^"]*)"', recipe)
+        self.assertIsNotNone(depends)
+        packages = [name.strip() for name in depends.group(1).split(",")]
+        self.assertTrue(packages)
+        self.assertEqual(len(packages), len(set(packages)))
+        # Termux does not publish the Unicode segmentation library on every
+        # repository, so the package must not depend on it.
+        self.assertNotIn("libunibreak", packages)
+        # The library is built from the locked source and linked statically.
+        self.assertIn("dist/dependencies.json", recipe)
+        self.assertIn("--disable-shared", recipe)
+        self.assertIn("--enable-static", recipe)
+        self.assertIn("CMAKE_FIND_ROOT_PATH", recipe)
+        lock = json.loads((ROOT / "dist/dependencies.json").read_text(encoding="utf-8"))
+        entry = next(item for item in lock["sources"] if item["name"] == "libunibreak")
+        self.assertRegex(entry["sha256"], r"^[a-f0-9]{64}$")
+        self.assertTrue(entry["url"].startswith("https://"))
 
     def test_archive_rejects_traversal_and_external_symlinks(self):
         for name, link in [
@@ -193,10 +356,36 @@ class DistributionTests(unittest.TestCase):
             original.write_bytes(b"upstream")
             target = root / "target"
             target.write_bytes(b"existing")
-            with self.assertRaises(RuntimeError):
-                bootstrap.download(original.as_uri(), "0" * 64, target)
+            with patch.object(bootstrap, "RETRY_SECONDS", (0, 0)), redirect_stdout(io.StringIO()):
+                with self.assertRaises(RuntimeError):
+                    bootstrap.download(original.as_uri(), "0" * 64, target)
             self.assertEqual(target.read_bytes(), b"existing")
             self.assertFalse((root / "target.part").exists())
+
+    def test_download_survives_a_mirror_that_fails_before_it_answers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = root / "original"
+            original.write_bytes(b"upstream")
+            digest = hashlib.sha256(b"upstream").hexdigest()
+            opened = urllib.request.urlopen
+            attempts = []
+
+            def flaky(url, timeout):
+                attempts.append(url)
+                if len(attempts) == 1:
+                    raise urllib.error.URLError("timed out")
+                return opened(url, timeout=timeout)
+
+            with (
+                patch.object(bootstrap, "RETRY_SECONDS", (0, 0)),
+                patch.object(bootstrap.urllib.request, "urlopen", flaky),
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                bootstrap.download(original.as_uri(), digest, root / "target")
+            self.assertEqual((root / "target").read_bytes(), b"upstream")
+            self.assertEqual(len(attempts), 2)
+            self.assertIn("Retrying target", output.getvalue())
 
     def test_dependency_kit_only_contains_declared_release_fonts(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -209,7 +398,7 @@ class DistributionTests(unittest.TestCase):
             (root / "dist/resources.json").write_text(
                 '{"files": [{"name": "NotoColorEmoji.ttf"}]}', encoding="utf-8"
             )
-            for name in ("bootstrap.py", "resources.py"):
+            for name in ("bootstrap.py", "resources.py", "voice_dependencies.py"):
                 (root / "dist" / name).write_text("# synthetic fixture", encoding="utf-8")
             with (
                 patch.object(package, "ROOT", root),
@@ -222,6 +411,7 @@ class DistributionTests(unittest.TestCase):
             with tarfile.open(archive) as source:
                 files = source.getnames()
                 self.assertIn("dependency-sources/font-resources/NotoColorEmoji.ttf", files)
+                self.assertIn("dependency-sources/dist/voice_dependencies.py", files)
                 self.assertFalse(any("test-fonts" in name for name in files))
 
     def test_source_archive_marks_container_checkout_safe(self):
@@ -240,16 +430,19 @@ class DistributionTests(unittest.TestCase):
             self.assertIn("dist/flatpak/build-dependencies.json", args)
 
     def test_semver_and_incomplete_assets_fail_closed(self):
-        match = re.search(
-            r"project\(\s*papo_tui\s+VERSION\s+([^\s)]+)",
-            (ROOT / "CMakeLists.txt").read_text(encoding="utf-8"),
-        )
-        self.assertIsNotNone(match)
-        version = match.group(1)
+        version = release.project_version()
         self.assertEqual(release.validate_tag("v" + version), version)
-        major, minor, patch = (int(part) for part in version.split("."))
+        major, minor, patch = (int(part) for part in version.partition("-")[0].split("."))
         wrong_version = f"v{major + 1}.{minor}.{patch}"
-        for tag in ("0.1.2", "v01.1.0", "v0.1", "v0.1.0-beta", wrong_version):
+        for tag in (
+            "0.1.2",
+            "v01.1.0",
+            "v0.1",
+            "v0.1.0-beta",
+            "v0.1.0-beta.0",
+            "v0.1.0-preview.1",
+            wrong_version,
+        ):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 release.validate_tag(tag)
         with tempfile.TemporaryDirectory() as directory:
@@ -290,7 +483,12 @@ class DistributionTests(unittest.TestCase):
             header = bytearray(64)
             header[:6] = b"\x7fELF\x02\x01"
             struct.pack_into("<H", header, 18, 62)
-            for path in (stage / "bin/papo-tui", modules / "image.so", modules / "video.so"):
+            for path in (
+                stage / "bin/papo-tui",
+                modules / "image.so",
+                modules / "video.so",
+                modules / "sound.so",
+            ):
                 path.write_bytes(header)
             with (
                 patch.object(package.subprocess, "check_output", return_value="papo-tui test\n"),
@@ -306,6 +504,102 @@ class DistributionTests(unittest.TestCase):
                 struct.pack_into("<H", header, 18, 62)
                 worker.write_bytes(header)
                 package.smoke(stage, "test", "x86_64")
+
+    def test_a_linux_package_takes_va_api_from_the_system_and_keeps_the_cards_plugin_apart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            libraries = stage / "lib/papo-tui"
+            plugins = stage / "bin/papo-backends/gstreamer-1.0"
+            (libraries / "fallback").mkdir(parents=True)
+            (plugins / "hardware").mkdir(parents=True)
+            with self.assertRaisesRegex(RuntimeError, "missing the graphics card's plugin"):
+                package.graphics_layout(stage)
+            (plugins / "hardware/libgstva.so").touch()
+            with self.assertRaisesRegex(RuntimeError, "missing the fallback libva.so.2"):
+                package.graphics_layout(stage)
+            (libraries / "fallback/libva.so.2").touch()
+            with self.assertRaisesRegex(RuntimeError, "missing the fallback libva-drm.so.2"):
+                package.graphics_layout(stage)
+            (libraries / "fallback/libva-drm.so.2").touch()
+            package.graphics_layout(stage)
+            # Beside the others, the build's copy would be found before the system's.
+            (libraries / "libva.so.2").touch()
+            with self.assertRaisesRegex(RuntimeError, "instead of the system's"):
+                package.graphics_layout(stage)
+            (libraries / "libva.so.2").unlink()
+            # Loaded with the others, the plugin would open the card in every call.
+            (plugins / "libgstva.so").touch()
+            with self.assertRaisesRegex(RuntimeError, "beside the ones loaded at once"):
+                package.graphics_layout(stage)
+            (plugins / "libgstva.so").unlink()
+            package.graphics_layout(stage)
+        # The packages that can say what they need name the library; the AppImage's launcher
+        # chooses between the system's and the fallback.
+        recipe = (ROOT / "dist/arch/PKGBUILD.in").read_text(encoding="utf-8")
+        self.assertRegex(recipe, r"depends=\(.*'libva'.*\)")
+        packaging = (ROOT / "cmake/Packaging.cmake").read_text(encoding="utf-8")
+        self.assertIn("libva2 (>= ${PAPO_LIBVA_VERSION}), libva-drm2", packaging)
+        self.assertIn("libva >= ${PAPO_LIBVA_VERSION}", packaging)
+        launcher = (ROOT / "dist/appimage/AppRun").read_text(encoding="utf-8")
+        self.assertIn("usr/lib/papo-tui/fallback", launcher)
+        self.assertIn("LD_LIBRARY_PATH", launcher)
+        # Flatpak builds the plugin against its runtime's library, which is the system's there.
+        self.assertIn("-Dva=enabled", bootstrap.voice_meson_options("gst-plugins-bad"))
+        self.assertNotIn(
+            "-Dva=enabled", bootstrap.voice_meson_options("gst-plugins-bad", windows=True)
+        )
+
+    def test_each_package_is_marked_with_a_channel_the_program_knows(self):
+        # The words written by the packaging script are the ones the program reads.
+        source = (ROOT / "src/platform/install.c").read_text(encoding="utf-8")
+        known = set(re.findall(r'\[INSTALL_[A-Z_]+\] = \{"([a-z-]+)"', source))
+        self.assertTrue(set(package.CHANNELS.values()) <= known, known)
+        # Flatpak and Termux are not made by this script.
+        self.assertEqual(known - set(package.CHANNELS.values()), {"flatpak", "termux"})
+        with tempfile.TemporaryDirectory(prefix="papo-channel-") as directory:
+            stage = Path(directory)
+            marker = stage / "share/papo-tui/install-channel"
+            for (fmt, flavor), token in package.CHANNELS.items():
+                with self.subTest(fmt=fmt, flavor=flavor):
+                    self.assertEqual(package.mark_channel(stage, fmt, flavor or "ubuntu"), token)
+                    self.assertEqual(marker.read_text(encoding="ascii"), token + "\n")
+            # One stage makes several packages: a format without a word of its
+            # own must not inherit the previous one.
+            self.assertIsNone(package.mark_channel(stage, "deb", "linux"))
+            self.assertFalse(marker.exists())
+            self.assertIsNone(package.mark_channel(stage, "rpm", "ubuntu"))
+            self.assertFalse(marker.exists())
+
+    def test_portable_archive_is_one_marked_folder_named_after_the_version(self):
+        with tempfile.TemporaryDirectory(prefix="papo-tarball-") as directory:
+            root = Path(directory)
+            stage, output = root / "stage", root / "out"
+            (stage / "bin").mkdir(parents=True)
+            (stage / "lib/papo-tui").mkdir(parents=True)
+            output.mkdir()
+            (stage / "bin/papo-tui").write_bytes(b"program")
+            (stage / "bin/papo-tui").chmod(0o755)
+            (stage / "lib/papo-tui/libx.so.1").write_bytes(b"library")
+            (stage / "lib/papo-tui/libx.so").symlink_to("libx.so.1")
+            self.assertEqual(package.mark_channel(stage, "tarball", "ubuntu"), "tarball")
+            target = package.tarball(stage, output, "1.2.3-beta.4", "x86_64")
+            self.assertEqual(target.name, "papo-tui-1.2.3-beta.4-linux-x86_64.tar.gz")
+            with tarfile.open(target) as bundle:
+                members = {member.name: member for member in bundle.getmembers()}
+                # Everything is under the one folder an installed copy expects.
+                top = "papo-tui-1.2.3-beta.4"
+                self.assertTrue(all(name == top or name.startswith(top + "/") for name in members))
+                program = members[top + "/bin/papo-tui"]
+                self.assertTrue(program.isfile() and program.mode & 0o100)
+                self.assertEqual(
+                    bundle.extractfile(top + "/share/papo-tui/install-channel").read(),
+                    b"tarball\n",
+                )
+                link = members[top + "/lib/papo-tui/libx.so"]
+                self.assertTrue(link.issym() and link.linkname == "libx.so.1")
+                self.assertEqual(
+                    {(m.uid, m.gid, m.uname) for m in members.values()}, {(0, 0, "root")}
+                )
 
 
 if __name__ == "__main__":

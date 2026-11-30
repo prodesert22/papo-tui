@@ -21,7 +21,7 @@ class MessageInteractions(support.MessageInteractions):
             try:
                 self.resize(terminal, 32, 100)
                 self.wait(terminal, "Mensagem 0003")
-                terminal.send("Draft\x0b")
+                terminal.send("Draft\ue00a")
                 self.wait(terminal, "Foco: Seleção")
                 self.assertNotIn("Escolha uma mídia", self.screen(terminal))
                 self.assertNotIn("Nenhuma mídia", self.screen(terminal))
@@ -63,30 +63,32 @@ class MessageInteractions(support.MessageInteractions):
             try:
                 self.resize(terminal, 32, 100)
                 self.wait(terminal, "Mensagem 0060")
-                terminal.send("Preserved draft\x0bm")
+                terminal.send("Preserved draft\ue00am")
 
                 def check_position(message):
+                    # The message row stays within the menu's frame, from the
+                    # border above its first item to the one below its last.
+                    def rows_of(rows):
+                        def find(text):
+                            return next((i for i, line in enumerate(rows) if text in line), None)
+
+                        return find(message), find("Ver quem reagiu"), find("Excluir mensagem")
+
                     def positioned():
                         rows = terminal.screen.display
-                        message_row = next(
-                            (i for i, line in enumerate(rows) if message in line), None
-                        )
-                        menu_row = next(
-                            (i for i, line in enumerate(rows) if "Ver quem reagiu" in line), None
-                        )
+                        message_row, menu_row, last_row = rows_of(rows)
                         return (
-                            message_row is not None
-                            and menu_row is not None
-                            and abs(menu_row - message_row) <= 4
+                            None not in (message_row, menu_row, last_row)
+                            and menu_row - 1 <= message_row <= last_row + 1
                             and rows[menu_row].index("Ver quem reagiu")
                             > rows[message_row].index(message) + len(message)
                         )
 
                     self.settled(terminal, positioned)
                     rows = terminal.screen.display
-                    message_row = next(i for i, line in enumerate(rows) if message in line)
-                    menu_row = next(i for i, line in enumerate(rows) if "Ver quem reagiu" in line)
-                    self.assertLessEqual(abs(menu_row - message_row), 4, self.screen(terminal))
+                    message_row, menu_row, last_row = rows_of(rows)
+                    self.assertLessEqual(menu_row - 1, message_row, self.screen(terminal))
+                    self.assertLessEqual(message_row, last_row + 1, self.screen(terminal))
                     self.assertGreater(
                         rows[menu_row].index("Ver quem reagiu"),
                         rows[message_row].index(message) + len(message),
@@ -144,7 +146,7 @@ class MessageInteractions(support.MessageInteractions):
             try:
                 self.resize(terminal, 32, 100)
                 self.wait(terminal, "Mensagem 0002")
-                terminal.send("Preserved draft\x0b\x1bOAR")
+                terminal.send("Preserved draft\ue00a\x1bOAR")
                 self.wait(terminal, "Respondendo a")
                 self.wait(terminal, "Foco: Mensagem")
                 self.assertIn(
@@ -159,13 +161,38 @@ class MessageInteractions(support.MessageInteractions):
             finally:
                 self.assertTrue(terminal.close())
 
+    def test_end_moves_selection_to_newest_message_without_reloading(self):
+        with InteractionMock(count=60) as server:
+            terminal = self.open(server)
+            try:
+                self.resize(terminal, 32, 100)
+                self.wait(terminal, "Mensagem 0060")
+                terminal.send("" + "\x1bOA" * 30)
+                self.wait(terminal, "Mensagem 0030")
+                self.settled(terminal, lambda: "Mensagem 0060" not in self.screen(terminal))
+                reads = [r for r in server.requests if r[0] == "GET" and "/messages" in r[1]]
+                terminal.send("\x1bOF")
+                self.wait(terminal, "Mensagem 0060")
+                terminal.send("R")
+                self.wait(terminal, "Respondendo a")
+                self.assertIn(
+                    "Mensagem 0060",
+                    next(line for line in terminal.screen.display if "Respondendo a" in line),
+                )
+                # The loaded window already ends at the newest message.
+                self.assertEqual(
+                    [r for r in server.requests if r[0] == "GET" and "/messages" in r[1]], reads
+                )
+            finally:
+                self.assertTrue(terminal.close())
+
     def test_escape_cancels_reply_and_highlight_without_leaving_editor_or_losing_text(self):
         with InteractionMock(count=2) as server:
             terminal = self.open(server)
             try:
                 self.resize(terminal, 32, 100)
                 self.wait(terminal, "Mensagem 0002")
-                terminal.send("Preserved draft\x0b\x1bOAr")
+                terminal.send("Preserved draft\ue00a\x1bOAr")
                 self.wait(terminal, "Respondendo a")
                 border = next(
                     i
@@ -248,11 +275,13 @@ class MessageInteractions(support.MessageInteractions):
     def test_old_original_is_resolved_automatically_without_scrolling(self):
         with InteractionMock(count=320) as server:
             server.messages[0]["content"] = "Original muito antiga"
+            # Written by someone with no message in the loaded window.
+            server.messages[0]["author_id"] = uuid(29)
             server.messages[-1]["reply_to"] = server.messages[0]["id"]
             terminal = self.open(server)
             try:
                 self.wait(terminal, "Mensagem 0320")
-                self.wait(terminal, "Original muito antiga")
+                self.wait(terminal, f"↰ Autor {uuid(29)[-1]}: Original muito antiga")
                 self.assertIn("Mensagem 0320", self.screen(terminal))
                 pages = [r for r in server.requests if r[0] == "GET" and "last_id=" in r[1]]
                 self.assertGreaterEqual(len(pages), 3)
@@ -314,8 +343,22 @@ class MessageInteractions(support.MessageInteractions):
                 self.click(terminal, "[☕ 2]")
                 self.wait(terminal, "[☕ 3]")
                 self.settled(terminal, lambda: len(server.reaction_calls) == 1)
-                # Allow the authoritative history recovery to finish before the next gesture.
-                terminal.read(1.0)
+                # A reaction reloads the history, and a new one is refused until that ends:
+                # wait for the reload's read to reach the server, then for its redraw.
+                reacted = next(
+                    i
+                    for i, r in enumerate(server.requests)
+                    if r[0] == "POST" and "/reactions" in r[1]
+                )
+                self.settled(
+                    terminal,
+                    lambda: any(
+                        r[0] == "GET" and r[1].split("?")[0].endswith("/messages")
+                        for r in server.requests[reacted:]
+                    ),
+                    seconds=8,
+                )
+                terminal.read(0.5)
                 self.click(terminal, "[☕ 3]")
                 self.wait(terminal, "[☕ 2]")
                 self.settled(terminal, lambda: len(server.reaction_calls) == 2)
@@ -330,7 +373,7 @@ class MessageInteractions(support.MessageInteractions):
             try:
                 terminal.send("Preserved draft")
                 self.wait(terminal, "Mensagem 0001")
-                terminal.send("\x0be")
+                terminal.send("\ue00ae")
                 self.wait(terminal, "Reagir · Esc voltar")
                 self.wait(terminal, "Unicode")
                 terminal.send("grinning\x1bOB\x1bOB\n")
@@ -426,7 +469,7 @@ class MessageInteractions(support.MessageInteractions):
             terminal = self.open(server)
             try:
                 self.wait(terminal, "Mensagem 0001")
-                terminal.send("\x0bE")
+                terminal.send("\ue00aE")
                 self.wait(terminal, "Quem reagiu")
                 self.wait(terminal, "Autor")
                 terminal.send("\x1bOC" + "\x1b[6~" * 14)
@@ -483,7 +526,7 @@ class MessageInteractions(support.MessageInteractions):
             try:
                 self.resize(terminal, 32, 100)
                 self.wait(terminal, "Mensagem 0001")
-                terminal.send("Preserved draft\x0bE")
+                terminal.send("Preserved draft\ue00aE")
                 self.wait(terminal, "Pessoa 0334")
                 self.wait(terminal, "Fim da lista")
 
@@ -592,7 +635,7 @@ class MessageInteractions(support.MessageInteractions):
             terminal = self.open(server)
             try:
                 self.wait(terminal, "Mensagem 0001")
-                terminal.send("\x0bE")
+                terminal.send("\ue00aE")
                 self.wait(terminal, "Falha ao listar")
                 terminal.read(0.4)
 
@@ -616,7 +659,7 @@ class MessageInteractions(support.MessageInteractions):
             terminal = self.open(server)
             try:
                 self.wait(terminal, "Mensagem 0001")
-                terminal.send("\x0bE")
+                terminal.send("\ue00aE")
                 self.wait(terminal, "Autor e")
                 self.wait(terminal, "Fim da lista")
                 self.assertIn("☀ 1", self.screen(terminal))
@@ -638,7 +681,7 @@ class MessageInteractions(support.MessageInteractions):
             terminal = self.open(server)
             try:
                 self.wait(terminal, "Mensagem 0001")
-                terminal.send("\x0bE")
+                terminal.send("\ue00aE")
                 self.wait(terminal, "Role para carregar mais")
                 terminal.send("\x1bOB\n")
                 self.wait(terminal, "Autor e")

@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 import tempfile
 import zipfile
@@ -100,8 +101,8 @@ def smoke(stage, version, architecture):
             stdout=subprocess.DEVNULL,
         )
     modules = list((binary.parent / "papo-backends").glob("*"))
-    if len([p for p in modules if p.suffix in (".dll", ".so")]) != 2:
-        raise RuntimeError("Installation is missing image/video modules")
+    if len([p for p in modules if p.suffix in (".dll", ".so")]) != 3:
+        raise RuntimeError("Installation is missing image/video/sound modules")
     for module in modules:
         if module.suffix in (".dll", ".so") and binary_arch(module) != architecture:
             raise RuntimeError("Backend architecture mismatch")
@@ -114,6 +115,30 @@ def smoke(stage, version, architecture):
         raise RuntimeError("Installation is missing the media helper")
     if binary_arch(worker) != architecture:
         raise RuntimeError("Media helper architecture mismatch")
+
+
+def graphics_layout(stage):
+    """A Linux package takes VA-API's library from the system and keeps the card's plugin apart.
+
+    The system's library is the one that opens the system's graphics drivers, so none may sit
+    beside the bundled libraries, where it would be found first; the copies are a fallback a
+    launcher may put on the library path. The plugin is loaded by the program, when a card may
+    be used, from a directory the others are not in.
+    """
+    libraries = [d for d in (stage / "lib/papo-tui", stage / "lib64/papo-tui") if d.is_dir()]
+    plugins = stage / "bin/papo-backends/gstreamer-1.0"
+    if not libraries or not (plugins / "hardware/libgstva.so").is_file():
+        raise RuntimeError("Installation is missing the graphics card's plugin")
+    if (plugins / "libgstva.so").exists():
+        raise RuntimeError("The graphics card's plugin is beside the ones loaded at once")
+    for directory in libraries:
+        if list(directory.glob("libva*.so*")):
+            raise RuntimeError(
+                "VA-API's library is beside the bundled ones instead of the system's"
+            )
+        for name in ("libva.so.2", "libva-drm.so.2"):
+            if not (directory / "fallback" / name).exists():
+                raise RuntimeError("Installation is missing the fallback " + name)
 
 
 def source_archive(output, version):
@@ -213,6 +238,7 @@ def dependency_sources(output, version, architecture, flavor, prefix, cache, sta
         shutil.copy2(ROOT / "dist/dependencies.json", kit / "dist/dependencies.json")
         shutil.copy2(ROOT / "dist/resources.json", kit / "dist/resources.json")
         shutil.copy2(ROOT / "dist/resources.py", kit / "dist/resources.py")
+        shutil.copy2(ROOT / "dist/voice_dependencies.py", kit / "dist/voice_dependencies.py")
         shutil.copytree(ROOT / "dist/patches", kit / "dist/patches")
         resources = ROOT / "build/resources"
         if resources.is_dir():
@@ -242,6 +268,32 @@ def dependency_sources(output, version, architecture, flavor, prefix, cache, sta
     return target
 
 
+# The word each package carries so an installed copy knows which release file
+# replaces it; src/platform/install.c reads it and knows the same words.
+CHANNELS = {
+    ("deb", "ubuntu"): "deb-ubuntu",
+    ("deb", "debian"): "deb-debian",
+    ("rpm", "fedora"): "rpm-fedora",
+    ("arch", None): "arch",
+    ("appimage", None): "appimage",
+    ("tarball", None): "tarball",
+    ("installer", None): "windows-installer",
+    ("zip", None): "windows-zip",
+}
+
+
+def mark_channel(stage, fmt, flavor):
+    """Writes the channel of the package about to be made from stage, or removes it."""
+    token = CHANNELS.get((fmt, flavor if fmt in ("deb", "rpm") else None))
+    marker = stage / "share" / "papo-tui" / "install-channel"
+    if token is None:
+        marker.unlink(missing_ok=True)
+        return None
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(token + "\n", encoding="ascii")
+    return token
+
+
 def appimage(stage, output, version, architecture, cache):
     appdir = stage.parent / "PapoTUI.AppDir"
     (appdir / "usr").mkdir(parents=True)
@@ -265,6 +317,30 @@ def appimage(stage, output, version, architecture, cache):
     return result
 
 
+def tarball(stage, output, version, architecture):
+    """The portable archive: the stage under one folder named after the version.
+
+    An installed copy that updates itself accepts only this shape: the folder
+    papo-tui-<version> with bin/papo-tui and the channel marker inside.
+    """
+    target = output / f"papo-tui-{version}-linux-{architecture}.tar.gz"
+
+    def owned_by_root(info):
+        info.uid = info.gid = 0
+        info.uname = info.gname = "root"
+        return info
+
+    with tarfile.open(target, "w:gz") as bundle:
+        bundle.add(stage, arcname=f"papo-tui-{version}", filter=owned_by_root)
+    return target
+
+
+def arch_version(version):
+    """pkgver for version: pacman forbids '-', and orders 0.6.0beta1 before 0.6.0."""
+    release, _, label = version.partition("-")
+    return release + label.replace(".", "")
+
+
 def arch_package(stage, output, version, architecture):
     work = stage.parent / "arch"
     work.mkdir()
@@ -273,7 +349,8 @@ def arch_package(stage, output, version, architecture):
         archive.add(stage, arcname="usr")
     digest = hashlib.sha256(payload.read_bytes()).hexdigest()
     recipe = (ROOT / "dist/arch/PKGBUILD.in").read_text()
-    for key, value in {"VERSION": version, "ARCH": architecture, "SHA256": digest}.items():
+    pkgver = arch_version(version)
+    for key, value in {"VERSION": pkgver, "ARCH": architecture, "SHA256": digest}.items():
         recipe = recipe.replace("@" + key + "@", value)
     (work / "PKGBUILD").write_text(recipe)
     configuration = work / "makepkg.conf"
@@ -292,7 +369,7 @@ def arch_package(stage, output, version, architecture):
         cwd=work,
         env=env,
     )
-    candidates = list(output.glob(f"papo-tui-{version}-1-{architecture}.pkg.tar.zst"))
+    candidates = list(output.glob(f"papo-tui-{pkgver}-1-{architecture}.pkg.tar.zst"))
     if len(candidates) != 1 or candidates[0].suffix != ".zst":
         raise RuntimeError("Expected one zstd Arch package")
     candidates[0].rename(output / f"papo-tui-{version}-arch-{architecture}.pkg.tar.zst")
@@ -321,7 +398,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--formats", required=True, help="deb,rpm,arch,appimage,zip,installer")
+    parser.add_argument(
+        "--formats", required=True, help="deb,rpm,arch,appimage,tarball,zip,installer"
+    )
     parser.add_argument("--arch", choices=["x86_64", "aarch64"], required=True)
     parser.add_argument("--flavor", default="linux")
     parser.add_argument("--dependency-prefix", type=Path, required=True)
@@ -335,17 +414,21 @@ def main():
     values = cmake_cache(build / "CMakeCache.txt")
     if values.get("PAPO_RELEASE_BUILD") != "ON":
         parser.error("Configure with PAPO_RELEASE_BUILD=ON")
-    version = values["CMAKE_PROJECT_VERSION"]
+    version = values.get("PAPO_PACKAGE_VERSION") or values["CMAKE_PROJECT_VERSION"]
     selected = set(args.formats.split(","))
-    if selected - {"deb", "rpm", "arch", "appimage", "zip", "installer"}:
+    if selected - {"deb", "rpm", "arch", "appimage", "tarball", "zip", "installer"}:
         parser.error("Unknown package format")
     with tempfile.TemporaryDirectory(prefix="packaging-", dir=build) as temporary:
         work = Path(temporary)
         stage = work / "stage"
         install(build, stage)
         smoke(stage, version, args.arch)
+        if sys.platform.startswith("linux"):
+            graphics_layout(stage)
         collect_licenses(stage, args.dependency_prefix.resolve())
         for fmt in sorted(selected):
+            # One stage makes several packages: each gets its own word.
+            mark_channel(stage, fmt, args.flavor)
             if fmt in ("deb", "rpm"):
                 destination = work / fmt
                 run(
@@ -371,6 +454,8 @@ def main():
                 appimage(stage, output, version, args.arch, cache)
             elif fmt == "arch":
                 arch_package(stage, output, version, args.arch)
+            elif fmt == "tarball":
+                tarball(stage, output, version, args.arch)
             elif fmt == "installer":
                 installer(stage, output, version, args.arch)
             else:

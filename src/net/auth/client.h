@@ -28,7 +28,14 @@ typedef enum {
     AUTH_API_MUTATION,
     AUTH_PERMISSION_SERVER,
     AUTH_PERMISSION_ROLES,
-    AUTH_PERMISSION_CHANNELS
+    AUTH_PERMISSION_CHANNELS,
+    /* Own password change: the reset flag, then the new password. */
+    AUTH_PASSWORD_PREPARE,
+    AUTH_PASSWORD_CHANGE,
+    /* Password reset from an administrative link, without a session. */
+    AUTH_PASSWORD_RESET,
+    /* A new password took effect; every session of the account has ended. */
+    AUTH_PASSWORD_UPDATED
 } auth_state;
 
 typedef enum {
@@ -36,8 +43,17 @@ typedef enum {
     AUTH_INPUT_URL,
     AUTH_INPUT_USERNAME,
     AUTH_INPUT_PASSWORD,
-    AUTH_INPUT_SERVER_PASSWORD
+    AUTH_INPUT_SERVER_PASSWORD,
+    AUTH_INPUT_RESET_LINK
 } auth_input_error;
+
+/* Outcome of the last own password change while the session remains. */
+typedef enum {
+    AUTH_PASSWORD_NONE,
+    AUTH_PASSWORD_PENDING,
+    AUTH_PASSWORD_REFUSED,
+    AUTH_PASSWORD_UNCONFIRMED
+} auth_password_outcome;
 
 typedef struct auth_client auth_client;
 typedef enum {
@@ -67,6 +83,9 @@ void auth_session_free(char **snapshot);
 bool auth_session_restore(auth_client *client, const char *snapshot, const char *expected_url,
                           bool allow_local_http);
 bool auth_session_rejected(const auth_client *client);
+/* True while the server reports that a session token of this account was
+ * reused and its other sessions were ended. The session itself stays valid. */
+bool auth_connection_violation(const auth_client *client);
 
 /* Owns a per-instance cookie share, REST request buffers and WS transport.
  * All calls run on one thread. Only one REST transfer is active per client. */
@@ -78,6 +97,25 @@ bool auth_start_with_policy(auth_client *client, const char *url, const char *us
                             const char *password, const char *server_password,
                             bool allow_local_http);
 /* Pure local validation: no transfer, cookie or session changes. */
+bool auth_validate_password(const char *password, char *message, size_t capacity);
+/* Extracts the token from a password-reset link (.../passwordchange/<token>) or
+ * a bare token. host receives the link's host, or "" for a bare token. Pure. */
+bool auth_reset_token(const char *input, char *token, size_t token_size, char *host,
+                      size_t host_size);
+/* POST /auth/password_reset without a session. Copies inputs, shares the
+ * global budget and is never replayed: the token is single-use. Success leaves
+ * AUTH_PASSWORD_UPDATED; it does not sign in. */
+bool auth_password_reset(auth_client *client, const char *url, const char *token,
+                         const char *password, bool allow_local_http);
+/* Own password change: POST /users/{me}/reset, then PUT /users/{me}/password,
+ * through the REST queue and global budget, never replayed. The server ends
+ * every session of the account, this one included, so success leaves
+ * AUTH_PASSWORD_UPDATED without a session. A failure keeps the session and
+ * reports through auth_password_outcome/auth_password_notice. */
+bool auth_change_password(auth_client *client, const char *password);
+auth_password_outcome auth_password_state(const auth_client *client);
+/* Sanitized Portuguese notice for the outcome; "" when there is none. */
+const char *auth_password_notice(const auth_client *client);
 bool auth_validate_registration(const char *username, const char *password, auth_input_error *field,
                                 char *message, size_t capacity);
 bool auth_register_with_policy(auth_client *client, const char *url, const char *username,
@@ -87,7 +125,16 @@ auth_input_error auth_error_input(const auth_client *client);
 /* A verified identity remains visible during proactive renewal, but is hidden
  * immediately during logout or 401 recovery. Cookies are never exposed. */
 bool auth_has_session(const auth_client *client);
+/* The session is kept, but its last validation could not reach the server;
+ * it is validated again automatically until the server answers. */
+bool auth_server_unreachable(const auth_client *client);
 const char *auth_user_id(const auth_client *client);
+/* The "settings.config" object of the last verified whoami, borrowed until the
+ * next poll; NULL without a session or before a whoami carried one. Unchecked
+ * remote JSON: read it through model/user_config. */
+const json_t *auth_user_settings(const auth_client *client);
+/* Changes whenever that copy changes, including when the identity is cleared. */
+uint64_t auth_user_settings_revision(const auth_client *client);
 const char *auth_instance_url(const auth_client *client);
 uint64_t auth_context_generation(const auth_client *client);
 /* One renewal at a time, sharing the existing REST queue and request budget. */
@@ -97,7 +144,7 @@ bool auth_refresh(auth_client *client);
  * bounded to one owned JSON value. Message mutations use a separate response slot and never replay.
  */
 bool auth_get_json(auth_client *client, const char *path);
-/* Copies a JSON mutation into the same queue/budget. Never replays, including
+/* Copies a JSON POST, PUT, PATCH or DELETE into the same queue/budget. Never replays, including
  * after 401. Consume through auth_take_response; status 0 / uncertain require
  * reconciliation before a manual retry. DELETE accepts a NULL body. */
 bool auth_mutate_json(auth_client *client, const char *method, const char *path,
@@ -115,6 +162,10 @@ bool auth_api_uncertain(const auth_client *client);
 /* Borrowed, instance/account-scoped policy; auth owns it until destruction. */
 permissions *auth_permissions(auth_client *client);
 void auth_permissions_refresh(auth_client *client);
+/* Reads the channel list again, for both the permissions and the conversation
+ * list that follows them. A channel event names one channel, while the change
+ * behind it can renumber the others or alter their access. */
+void auth_permissions_refresh_channels(auth_client *client);
 const char *auth_permissions_notice(const auth_client *client);
 /* Restricts a just-queued message mutation until HTTP admission. Copies only
  * authorization metadata; false cancels the unsent mutation safely. */
@@ -173,15 +224,24 @@ bool auth_server_public(const auth_client *client);
 /* Identifies a missing/rejected server password without parsing UI text. */
 bool auth_server_password_error(const auth_client *client);
 bool auth_logout(auth_client *client);
+/* How many explicit logouts were requested; never reset, so data kept for the
+ * signed-in account can be discarded even when the logout finishes at once. */
+uint64_t auth_logouts(const auth_client *client);
 void auth_poll(auth_client *client);
 void auth_cancel(auth_client *client);
 auth_state auth_get_state(const auth_client *client);
 bool auth_busy(const auth_client *client);
+/* A session renewal, through the identity check that follows it, is queued
+ * or in flight. The saved session stays withdrawn until it completes. */
+bool auth_renewing(const auth_client *client);
 const char *auth_message(const auth_client *client);
 const char *auth_username(const auth_client *client);
 const char *auth_server_name(const auth_client *client);
 /* WS is explicitly started after REST confirms the session. */
 bool auth_connect_ws(auth_client *client);
+/* Abort an uncertain realtime operation and recover through REST validation.
+ * Does not repeat mutations or rejoin voice calls. */
+void auth_recover_ws(auth_client *client);
 /* Enables automatic recovery only for the foreground context. Existing open
  * sockets still receive maintenance when inactive. No REST or WS I/O here. */
 void auth_realtime_active(auth_client *client, bool active);

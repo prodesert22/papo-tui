@@ -39,11 +39,16 @@ class MediaBackends(unittest.TestCase):
     def maps(self, terminal):
         maps = Path(f"/proc/{terminal.process.pid}/maps").read_text(encoding="utf-8")
         for task in Path(f"/proc/{terminal.process.pid}/task").iterdir():
-            for pid in (task / "children").read_text(encoding="utf-8").split():
+            # A thread or child that exits meanwhile answers ENOENT or ESRCH.
+            try:
+                pids = (task / "children").read_text(encoding="utf-8").split()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            for pid in pids:
                 try:
                     if b"papo-media-worker" in Path(f"/proc/{pid}/cmdline").read_bytes():
                         maps += Path(f"/proc/{pid}/maps").read_text(encoding="utf-8")
-                except FileNotFoundError:
+                except (FileNotFoundError, ProcessLookupError):
                     pass
         return maps
 
@@ -132,7 +137,7 @@ class MediaBackends(unittest.TestCase):
             try:
                 self.helper.wait_frames(terminal)
                 self.assertNotIn(VIDEO.name, self.maps(terminal))
-                terminal.send("Draft\x1b\x0b\n")
+                terminal.send("Draft\x1b\ue00a\n")
                 self.helper.wait_frames(terminal, 2)
                 maps = self.maps(terminal)
                 self.assertIn(VIDEO.name, maps)
@@ -163,7 +168,7 @@ class MediaBackends(unittest.TestCase):
                 server, protocol="kitty", environment={"LANG": selected, "LC_ALL": selected}
             )
             try:
-                terminal.send("Ação ç界\x1b\x0b\n")
+                terminal.send("Ação ç界\x1b\ue00a\n")
                 self.helper.wait_frames(terminal, 2)
                 self.helper.wait(terminal, "Reproduzindo")
                 terminal.send(" ")
@@ -184,7 +189,7 @@ class MediaBackends(unittest.TestCase):
                 self.bundle(tmp, source)
                 terminal = self.helper.open(server, protocol="kitty")
                 try:
-                    terminal.send("draft preserved\x1b\x0b\n")
+                    terminal.send("draft preserved\x1b\ue00a\n")
                     self.helper.wait(terminal, "Módulo de imagens ausente")
                     terminal.send("\x1b")
                     self.assertIn("draft preserved", "\n".join(terminal.screen.display))
@@ -202,7 +207,7 @@ class MediaBackends(unittest.TestCase):
                 self.bundle(tmp, video=source)
                 terminal = self.helper.open(server, protocol="kitty")
                 try:
-                    terminal.send("draft preserved\x1b\x0b\n")
+                    terminal.send("draft preserved\x1b\ue00a\n")
                     self.helper.wait(terminal, "Módulo de vídeo ausente")
                     terminal.send("\x1b")
                     self.assertIn("draft preserved", "\n".join(terminal.screen.display))

@@ -44,6 +44,48 @@ class Attachments(unittest.TestCase):
             finally:
                 self.assertTrue(terminal.close())
 
+    def test_the_path_field_shows_the_terminal_cursor(self):
+        with HistoryMock(count=0) as server:
+            terminal = self.open(server)
+            try:
+                terminal.send("\x0f")
+                self.wait(terminal, "Anexar arquivos")
+                terminal.send("\x03/tmp/abc")
+                self.wait(terminal, "/tmp/abc")
+                row = next(
+                    i for i, line in enumerate(terminal.screen.display) if "/tmp/abc" in line
+                )
+                column = terminal.screen.display[row].index("/tmp/abc") + len("/tmp/abc")
+                # The field has the focus when the picker opens: the caret follows the text.
+                self.assertEqual(terminal.wait_cursor(row, column), (row, column))
+                self.assertFalse(terminal.screen.cursor.hidden)
+            finally:
+                self.assertTrue(terminal.close())
+
+    def test_the_arrows_move_between_the_path_the_list_and_the_buttons(self):
+        with tempfile.TemporaryDirectory() as folder, HistoryMock(count=0) as server:
+            Path(folder, "a.txt").write_text("a")
+            Path(folder, "b.txt").write_text("b")
+            terminal = self.open(server)
+            try:
+                terminal.send("\x0f")
+                self.wait(terminal, "Anexar arquivos")
+                # Enter on a folder opens it with the focus on its list.
+                terminal.send("\x03" + folder + "\n")
+                self.wait(terminal, "b.txt")
+                # ↑ on the first entry goes back up to the path, ↓ down to the list.
+                terminal.send("\x1bOA" * 8)
+                terminal.read(0.3)
+                terminal.send("\x1bOB\x1bOF ")
+                self.wait(terminal, "[x] b.txt")
+                self.assertIn("[ ] a.txt", self.screen(terminal))
+                # ↓ past the last entry reaches the buttons, → the one that attaches.
+                terminal.send("\x1bOB\x1bOC\n")
+                self.wait(terminal, "b.txt 🗙]")
+                self.assertNotIn("a.txt 🗙]", self.screen(terminal))
+            finally:
+                self.assertTrue(terminal.close())
+
     def test_tab_visual_order_removal_confirmation_and_resize(self):
         with tempfile.TemporaryDirectory() as folder, HistoryMock(count=0) as server:
             first, second = Path(folder, "one.txt"), Path(folder, "two.txt")
@@ -239,6 +281,8 @@ class Attachments(unittest.TestCase):
             ("files", "\x16"),
             ("image", "\x16"),
             ("image", "\x1b[118;5u"),
+            # Terminals that own Ctrl+V (Windows Terminal) send an empty paste.
+            ("image", "\x1b[200~\x1b[201~"),
             ("text", "\x16"),
         ):
             with (

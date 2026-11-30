@@ -3,7 +3,8 @@ if(WIN32)
 else()
     set(PAPO_PLATFORM linux)
 endif()
-add_library(papo_platform src/platform/${PAPO_PLATFORM}/runtime.c)
+add_library(papo_platform src/platform/${PAPO_PLATFORM}/runtime.c src/platform/terminal_notify.c
+                          src/platform/install.c src/model/text/translation.c)
 target_include_directories(papo_platform PUBLIC src)
 target_link_libraries(papo_platform PUBLIC PkgConfig::GLIB)
 if(WIN32)
@@ -21,24 +22,44 @@ add_library(
     src/net/auth/session.c
     src/net/auth/transport.c
     src/net/auth/validation.c
+    src/net/auth/password.c
     src/model/permissions.c
+    src/model/user_config.c
     src/net/auth/permissions.c
     src/model/text/mentions.c
     src/model/assets/catalog.c
     src/net/http/download.c
+    src/net/http/public_request.c
+    src/net/update.c
+    src/net/signature.c
+    src/model/version.c
+    src/net/gif_search.c
     src/net/auth/session_time.c
     src/net/rate_limit.c
     src/net/realtime/websocket.c
     src/config/app_mode.c
+    src/config/hardware_acceleration.c
     src/config/player_volume.c
+    src/config/audio.c
+    src/config/key_binding.c
+    src/config/keymap.c
+    src/config/accessibility.c
     src/config/profiles.c
     src/platform/${PAPO_PLATFORM}/profiles_storage.c
     src/config/read_state.c
+    src/config/draft_state.c
+    src/config/view_state.c
+    src/config/channel_store.c
     src/config/channel_mutes.c
+    src/config/channel_notifications.c
     src/platform/${PAPO_PLATFORM}/read_storage.c
     src/model/conversation/discovery.c
     src/model/conversation/members.c
+    src/model/conversation/profile_edit.c
+    src/model/conversation/user_settings.c
+    src/model/conversation/server_admin.c
     src/model/conversation/directory.c
+    src/model/conversation/channel_order.c
     src/model/conversation/events.c
     src/model/conversation/history.c
     src/model/conversation/channel_settings.c
@@ -46,19 +67,44 @@ add_library(
     src/model/conversation/pagination.c
     src/model/notifications/inbox.c)
 target_include_directories(papo_auth PUBLIC src)
-target_link_libraries(papo_auth PUBLIC papo_platform PkgConfig::CURL PkgConfig::JANSSON
-                                       PkgConfig::GLIB PkgConfig::GIO)
+target_link_libraries(
+    papo_auth
+    PUBLIC papo_platform
+           PkgConfig::CURL
+           PkgConfig::CRYPTO
+           PkgConfig::JANSSON
+           PkgConfig::GLIB
+           PkgConfig::GIO
+           m)
+
+# Voice calls need the GStreamer WebRTC stack. Platforms without it build the inert stub instead, so
+# the rest of the program stays available.
+if(PAPO_VOICE)
+    target_sources(
+        papo_auth PRIVATE src/net/voice/audio.c src/net/voice/codec.c src/net/voice/video.c
+                          src/net/voice/share.c src/net/voice/sound.c src/net/voice/client.c)
+    target_link_libraries(papo_auth PUBLIC PkgConfig::GSTREAMER)
+    if(PULSE_FOUND)
+        target_sources(papo_auth PRIVATE src/platform/linux/system_audio.c
+                                         src/platform/linux/system_audio_rules.c)
+        target_link_libraries(papo_auth PRIVATE PkgConfig::PULSE)
+    else()
+        target_sources(papo_auth PRIVATE src/platform/system_audio_none.c)
+    endif()
+else()
+    target_sources(papo_auth PRIVATE src/net/voice/stub.c)
+endif()
 
 add_library(papo_outbox src/app/outbox.c)
 target_link_libraries(papo_outbox PUBLIC papo_auth PkgConfig::UNIBREAK)
 target_compile_options(papo_outbox PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 if(WIN32)
-    set(PAPO_SESSION_SOURCE src/platform/windows/session_store.c)
+    set(PAPO_SESSION_SOURCE src/platform/windows/session_slot.c)
 else()
-    set(PAPO_SESSION_SOURCE src/app/session_store.c)
+    set(PAPO_SESSION_SOURCE src/app/session_slot.c)
 endif()
-add_library(papo_sessions ${PAPO_SESSION_SOURCE})
+add_library(papo_sessions src/app/session_store.c ${PAPO_SESSION_SOURCE})
 target_link_libraries(papo_sessions PUBLIC papo_auth)
 target_compile_options(papo_sessions PRIVATE -Wall -Wextra -Wpedantic -Werror)
 if(WIN32)
@@ -83,26 +129,59 @@ target_compile_options(papo_desktop PRIVATE -Wall -Wextra -Wpedantic -Werror)
 if(PAPO_DESKTOP_NOTIFICATIONS AND GIO_FOUND)
     target_compile_definitions(papo_desktop PRIVATE HAVE_GIO)
     target_link_libraries(papo_desktop PRIVATE PkgConfig::GIO)
+    if(NOT WIN32)
+        # Raises the terminal when a notification is clicked; XCB adds X11.
+        target_sources(papo_desktop PRIVATE src/platform/linux/terminal_focus.c)
+        if(XCB_FOUND)
+            target_compile_definitions(papo_desktop PRIVATE HAVE_XCB)
+            target_link_libraries(papo_desktop PRIVATE PkgConfig::XCB)
+        endif()
+    endif()
 endif()
 
 add_library(
     papo_send_editor
     src/model/text/emoji_catalog.c
     src/ui/input/editor.c
+    src/ui/input/profile_commands.c
     src/ui/components/mention_popup.c
     src/ui/components/theme.c
     src/ui/components/status_bar.c
     src/ui/components/terminal_title.c
     src/ui/input/text.c
+    src/ui/input/shortcuts.c
     src/ui/input/mouse.c
     src/platform/file_transfer.c
+    src/platform/self_install.c
     src/platform/${PAPO_PLATFORM}/file_transfer.c
     src/platform/${PAPO_PLATFORM}/clipboard.c
-    src/app/instances.c)
+    src/platform/${PAPO_PLATFORM}/browser.c
+    src/platform/${PAPO_PLATFORM}/screen_capture.c
+    src/ui/media/backend_module.c
+    src/ui/media/sound.c
+    src/app/instances.c
+    src/app/update.c)
 target_link_libraries(
-    papo_send_editor PUBLIC papo_outbox papo_sessions papo_desktop PkgConfig::NCURSES
-                            PkgConfig::UNIBREAK PkgConfig::GLIB)
+    papo_send_editor
+    PUBLIC papo_outbox
+           papo_sessions
+           papo_desktop
+           PkgConfig::NCURSES
+           PkgConfig::UNIBREAK
+           PkgConfig::GLIB
+           PkgConfig::GMODULE)
+if(GIO_UNIX_FOUND)
+    set_property(
+        SOURCE src/platform/linux/screen_capture.c
+        APPEND
+        PROPERTY COMPILE_DEFINITIONS HAVE_GIO_UNIX)
+    target_link_libraries(papo_send_editor PRIVATE PkgConfig::GIO_UNIX)
+endif()
 target_compile_options(papo_send_editor PRIVATE -Wall -Wextra -Wpedantic -Werror)
+# Sounds load their module lazily; the module is built alongside the client.
+target_compile_definitions(
+    papo_send_editor PRIVATE PAPO_SOUND_MODULE="$<TARGET_FILE_NAME:papo_sound_player>"
+                             PAPO_BACKEND_INSTALL_DIR="${CMAKE_INSTALL_FULL_BINDIR}/papo-backends")
 if(WIN32)
     target_link_libraries(papo_send_editor PRIVATE ole32 shell32 uuid windowscodecs)
 endif()
@@ -117,12 +196,17 @@ target_link_libraries(
             PkgConfig::AVCODEC
             PkgConfig::AVUTIL
             PkgConfig::SWSCALE
+            PkgConfig::RSVG
             m)
 add_library(papo_video_player MODULE src/ui/media/video_player.c)
 target_include_directories(papo_video_player PRIVATE src)
 target_link_libraries(papo_video_player PRIVATE PkgConfig::NCURSES PkgConfig::GMODULE
                                                 PkgConfig::MPV PkgConfig::SWSCALE PkgConfig::AVUTIL)
-foreach(target papo_image_codec papo_video_player)
+# Plays the client's own notification and call sounds without linking libmpv into the main binary.
+add_library(papo_sound_player MODULE src/ui/media/sound_player.c)
+target_include_directories(papo_sound_player PRIVATE src)
+target_link_libraries(papo_sound_player PRIVATE PkgConfig::GMODULE PkgConfig::MPV)
+foreach(target papo_image_codec papo_video_player papo_sound_player)
     set_target_properties(
         ${target}
         PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/papo-backends"
@@ -141,7 +225,9 @@ add_executable(
     src/ui/media/media_service_worker.c
     src/ui/media/media_wire.c
     src/ui/media/media_backend.c
+    src/ui/media/backend_module.c
     src/ui/media/graphics_encode.c
+    src/ui/media/kitty_encode.c
     src/ui/media/graphics_buffer.c
     src/ui/media/sixel_encode.c
     src/ui/media/image_decode.c
@@ -185,17 +271,28 @@ add_library(
     src/ui/media/media_service.c
     src/ui/media/media_wire.c
     src/ui/media/graphics_buffer.c
+    src/ui/media/kitty_encode.c
     src/ui/media/media_layout.c
     src/ui/media/message_time.c
     src/ui/media/emoji_image.c
     src/ui/media/icons.c
     src/ui/components/emoji_picker.c
     src/ui/media/image_decode.c
+    src/ui/media/profile_image.c
     src/ui/media/graphics.c
     src/ui/media/sixel.c
-    src/ui/media/message_blocks.c)
-target_link_libraries(papo_media PUBLIC papo_send_editor PkgConfig::GMODULE PkgConfig::GIO
-                                        Threads::Threads m)
+    src/ui/media/message_blocks.c
+    src/ui/media/hyperlinks.c
+    src/model/text/markdown.c)
+target_link_libraries(
+    papo_media
+    PUBLIC papo_send_editor
+           PkgConfig::GMODULE
+           PkgConfig::GIO
+           PkgConfig::ZLIB
+           PkgConfig::MD4C
+           Threads::Threads
+           m)
 target_compile_definitions(
     papo_media
     PRIVATE PAPO_MEDIA_WORKER_FILE="$<TARGET_FILE_NAME:papo-media-worker>"
@@ -213,21 +310,42 @@ add_executable(
     src/ui/screens/conversation/drawing.c
     src/ui/screens/conversation/input.c
     src/ui/screens/conversation/attachments.c
+    src/ui/screens/conversation/profile.c
+    src/ui/screens/conversation/downloads.c
+    src/ui/screens/conversation/update_save.c
     src/ui/screens/conversation/interactions.c
     src/ui/screens/conversation/reactions.c
     src/ui/screens/conversation/members.c
     src/ui/screens/conversation/layout.c
+    src/ui/screens/conversation/selection.c
+    src/ui/screens/conversation/call.c
+    src/ui/components/call_grid.c
+    src/ui/components/about.c
+    src/ui/components/updates.c
     src/ui/components/settings.c
+    src/ui/components/tabs.c
+    src/ui/components/server_settings/server_settings.c
+    src/ui/components/server_settings/overview.c
+    src/ui/components/server_settings/roles.c
+    src/ui/components/server_settings/channels.c
+    src/ui/components/server_settings/emojis.c
+    src/ui/components/server_settings/webhooks.c
+    src/ui/components/server_settings/members.c
+    src/ui/components/server_settings/audit.c
     src/ui/screens/message_browser.c
     src/ui/screens/inbox.c
     src/ui/screens/profiles.c
     src/ui/components/button.c
-    src/ui/components/help.c)
+    src/ui/components/input_border.c
+    src/ui/components/help.c
+    src/ui/components/quick_switcher.c
+    src/ui/components/share_dialog.c)
 target_sources(papo-tui PRIVATE src/ui/components/file_picker.c)
 target_compile_definitions(papo-tui
                            PRIVATE PAPO_NATIVE_FILE_DIALOGS=$<BOOL:${PAPO_NATIVE_FILE_DIALOGS}>)
 target_link_libraries(papo-tui PRIVATE papo_media PkgConfig::FORM PkgConfig::NCURSES
                                        PkgConfig::UNIBREAK)
+add_dependencies(papo-tui papo_sound_player)
 
 foreach(target papo_auth papo-tui)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)

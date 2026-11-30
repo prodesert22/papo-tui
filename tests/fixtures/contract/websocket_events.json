@@ -37,18 +37,30 @@
     "name": "fixture-geral",
     "channel_type": "text",
     "position": 1,
-    "topic": null
+    "topic": null,
+    "parent_id": null
   },
   {
     "type": "channel_update",
     "channel_id": "00000000-0000-0000-0000-000000000003",
     "name": "fixture-geral",
     "position": 1,
-    "topic": null
+    "topic": null,
+    "parent_id": "00000000-0000-0000-0000-000000000005"
   },
   {
     "type": "channel_delete",
     "channel_id": "00000000-0000-0000-0000-000000000003"
+  },
+  {
+    "type": "emoji_created",
+    "emoji": {
+      "id": "00000000-0000-0000-0000-000000000009",
+      "name": "fixture_festa",
+      "format": "PNG",
+      "created_by": "00000000-0000-0000-0000-000000000001",
+      "created_at": "2026-10-12T08:00:00.227984-04:00"
+    }
   },
   {
     "type": "dm_update",
@@ -104,6 +116,67 @@
     "emoji_id": null,
     "unicode": "👍",
     "count": 2
+  },
+  {
+    "type": "voice_joined",
+    "channel_id": "00000000-0000-0000-0000-000000000003",
+    "members": [
+      {
+        "user_id": "00000000-0000-0000-0000-000000000002",
+        "muted": false,
+        "camera_on": false,
+        "screen_sharing": true,
+        "screen_audio": true
+      }
+    ],
+    "active_speakers": [
+      "00000000-0000-0000-0000-000000000002"
+    ]
+  },
+  {
+    "type": "voice_state_update",
+    "channel_id": "00000000-0000-0000-0000-000000000003",
+    "user_id": "00000000-0000-0000-0000-000000000002",
+    "muted": true,
+    "camera_on": false,
+    "screen_sharing": true,
+    "screen_audio": false
+  },
+  {
+    "type": "voice_state_update",
+    "channel_id": "00000000-0000-0000-0000-000000000003",
+    "user_id": "00000000-0000-0000-0000-000000000002",
+    "muted": false,
+    "camera_on": false,
+    "screen_sharing": false
+  },
+  {
+    "type": "voice_audio_routes",
+    "channel_id": "00000000-0000-0000-0000-000000000003",
+    "routes": [
+      {
+        "track_id": "papo-audio-0",
+        "user_id": "00000000-0000-0000-0000-000000000002",
+        "kind": "audio"
+      },
+      {
+        "track_id": "papo-screen-audio-0",
+        "user_id": "00000000-0000-0000-0000-000000000002",
+        "kind": "screen_audio"
+      }
+    ]
+  },
+  {
+    "type": "active_speaker_update",
+    "channel_id": "00000000-0000-0000-0000-000000000003",
+    "user_ids": [
+      "00000000-0000-0000-0000-000000000002"
+    ]
+  },
+  {
+    "type": "voice_leave",
+    "channel_id": "00000000-0000-0000-0000-000000000003",
+    "user_id": "00000000-0000-0000-0000-000000000002"
   },
   {
     "type": "presence_activity"

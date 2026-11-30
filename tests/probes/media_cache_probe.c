@@ -423,6 +423,204 @@ static void unified_test(media_cache *cache, bool retain_avatars)
            "true,\"avatars_retained\":%s}\n",
            retain_avatars ? "true" : "false");
 }
+/* Shared-screen pictures: pixels the caller made, ready at once, never fetched
+ * or decoded, drawn through the cache's encoders but not part of the cache:
+ * not shared, expired or evicted, gone with their last reference. */
+static void pixels_test(media_cache *cache)
+{
+    enum { WIDTH = 64, HEIGHT = 36 };
+    static unsigned char rgb[WIDTH * HEIGHT * 3];
+    for (size_t i = 0; i < sizeof(rgb); i += 3) {
+        rgb[i] = 200;
+        rgb[i + 1] = 40;
+        rgb[i + 2] = 10;
+    }
+    assert(!media_cache_pixels(NULL, rgb, WIDTH, HEIGHT));
+    assert(!media_cache_pixels(cache, NULL, WIDTH, HEIGHT));
+    assert(!media_cache_pixels(cache, rgb, 0, HEIGHT));
+    assert(!media_cache_pixels(cache, rgb, WIDTH, -1));
+    media_cache_stats stats;
+    media_cache_get_stats(&stats);
+    assert(!stats.objects && !stats.memory);
+    media_resource *r = media_cache_pixels(cache, rgb, WIDTH, HEIGHT);
+    assert(r && media_resource_object(r, false));
+    /* The same pixels again are another picture: nothing is looked up. */
+    media_resource *next = media_cache_pixels(cache, rgb, WIDTH, HEIGHT);
+    assert(next && next != r &&
+           media_resource_object(next, false) != media_resource_object(r, false));
+    media_cache_get_stats(&stats);
+    size_t pixel_memory = stats.memory;
+    assert(stats.objects == 2 && pixel_memory >= 2U * WIDTH * HEIGHT * 3U);
+    image_decode_request image = request(WIDTH);
+    image.height = HEIGHT;
+    bool ready = false;
+    for (int n = 0; n < 10000 && !ready; ++n) {
+        media_cache_begin(cache);
+        media_resource_use_image(r, false, false);
+        media_cache_poll(cache, now_ms());
+        ready = media_resource_image(r, false, image, now_ms()) != NULL;
+        bounds();
+        pause_tick();
+    }
+    assert(ready);
+    media_cache_get_stats(&stats);
+    assert(stats.encodes == 1 && !stats.decodes && !stats.requests && !stats.downloads);
+    size_t encoded_memory = stats.memory;
+    assert(encoded_memory > pixel_memory);
+    /* Idle expiry is the cache's: these stay, encoded picture and all. */
+    uint64_t later = now_ms() + 600000;
+    media_cache_begin(cache);
+    media_cache_begin(cache);
+    media_cache_poll(cache, later);
+    assert(media_resource_object(r, false) && media_resource_object(next, false));
+    assert(media_resource_image(r, false, image, later));
+    /* So is pressure: it has nothing of theirs to take. */
+    assert(!media_cache_reserve(MEDIA_CACHE_MEMORY));
+    bounds();
+    media_cache_get_stats(&stats);
+    assert(stats.memory == encoded_memory && stats.objects == 2);
+    assert(media_resource_image(r, false, image, later));
+    media_cache_get_stats(&stats);
+    assert(stats.encodes == 1 && !stats.decodes && !stats.requests);
+    /* A reset of the cache, as on leaving the account, does not reach them. */
+    media_cache_reset(cache);
+    assert(media_resource_object(r, false) && media_resource_object(next, false));
+    /* The last reference takes the picture and what was encoded from it. */
+    media_resource_ref(r);
+    media_resource_release(r);
+    media_cache_get_stats(&stats);
+    assert(stats.objects == 2);
+    media_resource_release(next);
+    media_resource_release(r);
+    media_cache_get_stats(&stats);
+    assert(!stats.objects && !stats.memory);
+    puts("{\"pixels\":true,\"decodes\":0,\"requests\":0,\"encodes\":1,\"kept_under_pressure\":"
+         "true}");
+}
+/* A picture the terminal enlarges: the raster goes as it is, with the cells
+ * of the area it fills, and a piece cut from it takes its share of both. */
+static const graphics_image *encoded(media_cache *cache, media_resource *r,
+                                     image_decode_request image)
+{
+    const graphics_image *out = NULL;
+    for (int n = 0; n < 10000 && !out; ++n) {
+        media_cache_begin(cache);
+        media_resource_use_image(r, false, false);
+        media_cache_poll(cache, now_ms());
+        out = media_resource_image(r, false, image, now_ms());
+        bounds();
+        if (!out)
+            pause_tick();
+    }
+    return out;
+}
+static void stretch_test(media_cache *cache)
+{
+    enum { WIDTH = 960, HEIGHT = 540 };
+    static unsigned char rgb[WIDTH * HEIGHT * 3];
+    for (size_t i = 0; i < sizeof(rgb); ++i)
+        rgb[i] = (unsigned char)(i * 7);
+    media_resource *r = media_cache_pixels(cache, rgb, WIDTH, HEIGHT);
+    assert(r);
+    /* An area of 240x68 cells of 8x16 pixels: twice the picture each way. */
+    image_decode_request area = request(1920);
+    area.height = 1088;
+    area.native = false;
+    area.center = area.matte = true;
+    area.stretch = true;
+    const graphics_image *whole = encoded(cache, r, area);
+    assert(whole && whole->width == WIDTH && whole->height == HEIGHT);
+    assert(whole->columns == 240 && whole->rows == 68);
+    /* Without it the same request is a picture of the area's own pixels. */
+    image_decode_request enlarged = area;
+    enlarged.stretch = false;
+    const graphics_image *large = encoded(cache, r, enlarged);
+    assert(large && large->width == 1920 && large->height == 1088);
+    assert(large->columns == 240 && large->rows == 68);
+    /* The right half below the first quarter: its share of raster and cells. */
+    image_decode_request piece = area;
+    piece.region = true;
+    piece.left = 120 * 8;
+    piece.top = 17 * 16;
+    const graphics_image *part = encoded(cache, r, piece);
+    assert(part && part->width == WIDTH / 2 && part->height == HEIGHT - HEIGHT / 4);
+    assert(part->columns == 120 && part->rows == 51);
+    /* An area of a 4K window is no more work: the raster is the same. */
+    image_decode_request huge = area;
+    huge.width = 3840;
+    huge.height = 2160;
+    const graphics_image *spread = encoded(cache, r, huge);
+    assert(spread && spread->width == WIDTH && spread->height == HEIGHT);
+    assert(spread->columns == 480 && spread->rows == 135);
+    /* Other terminals cannot enlarge: the flag changes nothing for them. */
+    image_decode_request sixel = area;
+    sixel.terminal.protocol = GRAPHICS_SIXEL;
+    const graphics_image *written = encoded(cache, r, sixel);
+    assert(written && written->width == 1920 && written->height == 1088);
+    media_cache_stats stats;
+    media_cache_get_stats(&stats);
+    printf("{\"stretch\":true,\"encodes\":%llu}\n", (unsigned long long)stats.encodes);
+    media_resource_release(r);
+    media_cache_get_stats(&stats);
+    assert(!stats.objects && !stats.memory);
+}
+/* A live screen: each picture replaces the last while that one is still
+ * painted, so something other than the view holds it when it is dropped. It
+ * must leave with that last holder: a few seconds of pictures are more than
+ * the cache's memory. */
+static void live_test(media_cache *cache)
+{
+    enum { WIDTH = 960, HEIGHT = 540, FRAMES = 300 };
+    static unsigned char rgb[WIDTH * HEIGHT * 3];
+    image_decode_request image = request(WIDTH);
+    image.height = HEIGHT;
+    media_cache_stats stats;
+    media_cache_get_stats(&stats);
+    assert(!stats.objects && !stats.memory);
+    assert((size_t)FRAMES * sizeof(rgb) > MEDIA_CACHE_MEMORY);
+    media_resource *shown = NULL, *painted = NULL;
+    size_t peak = 0;
+    for (int frame = 0; frame < FRAMES; ++frame) {
+        memset(rgb, frame & 255, sizeof(rgb));
+        media_resource *next = media_cache_pixels(cache, rgb, WIDTH, HEIGHT);
+        assert(next);
+        bool ready = false;
+        for (int n = 0; n < 10000 && !ready; ++n) {
+            /* A draw: the last one's placement goes, this one's comes. */
+            media_cache_begin(cache);
+            media_resource_release(painted);
+            painted = shown;
+            media_resource_ref(painted);
+            if (shown)
+                media_resource_use_image(shown, false, false);
+            media_cache_poll(cache, now_ms());
+            ready = media_resource_image(next, false, image, now_ms()) != NULL;
+            bounds();
+            if (!ready)
+                pause_tick();
+        }
+        assert(ready);
+        /* The view moves on while the old picture is still on the screen. */
+        media_resource_release(shown);
+        shown = next;
+        media_cache_get_stats(&stats);
+        peak = MAX(peak, stats.memory);
+    }
+    /* A handful of pictures at a time, however many were shown. */
+    assert(peak < MEDIA_CACHE_MEMORY / 4);
+    media_resource_release(painted);
+    media_resource_release(shown);
+    for (int n = 0; n < 10000; ++n) {
+        media_cache_begin(cache);
+        media_cache_poll(cache, now_ms());
+        media_cache_get_stats(&stats);
+        if (!stats.jobs)
+            break;
+        pause_tick();
+    }
+    assert(!stats.objects && !stats.memory);
+    printf("{\"live\":true,\"frames\":%d,\"peak_megabytes\":%zu}\n", FRAMES, peak >> 20);
+}
 int main(int argc, char **argv)
 {
     main_thread = pthread_self();
@@ -430,6 +628,24 @@ int main(int argc, char **argv)
     auth_client *a = login(argv[1]);
     media_cache *c = media_cache_create(a);
     assert(c);
+    if (!strcmp(argv[2], "pixels")) {
+        pixels_test(c);
+        media_cache_destroy(c);
+        auth_destroy(a);
+        goto finished;
+    }
+    if (!strcmp(argv[2], "stretch")) {
+        stretch_test(c);
+        media_cache_destroy(c);
+        auth_destroy(a);
+        goto finished;
+    }
+    if (!strcmp(argv[2], "live")) {
+        live_test(c);
+        media_cache_destroy(c);
+        auth_destroy(a);
+        goto finished;
+    }
     if (!strcmp(argv[2], "batch")) {
         batch_test(c);
         media_cache_destroy(c);

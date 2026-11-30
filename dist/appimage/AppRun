@@ -3,4 +3,35 @@ set -eu
 appdir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 export PATH="$appdir/usr/bin:$PATH"
 export XDG_DATA_DIRS="$appdir/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# VA-API's library loads the graphics driver of the system, and a driver works only with the
+# library version it was built for or a later one: the system's own library is used. The copy in
+# here serves a system that has none, or an older one than the programs here were built with;
+# with it the processor decodes video.
+fallback="$appdir/usr/lib/papo-tui/fallback"
+case "$(uname -m)" in
+    x86_64) abi='x86-64' ;;
+    aarch64) abi='AArch64' ;;
+    *) abi='' ;;
+esac
+# libva.so.2.2000.0 is version 2.20.0: the number after the 2.
+version() {
+    basename "$(readlink -f "$1")" | sed -n 's/^libva[-a-z]*\.so\.2\.\([0-9][0-9]*\).*/\1/p'
+}
+system() {
+    PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null |
+        sed -n "s/^[[:space:]]*$1 (.*$abi.*) => //p" | head -n 1
+}
+use_fallback=1
+if [ -n "$abi" ] && [ -e "$fallback/libva.so.2" ]; then
+    core=$(system libva.so.2)
+    drm=$(system libva-drm.so.2)
+    if [ -n "$core" ] && [ -n "$drm" ]; then
+        theirs=$(version "$core")
+        ours=$(version "$fallback/libva.so.2")
+        [ "${theirs:-0}" -ge "${ours:-999999}" ] && use_fallback=0
+    fi
+fi
+if [ "$use_fallback" = 1 ] && [ -d "$fallback" ]; then
+    export LD_LIBRARY_PATH="$fallback${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
 exec "$appdir/usr/bin/papo-tui" "$@"

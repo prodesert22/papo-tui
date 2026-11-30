@@ -92,7 +92,12 @@ class MockServer:
         self.owner_id = "00000000-0000-4000-8000-000000000001"
         self.user_roles = []
         self.roles = []
+        # Optional whoami "settings" ({"version", "config"}); omitted when None.
+        self.user_settings = None
         self.session_cookie = "user-fixture"
+        # Other accounts of this server, by username: {"id", "cookie"}. Each
+        # signs in with the fixture password and keeps a session of its own.
+        self.accounts = {}
         self.refresh_count = 0
         self.api_count = 0
         self.message_count = 0
@@ -100,6 +105,7 @@ class MockServer:
         self.multipart_types = []
         self.uploads = []
         self.message_received = threading.Event()
+        self.send_release = threading.Event()  # Releases a held send-held POST.
         self.name = "Comunidade"
         self.cookie_max_age = None
         self.redirect_url = "/different"
@@ -109,11 +115,22 @@ class MockServer:
         self.ws_controls = []
         self.ws_messages = []
         self.ws_connected = threading.Event()
+        self.heartbeat_acknowledged = threading.Event()
         self.websocket_hook = None  # Optional controlled realtime fixture.
         self.message_hook = None
         self.stopping = threading.Event()
         self.client_cleanup = ExitStack()
         outer = self
+
+        def other_account(cookie):
+            """The username of the other account that cookie header signs in."""
+            for username, account in outer.accounts.items():
+                if cookie == "Auth=" + account["cookie"]:
+                    return username
+            return None
+
+        def authorized(cookie):
+            return cookie == "Auth=" + outer.session_cookie or other_account(cookie) is not None
 
         class Handler(BaseHTTPRequestHandler):
             def handle(self):
@@ -125,7 +142,15 @@ class MockServer:
             def log_message(self, *_args):
                 pass
 
-            def respond(self, status, body=None, cookie=None, retry_after=None, content_type=None):
+            def respond(
+                self,
+                status,
+                body=None,
+                cookie=None,
+                retry_after=None,
+                content_type=None,
+                location=None,
+            ):
                 if isinstance(body, ChunkedBody):
                     if body.hold is not None:
                         body.hold.wait(15)
@@ -188,6 +213,8 @@ class MockServer:
                     )
                 if retry_after is not None:
                     self.send_header("Retry-After", retry_after)
+                if location is not None:
+                    self.send_header("Location", location)
                 self.end_headers()
                 try:
                     self.wfile.write(data)
@@ -230,7 +257,8 @@ class MockServer:
                     if outer.scenario == "invalid":
                         self.respond(200, [])
                     elif outer.scenario == "oversized":
-                        self.respond(200, {"name": "a" * (1024 * 1024), "public": True})
+                        # Over the 4 MiB cap kept for a server object with its icon.
+                        self.respond(200, {"name": "a" * (4 * 1024 * 1024), "public": True})
                     elif outer.scenario == "redirect":
                         self.send_response(302)
                         self.send_header("Location", outer.redirect_url)
@@ -252,25 +280,46 @@ class MockServer:
                         )
                 elif self.path.endswith("/auth/whoami"):
                     whoami_count = sum(r[1].endswith("/auth/whoami") for r in outer.requests)
-                    if (
+                    if outer.scenario == "ws-revoked" and whoami_count > 1:
+                        # The scenario is a session refused while its WebSocket still
+                        # acknowledges heartbeats. The refusal comes a second after an
+                        # acknowledgement was sent: the client reads it some time after it
+                        # arrives, and a refusal that came at once was acted on first, three
+                        # times in three with the acknowledgement held back 0.3 s, and now
+                        # and then on a busy machine without that.
+                        outer.heartbeat_acknowledged.wait(10)
+                        time.sleep(1)
+                    other = other_account(self.headers.get("Cookie"))
+                    if other is not None:
+                        self.respond(
+                            200,
+                            {
+                                "id": outer.accounts[other]["id"],
+                                "username": other,
+                                "roles": [],
+                                "connection_violation": False,
+                            },
+                        )
+                    elif (
                         self.headers.get("Cookie") != "Auth=" + outer.session_cookie
                         or (outer.scenario == "ws-revoked" and whoami_count > 1)
                         or (outer.scenario == "refresh-unconfirmed" and outer.refresh_count)
                     ):
                         self.respond(401, {"title": "Unauthorized"})
                     else:
-                        self.respond(
-                            200,
-                            {
-                                "id": "wrong-id"
-                                if outer.scenario == "refresh-identity" and outer.refresh_count
-                                else "00000000-0000-4000-8000-000000000001",
-                                "username": outer.username,
-                                "roles": outer.user_roles,
-                                "connection_violation": outer.scenario == "refresh-violation"
-                                and outer.refresh_count > 0,
-                            },
-                        )
+                        identity = {
+                            "id": "wrong-id"
+                            if outer.scenario == "refresh-identity" and outer.refresh_count
+                            else "00000000-0000-4000-8000-000000000001",
+                            "username": outer.username,
+                            "roles": outer.user_roles,
+                            # The backend keeps reporting reuse until the password changes.
+                            "connection_violation": outer.scenario == "violation"
+                            or (outer.scenario == "refresh-violation" and outer.refresh_count > 0),
+                        }
+                        if outer.user_settings is not None:
+                            identity["settings"] = outer.user_settings
+                        self.respond(200, identity)
                 elif self.path.endswith("/roles"):
                     self.respond(200, {"roles": outer.roles})
                 elif self.path.endswith("/channels"):
@@ -326,9 +375,14 @@ class MockServer:
                 response = (
                     outer.api_handler(self.command, self.path, body) if outer.api_handler else None
                 )
+                if response == "drop":
+                    # Applied, but intentionally no HTTP response: uncertain.
+                    self.close_connection = True
+                    return
                 self.respond(*(response if response is not None else (404, None)))
 
             do_PUT = mutation_fixture
+            do_PATCH = mutation_fixture
             do_DELETE = mutation_fixture
 
             def do_POST(self):
@@ -342,6 +396,10 @@ class MockServer:
                 outer.requests.append(("POST", self.path, cookie, body))
                 if outer.api_handler:
                     response = outer.api_handler("POST", self.path, body)
+                    if response == "drop":
+                        # Applied, but intentionally no HTTP response: uncertain.
+                        self.close_connection = True
+                        return
                     if response is not None:
                         self.respond(*response)
                         return
@@ -377,7 +435,20 @@ class MockServer:
                         # scheduler quantum, so leave enough time for the probe
                         # to switch channels while this refresh is outstanding.
                         time.sleep(1.5)
-                    if cookie != "Auth=" + outer.session_cookie or outer.scenario in (
+                    other = other_account(cookie)
+                    if other is not None:
+                        # Rotates that account's cookie only.
+                        outer.accounts[other]["cookie"] = "rotated-%s-%d" % (
+                            outer.accounts[other]["id"][-4:],
+                            outer.refresh_count,
+                        )
+                        expires = (datetime.now(timezone.utc) + timedelta(seconds=3600)).isoformat()
+                        self.respond(
+                            200,
+                            {"connection": {"id": "connection-fixture", "expires_at": expires}},
+                            cookie=outer.accounts[other]["cookie"],
+                        )
+                    elif cookie != "Auth=" + outer.session_cookie or outer.scenario in (
                         "refresh-revoked",
                         "ws-revoked",
                     ):
@@ -409,6 +480,20 @@ class MockServer:
                         self.respond(401, {"type": "https://papo.invalid/errors/unauthorized"})
                     elif outer.scenario == "rejected":
                         self.respond(401, {"detail": "Synthetic!123 must not appear in UI"})
+                    elif (
+                        isinstance(body, dict)
+                        and body.get("username") in outer.accounts
+                        and body == {"username": body["username"], "password": "Synthetic!123"}
+                    ):
+                        account = outer.accounts[body["username"]]
+                        self.respond(
+                            200,
+                            {
+                                "user": {"id": account["id"], "username": body["username"]},
+                                "connection_violation": False,
+                            },
+                            cookie=account["cookie"],
+                        )
                     elif body != {"username": outer.username, "password": "Synthetic!123"}:
                         self.respond(401, {"title": "Bad credentials"})
                     else:
@@ -465,12 +550,14 @@ class MockServer:
                 ):
                     self.respond(400)
                     return
-                if cookie != "Auth=" + outer.session_cookie:
+                if not authorized(cookie):
                     self.respond(401)
                     return
                 scenario = outer.scenario
                 if scenario == "send-delayed":
                     outer.stopping.wait(0.3)
+                if scenario == "send-held":
+                    outer.send_release.wait(10)
                 codes = {
                     "send-validation": 400,
                     "send-auth": 401,
@@ -527,9 +614,8 @@ class MockServer:
             def serve_websocket(self):
                 if outer.scenario == "ws-slow":
                     time.sleep(0.6)
-                if (
-                    outer.scenario == "ws-unauthorized"
-                    or self.headers.get("Cookie") != "Auth=" + outer.session_cookie
+                if outer.scenario == "ws-unauthorized" or not authorized(
+                    self.headers.get("Cookie")
                 ):
                     self.respond(401)
                     return
@@ -632,12 +718,15 @@ class MockServer:
                                 "ws-close",
                             ):
                                 send('{"type":"heartbeat_ack"}')
+                                outer.heartbeat_acknowledged.set()
                 except (OSError, ValueError, websocket.WebSocketException):
                     pass
                 finally:
                     connection.connected = False
                     outer.ws_connected.clear()
 
+        self.handler_class = Handler
+        self.tls_context = tls_context
         self.server = FixtureHTTPServer(("127.0.0.1", 0), Handler)
         self.secure = tls_context is not None
         if tls_context:
@@ -654,6 +743,28 @@ class MockServer:
     def __enter__(self):
         self.thread.start()
         return self
+
+    def power_off(self):
+        """Stop listening and drop every connection, like a stopped backend:
+        new connections are refused until power_on."""
+        if hasattr(self, "disconnect"):
+            self.disconnect()
+        self.server.shutdown()
+        self.server.finish_handlers()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def power_on(self):
+        """Listen again on the same port, keeping the fixture's state."""
+        failures = self.server.failures
+        self.server = FixtureHTTPServer(("127.0.0.1", self.server.server_port), self.handler_class)
+        self.server.failures = failures
+        if self.tls_context:
+            self.server.socket = self.tls_context.wrap_socket(self.server.socket, server_side=True)
+        self.thread = threading.Thread(
+            target=lambda: self.server.serve_forever(poll_interval=0.01), daemon=True
+        )
+        self.thread.start()
 
     def __exit__(self, *_args):
         try:

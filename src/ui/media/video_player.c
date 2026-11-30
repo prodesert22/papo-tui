@@ -1,4 +1,6 @@
 #include "ui/media/media_backend.h"
+#include <fcntl.h>
+#include <glib/gstdio.h>
 #include <gmodule.h>
 #include <libavutil/mem.h>
 #include <libswscale/swscale.h>
@@ -8,6 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef G_OS_UNIX
+#include <unistd.h>
+#endif
 
 typedef struct {
     mpv_handle *handle;
@@ -26,8 +31,38 @@ enum {
     PROP_VOLUME,
     PROP_WIDTH,
     PROP_HEIGHT,
-    PROP_AUDIO
+    PROP_AUDIO,
+    PROP_SPEED,
+    PROP_LOOP,
+    PROP_ENDED,
+    PROP_DECODER
 };
+/* Optional developer diagnostics: PAPO_VIDEO_DIAGNOSTICS names a private file
+ * that receives how each video was asked to be decoded and what decodes it.
+ * What is played, its name or its address, never reaches it. */
+static void diagnostic(const char *what, const char *value)
+{
+    static FILE *file;
+    static gsize once;
+    if (g_once_init_enter(&once)) {
+        const char *path = g_getenv("PAPO_VIDEO_DIAGNOSTICS");
+        if (path && *path) {
+#ifdef G_OS_UNIX
+            int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0600);
+            file = fd >= 0 ? fdopen(fd, "a") : NULL;
+            if (!file && fd >= 0)
+                close(fd);
+#else
+            file = g_fopen(path, "a");
+#endif
+        }
+        g_once_init_leave(&once, 1);
+    }
+    if (!file)
+        return;
+    fprintf(file, "%.3f %s %s\n", g_get_monotonic_time() / 1e6, what, value);
+    fflush(file);
+}
 static void close_player(void *context)
 {
     video_player *p = context;
@@ -66,7 +101,7 @@ static bool loopback_url(const char *path)
             return false;
     return true;
 }
-static void *open_player(const char *path)
+static void *open_player(const char *path, bool hardware)
 {
     video_player *p = calloc(1, sizeof(*p));
     if (!p)
@@ -81,7 +116,9 @@ static void *open_player(const char *path)
                                 {"input-terminal", "no"},
                                 {"input-default-bindings", "no"},
                                 {"vo", "libmpv"},
-                                {"hwdec", "auto-copy"},
+                                /* The card decodes when it takes the format and
+                                 * hands the frames back; the processor otherwise. */
+                                {"hwdec", hardware ? "auto-copy" : "no"},
                                 {"keep-open", "yes"},
                                 {"access-references", "no"},
                                 {"audio-fallback-to-null", "yes"},
@@ -105,13 +142,16 @@ static void *open_player(const char *path)
     if (mpv_initialize(p->handle) < 0)
         goto error;
     p->info.volume = p->volume_target = 50;
+    p->info.speed = 1;
     const struct {
         const char *name;
         mpv_format format;
-    } properties[] = {{"pause", MPV_FORMAT_FLAG},      {"mute", MPV_FORMAT_FLAG},
-                      {"time-pos", MPV_FORMAT_DOUBLE}, {"duration", MPV_FORMAT_DOUBLE},
-                      {"volume", MPV_FORMAT_DOUBLE},   {"dwidth", MPV_FORMAT_INT64},
-                      {"dheight", MPV_FORMAT_INT64},   {"current-ao", MPV_FORMAT_STRING}};
+    } properties[] = {{"pause", MPV_FORMAT_FLAG},       {"mute", MPV_FORMAT_FLAG},
+                      {"time-pos", MPV_FORMAT_DOUBLE},  {"duration", MPV_FORMAT_DOUBLE},
+                      {"volume", MPV_FORMAT_DOUBLE},    {"dwidth", MPV_FORMAT_INT64},
+                      {"dheight", MPV_FORMAT_INT64},    {"current-ao", MPV_FORMAT_STRING},
+                      {"speed", MPV_FORMAT_DOUBLE},     {"loop-file", MPV_FORMAT_STRING},
+                      {"eof-reached", MPV_FORMAT_FLAG}, {"hwdec-current", MPV_FORMAT_STRING}};
     for (size_t i = 0; i < sizeof(properties) / sizeof(properties[0]); ++i)
         if (mpv_observe_property(p->handle, i + 1, properties[i].name, properties[i].format) < 0)
             goto error;
@@ -122,6 +162,7 @@ static void *open_player(const char *path)
     const char *args[] = {"loadfile", path, "replace", NULL};
     if (mpv_command_async(p->handle, 0, args) < 0)
         goto error;
+    diagnostic("open hwdec", hardware ? "auto-copy" : "no");
     return p;
 error:
     close_player(p);
@@ -144,6 +185,8 @@ static void read_events(video_player *p)
                     p->info.paused = enabled;
                 else if (event->reply_userdata == PROP_MUTE)
                     p->info.muted = enabled;
+                else if (event->reply_userdata == PROP_ENDED)
+                    p->info.ended = enabled;
             } else if (property->format == MPV_FORMAT_DOUBLE) {
                 double value = *(double *)property->data;
                 switch (event->reply_userdata) {
@@ -155,6 +198,9 @@ static void read_events(video_player *p)
                     break;
                 case PROP_VOLUME:
                     p->info.volume = value;
+                    break;
+                case PROP_SPEED:
+                    p->info.speed = value;
                     break;
                 }
             } else if (property->format == MPV_FORMAT_INT64) {
@@ -168,6 +214,15 @@ static void read_events(video_player *p)
                        event->reply_userdata == PROP_AUDIO) {
                 const char *ao = *(char **)property->data;
                 p->info.audio_missing = ao && !strcmp(ao, "null");
+            } else if (property->format == MPV_FORMAT_STRING &&
+                       event->reply_userdata == PROP_LOOP) {
+                const char *loop = *(char **)property->data;
+                p->info.looping = loop && strcmp(loop, "no");
+            } else if (property->format == MPV_FORMAT_STRING &&
+                       event->reply_userdata == PROP_DECODER) {
+                /* "no" for the processor, else the card's interface. */
+                const char *decoder = *(char **)property->data;
+                diagnostic("decoder hwdec-current", decoder ? decoder : "");
             }
         }
     }
@@ -178,9 +233,28 @@ static void update_player(void *context, const video_controls *controls, video_i
     /* Synchronous client calls on the render thread can wait for that very
      * thread to render. Only consume events and enqueue asynchronous calls. */
     read_events(p);
-    if (controls->pause % 2) {
+    if (controls->restart) {
+        /* keep-open pauses on the last frame; resuming there would end again. */
+        const char *seek[] = {"seek", "0", "absolute+exact", NULL};
+        mpv_command_async(p->handle, 0, seek);
+        int playing = 0;
+        mpv_set_property_async(p->handle, 0, "pause", MPV_FORMAT_FLAG, &playing);
+    } else if (controls->pause % 2) {
         const char *args[] = {"cycle", "pause", NULL};
         mpv_command_async(p->handle, 0, args);
+    }
+    if (controls->loop % 2) {
+        const char *args[] = {"cycle-values", "loop-file", "inf", "no", NULL};
+        mpv_command_async(p->handle, 0, args);
+    }
+    if (controls->speed_set) {
+        double speed = controls->speed_level;
+        if (!(speed >= 0.25))
+            speed = 0.25;
+        if (speed > 4)
+            speed = 4;
+        if (mpv_set_property_async(p->handle, 0, "speed", MPV_FORMAT_DOUBLE, &speed) >= 0)
+            p->info.speed = speed;
     }
     if (controls->mute % 2) {
         const char *args[] = {"cycle", "mute", NULL};

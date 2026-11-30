@@ -4,6 +4,8 @@
 #include <io.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <windows.h>
 static DWORD input_mode, output_mode, input_cp, output_cp;
 static bool active;
@@ -35,6 +37,27 @@ static BOOL WINAPI control(DWORD event)
     }
     return FALSE;
 }
+static DWORD color_mode;
+static bool color_set;
+bool terminal_color_begin(void)
+{
+    const char *no_color = getenv("NO_COLOR"), *term = getenv("TERM");
+    HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+    if ((no_color && *no_color) || (term && !strcmp(term, "dumb")) ||
+        !GetConsoleMode(output, &color_mode))
+        return false; /* Not a console, such as a pipe or a file. */
+    if (color_mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING)
+        return true;
+    color_set = SetConsoleMode(output, color_mode | ENABLE_PROCESSED_OUTPUT |
+                                           ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+    return color_set;
+}
+void terminal_color_end(void)
+{
+    if (color_set)
+        SetConsoleMode(GetStdHandle(STD_OUTPUT_HANDLE), color_mode);
+    color_set = false;
+}
 bool terminal_recovery_begin(void)
 {
     if (!GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &input_mode) ||
@@ -49,6 +72,10 @@ bool terminal_recovery_begin(void)
     SetConsoleOutputCP(CP_UTF8);
     _setmode(_fileno(stdout), _O_BINARY);
     _setmode(_fileno(stdin), _O_BINARY);
+    /* The CRT writes a console stdout on every call, and each write crosses
+     * ConPTY: erasing a picture cell by cell took ~50 ms per frame. Buffer it
+     * like a POSIX terminal; drawing code flushes at the end of each update. */
+    setvbuf(stdout, NULL, _IOFBF, 1 << 16);
     if (!g_getenv("TERM"))
         g_setenv("TERM", "xterm-256color", FALSE);
     active = true;

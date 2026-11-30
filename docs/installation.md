@@ -2,8 +2,8 @@
 
 Choose **x86_64** for 64-bit Intel/AMD computers or **ARM64** for AArch64
 computers. Download the package for your system from
-[Releases](https://github.com/prodesert22/papo-tui/releases), together with
-`SHA256SUMS` to verify the download. The [build comparison](builds.md) lists
+[Releases](https://github.com/prodesert22/papo-tui/releases). If the release
+provides `SHA256SUMS`, use it to verify the download. The [build comparison](builds.md) lists
 the distribution versions targeted by each package.
 
 To compile the program instead, see [BUILD.md](../BUILD.md).
@@ -57,7 +57,7 @@ See Red Hat's [Flatpak installation instructions](https://docs.redhat.com/en/doc
 Update the system, then install the downloaded package for its architecture:
 
 ```sh
-sudo pacman -Syu --needed ca-certificates ncurses fontconfig alsa-lib noto-fonts-emoji
+sudo pacman -Syu --needed ca-certificates ncurses fontconfig alsa-lib libva noto-fonts-emoji
 sudo pacman -U ./papo-tui-*-arch-*.pkg.tar.zst
 papo-tui
 ```
@@ -69,7 +69,7 @@ an AUR helper. Keep only the matching application package in the folder.
 
 For copying or pasting files/images through the local Linux clipboard, install
 **wl-clipboard** on Wayland or **xclip** on X11. Text paste through the terminal
-and F5 file selection remain available without these helpers.
+and file selection with 📎 or Ctrl+O remain available without these helpers.
 
 | System | Wayland | X11 |
 | --- | --- | --- |
@@ -80,6 +80,17 @@ and F5 file selection remain available without these helpers.
 To remember sessions, unlock your desktop's Secret Service or KWallet credential
 store. Without an available store, the application asks you to sign in again.
 
+### Graphics card
+
+To decode video and prepare shared screens on the graphics card, the
+application uses VA-API. The DEB, RPM and Arch packages take the VA-API library
+from the system, where the package manager installs it with them (`libva`), and
+the Flatpak takes its runtime's. The graphics driver for VA-API is the
+system's own as well: your distribution's Mesa or Intel driver package for it.
+Without a driver, or with **Aceleração por hardware** unchecked in the
+application's [settings](usage/settings.md#hardware-acceleration), the
+processor does that work.
+
 ### AppImage
 
 ```sh
@@ -89,6 +100,10 @@ chmod +x PapoTUI-*.AppImage
 
 Without FUSE, extract the file with `--appimage-extract` and run
 `./squashfs-root/AppRun`. Administrator installation is not required.
+
+The AppImage uses the system's VA-API library (`libva`) when the system has one
+at least as recent as its own copy, and then the graphics card can be used; with
+its own copy the processor decodes video.
 
 ### Flatpak
 
@@ -106,6 +121,38 @@ flatpak run io.github.prodesert22.PapoTUI
 The downloaded file is the application package. Its data is stored in the
 application's isolated directory; it does not automatically share profiles
 with other builds.
+
+## Android / Termux
+
+Use the **Termux ARM64 DEB** on Android 9 or newer with the standard
+`com.termux` application. Download it from Releases and, from its folder in
+Termux, run:
+
+```sh
+pkg update
+apt install ./papo-tui-*-termux-aarch64.deb
+papo-tui
+```
+
+APT installs the required Termux libraries. The Unicode text segmentation
+library is included in the package, so no extra library is required. The
+Ubuntu/Debian packages use a different runtime and cannot be installed in
+Termux. This build uses the terminal file picker and asks you to sign in each
+time; desktop credential storage and desktop notification popups are
+unavailable. Voice calls are also unavailable, because the GStreamer WebRTC
+stack is not published for Android. Use Light mode if your terminal does not
+display graphics correctly.
+
+If APT reports that a dependency cannot be installed, run `pkg update` and
+check that Termux uses the standard repository:
+
+```sh
+apt edit-sources
+```
+
+The entry must point to the main Termux repository
+(`deb https://packages-cf.termux.dev/apt/termux-main/ stable main`). Older
+mirrors carry fewer packages and cannot satisfy every dependency.
 
 ## Windows
 
@@ -139,6 +186,42 @@ From PowerShell in the extracted ZIP folder, run:
 ```powershell
 .\papo-tui.exe
 ```
+
+## Updating
+
+Each package updates by installing the newer one over the old one; your
+profiles, sessions and settings are kept.
+
+The program tells you when a newer version exists and can fetch the right file
+for you: open **Configurações** (Settings, Ctrl+S), choose **Atualizações** (Updates)
+and select **Baixar atualização** (Download update). It saves the package where
+you choose, after checking its size and SHA-256 against the ones GitHub
+publishes, and shows the command below for your installation. See
+[Download the new version](usage/updates.md#download-the-new-version).
+
+| Installed from | Install the new file with |
+| --- | --- |
+| DEB (Ubuntu, Debian) | `sudo apt install ./papo-tui-*.deb` |
+| RPM (Fedora) | `sudo dnf install ./papo-tui-*.rpm` |
+| Arch package | `sudo pacman -U ./papo-tui-*.pkg.tar.zst` |
+| Flatpak bundle | `flatpak install --user ./papo-tui-*.flatpak` |
+| Termux | `apt install ./papo-tui-*-termux-aarch64.deb` |
+| AppImage | **Baixar e instalar** in **Atualizações** replaces the file for you; by hand, `chmod +x` the new file and run it instead of the old one |
+| Portable archive | **Baixar e instalar** replaces the folder for you; by hand, extract the new archive and use its folder |
+| Windows installer | Close the program and run the new `-setup.exe` |
+| Windows ZIP | Close the program and extract the new ZIP over the folder |
+
+**Baixar e instalar** (Download and install) appears for an AppImage and for a
+folder unpacked from the portable archive, when you can write to the place
+that holds it; see
+[Let the program install the new version](usage/updates.md#let-the-program-install-the-new-version).
+
+Both ways only accept a release whose list of checksums is signed with the
+project's key; see
+[How a download is trusted](usage/updates.md#how-a-download-is-trusted).
+
+Close the program before installing. To verify a download yourself, use the
+`SHA256SUMS` file and the signatures of the release, as its notes describe.
 
 ## Build from source
 

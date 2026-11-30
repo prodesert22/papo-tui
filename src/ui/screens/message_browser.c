@@ -1,8 +1,11 @@
 #include "ui/screens/message_browser.h"
+#include "model/conversation/discovery.h"
+#include "model/text/translation.h"
 #include "ui/components/button.h"
 #include "ui/components/mention_popup.h"
 #include "ui/components/theme.h"
 #include "ui/input/mouse.h"
+#include "ui/input/shortcuts.h"
 #include <glib.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,8 +70,8 @@ static void content(message_browser *m, json_t *v, text_buffer *text)
 {
     const char *raw = s(v, "content");
     if (!*raw)
-        raw =
-            json_array_size(json_object_get(v, "attachments")) ? "[Anexo]" : "[Mensagem sem texto]";
+        raw = json_array_size(json_object_get(v, "attachments")) ? _("[Anexo]")
+                                                                 : _("[Mensagem sem texto]");
     /* Same bounded, control-sanitizing text and mention projection as notifications. */
     text_decode_chunk(text, &raw);
     text_mentions(text, history_mention_name, m->h);
@@ -273,6 +276,102 @@ static void picker_choose(message_browser *m, bool clear)
     snprintf(target, 37, "%s", clear ? "" : s(v, "id"));
     picker_close(m);
 }
+/* Filter screen controls: 0-7 the fields, 8-10 the buttons sharing one row,
+ * then the recent filters. Rows: the fields, the buttons, a heading and one row
+ * per recent filter. */
+#define FILTER_BUTTONS 8
+#define FILTER_RECENT 11
+static int filter_controls(const message_browser *m)
+{
+    return FILTER_RECENT + (int)history_search_recent_count(m->h);
+}
+static int filter_row(int control)
+{
+    return control < FILTER_BUTTONS  ? control
+           : control < FILTER_RECENT ? FILTER_BUTTONS
+                                     : control - FILTER_RECENT + FILTER_BUTTONS + 2;
+}
+static int filter_rows(const message_browser *m)
+{
+    size_t recent = history_search_recent_count(m->h);
+    return FILTER_BUTTONS + 1 + (recent ? 1 + (int)recent : 0);
+}
+static const char *filter_button(int index)
+{
+    return index == 0 ? _("[Aplicar]") : index == 1 ? _("[Cancelar]") : _("[Limpar filtros]");
+}
+/* Column where each button of the row starts, as drawn and clicked. */
+static int filter_button_x(int index)
+{
+    int x = 2;
+    for (int i = 0; i < index; ++i)
+        x += text_label(NULL, 0, 0, 64, filter_button(i)) + 2;
+    return x;
+}
+/* One line describing a recent filter; names are remote text, so the caller
+ * draws it with text_label. */
+static void recent_summary(message_browser *m, const json_t *f, char *out, size_t size)
+{
+    GString *line = g_string_new(NULL);
+    char part[2200];
+    if (*s(f, "author")) {
+        snprintf(part, sizeof(part), _("Autor: %s"), history_author(m->h, s(f, "author")));
+        g_string_append_printf(line, "%s%s", line->len ? " · " : "", part);
+    }
+    if (*s(f, "channel_id")) {
+        json_t *c = conversation(m, s(f, "channel_id"));
+        if (c)
+            snprintf(part, sizeof(part), "%s%s",
+                     json_is_true(json_object_get(c, "_dm")) ? "DM: " : "# ", s(c, "name"));
+        else
+            snprintf(part, sizeof(part), "%s", _("Conversa indisponível"));
+        g_string_append_printf(line, "%s%s", line->len ? " · " : "", part);
+    }
+    if (*s(f, "mention")) {
+        snprintf(part, sizeof(part), _("Menciona: %s"), history_author(m->h, s(f, "mention")));
+        g_string_append_printf(line, "%s%s", line->len ? " · " : "", part);
+    }
+    if (!strcmp(s(f, "has"), "link"))
+        g_string_append_printf(line, "%s%s", line->len ? " · " : "", _("Contém link"));
+    if (*s(f, "date_start") && *s(f, "date_end"))
+        snprintf(part, sizeof(part), _("%s a %s"), s(f, "date_start"), s(f, "date_end"));
+    else if (*s(f, "date_start"))
+        snprintf(part, sizeof(part), _("desde %s"), s(f, "date_start"));
+    else if (*s(f, "date_end"))
+        snprintf(part, sizeof(part), _("até %s"), s(f, "date_end"));
+    else
+        part[0] = 0;
+    if (*part)
+        g_string_append_printf(line, "%s%s", line->len ? " · " : "", part);
+    json_t *attachments = json_object_get(f, "contains_attachment");
+    if (json_is_boolean(attachments))
+        g_string_append_printf(line, "%s%s", line->len ? " · " : "",
+                               json_is_true(attachments) ? _("Com anexos") : _("Sem anexos"));
+    if (!strcmp(s(f, "order"), "asc"))
+        g_string_append_printf(line, "%s%s", line->len ? " · " : "", _("Mais antigas"));
+    snprintf(out, size, "%s", line->str);
+    g_string_free(line, true);
+}
+/* Copies a recent filter into the fields; Apply then uses it as typed ones. */
+static void recent_load(message_browser *m, const json_t *f)
+{
+    search_settings d;
+    memset(&d, 0, sizeof(d));
+    const char *ids[] = {"author", "channel_id", "mention"};
+    char *fields[] = {d.author, d.channel, d.mention};
+    for (size_t i = 0; i < G_N_ELEMENTS(ids); ++i)
+        if (history_uuid(s(f, ids[i])))
+            snprintf(fields[i], 37, "%s", s(f, ids[i]));
+    d.link = !strcmp(s(f, "has"), "link");
+    text_decode(&d.start, s(f, "date_start"));
+    text_decode(&d.end, s(f, "date_end"));
+    json_t *attachments = json_object_get(f, "contains_attachment");
+    d.attachments = json_is_boolean(attachments) ? (json_is_true(attachments) ? 1 : 2) : 0;
+    d.ascending = !strcmp(s(f, "order"), "asc");
+    m->draft = d;
+    m->date_first[0] = m->date_first[1] = 0;
+    m->settings_focus = FILTER_BUTTONS;
+}
 static void setting_activate(message_browser *m)
 {
     int focus = m->settings_focus;
@@ -302,19 +401,21 @@ static void setting_activate(message_browser *m)
         m->editing_filters = false;
     else if (focus == 10)
         memset(&m->draft, 0, sizeof(m->draft));
+    else if (focus >= FILTER_RECENT && focus < filter_controls(m))
+        recent_load(m, history_search_recent(m->h, (size_t)(focus - FILTER_RECENT)));
 }
 static void activate(message_browser *m)
 {
     if (m->detail) {
         json_t *v = find_detail(m);
         if (!v) {
-            snprintf(m->notice, sizeof(m->notice), "Mensagem não disponível. Atualize a lista.");
+            snprintf(m->notice, sizeof(m->notice), _("Mensagem não disponível. Atualize a lista."));
             return;
         }
         if (m->pins && m->focus == 1) {
             if (permissions_role(auth_permissions(m->auth), PERMISSION_PIN_MESSAGE) ==
                 PERMISSION_DENIED) {
-                snprintf(m->notice, sizeof(m->notice), "Sem permissão para desafixar mensagem.");
+                snprintf(m->notice, sizeof(m->notice), _("Sem permissão para desafixar mensagem."));
                 return;
             }
             if (!m->unpin_pending && history_pin_message(m->h, s(v, "id"), true)) {
@@ -323,7 +424,7 @@ static void activate(message_browser *m)
                 snprintf(m->unpin_id, sizeof(m->unpin_id), "%s", s(v, "id"));
             } else if (!m->unpin_pending)
                 snprintf(m->notice, sizeof(m->notice),
-                         "Aguarde a consulta ou atualize com Ctrl+R.");
+                         K_("Aguarde a consulta ou atualize com {k1:app.refresh}."));
             return;
         }
         if (history_uuid(s(v, "channel_id")) && history_uuid(s(v, "id"))) {
@@ -341,7 +442,7 @@ static void activate(message_browser *m)
         submit(m);
     else if (m->focus == MORE && !m->pins) {
         if (dirty(m))
-            snprintf(m->notice, sizeof(m->notice), "Execute Buscar para aplicar as alterações.");
+            snprintf(m->notice, sizeof(m->notice), _("Execute Buscar para aplicar as alterações."));
         else {
             if (history_search_has_more(m->h)) {
                 json_decref(m->location_items);
@@ -398,7 +499,8 @@ static void mouse(message_browser *m)
             m->picker_id[0] = 0;
             move_selection(&m->picker_selected, m->picker_count, key);
         } else if (m->editing_filters)
-            m->settings_focus = CLAMP(m->settings_focus + (key == KEY_UP ? -1 : 1), 0, 10);
+            m->settings_focus =
+                CLAMP(m->settings_focus + (key == KEY_UP ? -1 : 1), 0, filter_controls(m) - 1);
         else if (m->detail)
             m->detail_scroll = key == KEY_UP ? (m->detail_scroll ? m->detail_scroll - 1 : 0)
                                              : m->detail_scroll + 1;
@@ -422,8 +524,19 @@ static void mouse(message_browser *m)
             picker_choose(m, false);
         }
     } else if (m->editing_filters) {
-        int index = y - 3 + m->settings_first;
-        if (y >= 3 && y < height - 4 && index >= 0 && index <= 10) {
+        int row = y - 3 + m->settings_first, index = -1;
+        if (row >= 0 && row < FILTER_BUTTONS)
+            index = row;
+        else if (row == FILTER_BUTTONS)
+            for (int i = 0; i < 3; ++i) {
+                int start = filter_button_x(i);
+                if (x >= start && x < start + text_label(NULL, 0, 0, 64, filter_button(i)))
+                    index = FILTER_BUTTONS + i;
+            }
+        else if (row >= FILTER_BUTTONS + 2 &&
+                 row - FILTER_BUTTONS - 2 + FILTER_RECENT < filter_controls(m))
+            index = row - FILTER_BUTTONS - 2 + FILTER_RECENT;
+        if (y >= 3 && y < height - 4 && index >= 0) {
             m->settings_focus = index;
             if (index == 4 || index == 5)
                 text_click(index == 4 ? &m->draft.start : &m->draft.end, TEXT_LIMIT * 2 + 1, 0,
@@ -473,7 +586,7 @@ void message_browser_key(message_browser *m, int type, uint32_t key)
             message_browser_close(m);
         return;
     }
-    if (type == OK && key == 18) {
+    if (shortcut_is(type, key, KEYMAP_REFRESH)) {
         m->notice[0] = 0;
         if (m->picker && m->picker != 2)
             history_users_refresh(m->h);
@@ -512,13 +625,23 @@ void message_browser_key(message_browser *m, int type, uint32_t key)
         return;
     }
     if (m->editing_filters) {
-        if (tab || (type == KEY_CODE_YES && (key == KEY_UP || key == KEY_DOWN))) {
-            int delta = tab ? (type == OK ? 1 : 10) : key == KEY_DOWN ? 1 : 10;
-            m->settings_focus = (m->settings_focus + delta) % 11;
-        } else if (enter ||
-                   (type == OK && key == ' ' && m->settings_focus != 4 && m->settings_focus != 5) ||
-                   (type == KEY_CODE_YES && (key == KEY_LEFT || key == KEY_RIGHT) &&
-                    (m->settings_focus == 3 || m->settings_focus == 6 || m->settings_focus == 7)))
+        int controls = filter_controls(m), focus = m->settings_focus;
+        bool button = focus >= FILTER_BUTTONS && focus < FILTER_RECENT;
+        if (tab)
+            m->settings_focus = (focus + (type == OK ? 1 : controls - 1)) % controls;
+        else if (type == KEY_CODE_YES && (key == KEY_UP || key == KEY_DOWN)) {
+            int next = key == KEY_DOWN ? (button ? FILTER_RECENT : focus + 1)
+                                       : (button                   ? FILTER_BUTTONS - 1
+                                          : focus == FILTER_RECENT ? FILTER_BUTTONS
+                                                                   : focus - 1);
+            m->settings_focus = (next + controls) % controls;
+        } else if (button && type == KEY_CODE_YES && (key == KEY_LEFT || key == KEY_RIGHT))
+            m->settings_focus =
+                CLAMP(focus + (key == KEY_RIGHT ? 1 : -1), FILTER_BUTTONS, FILTER_RECENT - 1);
+        else if (enter ||
+                 (type == OK && key == ' ' && m->settings_focus != 4 && m->settings_focus != 5) ||
+                 (type == KEY_CODE_YES && (key == KEY_LEFT || key == KEY_RIGHT) &&
+                  (m->settings_focus == 3 || m->settings_focus == 6 || m->settings_focus == 7)))
             setting_activate(m);
         else if (m->settings_focus == 4 || m->settings_focus == 5)
             text_edit(m->settings_focus == 4 ? &m->draft.start : &m->draft.end, type, key,
@@ -604,7 +727,7 @@ static void picker_draw(message_browser *m, int width, int height)
     WINDOW *w = m->window;
 
     wattrset(w, COLOR_PAIR(m->picker_focus == 0 ? THEME_FOCUSED : THEME_PANEL));
-    text_label(w, 2, 2, 6, "Nome: ");
+    text_label(w, 2, 2, 6, _("Nome: "));
     text_draw_field(w, &m->picker_query, &m->picker_field_first, 2, 8, width - 10, false);
     keep_visible(m->picker_selected, &m->picker_first, MAX(1, height - 9));
     for (int y = 4; y < height - 5 && m->picker_first + (size_t)(y - 4) < m->picker_count; ++y) {
@@ -625,50 +748,64 @@ static void picker_draw(message_browser *m, int width, int height)
                                    : history_user(m->h, m->choices[m->picker_selected]);
         snprintf(m->picker_id, sizeof(m->picker_id), "%s", s(v, "id"));
     } else
-        text_label(w, 4, 2, width - 4, "Nenhum nome encontrado.");
-    button_draw(w, height - 4, 2, width - 4, "[Qualquer / limpar filtro]",
+        text_label(w, 4, 2, width - 4, _("Nenhum nome encontrado."));
+    button_draw(w, height - 4, 2, width - 4, _("[Qualquer / limpar filtro]"),
                 m->picker_focus == 2 ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
 }
 static void settings_draw(message_browser *m, int width, int height)
 {
     WINDOW *w = m->window;
 
-    text_label(w, 2, 2, width - 4, "Datas inclusivas: AAAA-MM-DD");
-    int visible = MAX(1, height - 7);
-    if (m->settings_focus < m->settings_first)
-        m->settings_first = m->settings_focus;
-    if (m->settings_focus >= m->settings_first + visible)
-        m->settings_first = m->settings_focus - visible + 1;
-    for (int y = 3, i = m->settings_first; y < height - 4 && i <= 10; ++y, ++i) {
+    text_label(w, 2, 2, width - 4, _("Datas inclusivas: AAAA-MM-DD"));
+    int visible = MAX(1, height - 7), row = filter_row(m->settings_focus);
+    if (row < m->settings_first)
+        m->settings_first = row;
+    if (row >= m->settings_first + visible)
+        m->settings_first = row - visible + 1;
+    for (int y = 3, r = m->settings_first; y < height - 4 && r < filter_rows(m); ++y, ++r) {
         char label[2200];
-        if (i == 0)
-            snprintf(label, sizeof(label), "Autor: %s",
-                     *m->draft.author ? history_author(m->h, m->draft.author) : "Qualquer");
+        int i = r;
+        if (r == FILTER_BUTTONS) {
+            for (int b = 0; b < 3; ++b)
+                button_draw(w, y, filter_button_x(b), MAX(0, width - 2 - filter_button_x(b)),
+                            filter_button(b),
+                            m->settings_focus == FILTER_BUTTONS + b ? BUTTON_FOCUSED
+                                                                    : BUTTON_NORMAL,
+                            BUTTON_PANEL);
+            continue;
+        }
+        if (r == FILTER_BUTTONS + 1) {
+            wattrset(w, COLOR_PAIR(THEME_PANEL_ACCENT) | A_BOLD);
+            text_label(w, y, 2, width - 4, _("Filtros recentes"));
+            continue;
+        }
+        if (r > FILTER_BUTTONS + 1) {
+            i = r - FILTER_BUTTONS - 2 + FILTER_RECENT;
+            recent_summary(m, history_search_recent(m->h, (size_t)(i - FILTER_RECENT)), label,
+                           sizeof(label));
+        } else if (i == 0)
+            snprintf(label, sizeof(label), _("Autor: %s"),
+                     *m->draft.author ? history_author(m->h, m->draft.author) : _("Qualquer"));
         else if (i == 1)
-            snprintf(label, sizeof(label), "Conversa: %s",
+            snprintf(label, sizeof(label), _("Conversa: %s"),
                      *m->draft.channel ? s(conversation(m, m->draft.channel), "name")
-                                       : "Servidor inteiro");
+                                       : _("Servidor inteiro"));
         else if (i == 2)
-            snprintf(label, sizeof(label), "Menciona: %s",
-                     *m->draft.mention ? history_author(m->h, m->draft.mention) : "Qualquer");
+            snprintf(label, sizeof(label), _("Menciona: %s"),
+                     *m->draft.mention ? history_author(m->h, m->draft.mention) : _("Qualquer"));
         else if (i == 3)
-            snprintf(label, sizeof(label), "[%c] Contém link", m->draft.link ? 'x' : ' ');
+            snprintf(label, sizeof(label), _("[%c] Contém link"), m->draft.link ? 'x' : ' ');
         else if (i == 6)
-            snprintf(label, sizeof(label), "Anexos: %s",
-                     m->draft.attachments == 1   ? "Com anexos"
-                     : m->draft.attachments == 2 ? "Sem anexos"
-                                                 : "Qualquer");
+            snprintf(label, sizeof(label), _("Anexos: %s"),
+                     m->draft.attachments == 1   ? _("Com anexos")
+                     : m->draft.attachments == 2 ? _("Sem anexos")
+                                                 : _("Qualquer"));
         else if (i == 7)
-            snprintf(label, sizeof(label), "Ordem: %s",
-                     m->draft.ascending ? "Mais antigas" : "Mais recentes");
-        else if (i >= 8)
-            snprintf(label, sizeof(label), "%s",
-                     i == 8   ? "[Aplicar]"
-                     : i == 9 ? "[Cancelar]"
-                              : "[Limpar filtros]");
+            snprintf(label, sizeof(label), _("Ordem: %s"),
+                     m->draft.ascending ? _("Mais antigas") : _("Mais recentes"));
         else {
             wattrset(w, COLOR_PAIR(m->settings_focus == i ? THEME_FOCUSED : THEME_PANEL));
-            text_label(w, y, 2, 14, i == 4 ? "Data inicial: " : "Data final: ");
+            text_label(w, y, 2, 14, i == 4 ? _("Data inicial: ") : _("Data final: "));
             text_draw_field(w, i == 4 ? &m->draft.start : &m->draft.end, &m->date_first[i - 4], y,
                             16, width - 18, false);
             continue;
@@ -698,13 +835,13 @@ WINDOW *message_browser_draw(message_browser *m)
     werase(w);
     box(w, 0, 0);
     wattrset(w, COLOR_PAIR(THEME_PANEL_ACCENT) | A_BOLD);
-    const char *title = m->picker == 1       ? "Selecionar autor"
-                        : m->picker == 2     ? "Selecionar conversa"
-                        : m->picker == 3     ? "Selecionar menção"
-                        : m->editing_filters ? "Filtros da busca"
-                        : m->detail          ? "Detalhes da mensagem"
-                        : m->pins            ? "Mensagens fixadas"
-                                             : "Buscar mensagens no servidor";
+    const char *title = m->picker == 1       ? _("Selecionar autor")
+                        : m->picker == 2     ? _("Selecionar conversa")
+                        : m->picker == 3     ? _("Selecionar menção")
+                        : m->editing_filters ? _("Filtros da busca")
+                        : m->detail          ? _("Detalhes da mensagem")
+                        : m->pins            ? _("Mensagens fixadas")
+                                             : _("Buscar mensagens no servidor");
     text_label(w, 1, 2, width - 4, title);
     wattrset(w, COLOR_PAIR(THEME_PANEL));
     if (m->picker)
@@ -719,7 +856,7 @@ WINDOW *message_browser_draw(message_browser *m)
                  s(v, "created_at"));
         text_label(w, 2, 2, width - 4, metadata);
         text_label(w, 3, 2, width - 4,
-                   v ? author(m, v) : "Mensagem não disponível. Atualize a lista.");
+                   v ? author(m, v) : _("Mensagem não disponível. Atualize a lista."));
         text_buffer text;
         content(m, v, &text);
         text_measure(&text, width - 4, &m->measured);
@@ -727,20 +864,20 @@ WINDOW *message_browser_draw(message_browser *m)
         m->detail_scroll = MIN(m->detail_scroll, max);
         text_draw(w, &text, &m->measured, (int)m->detail_scroll, height - 8, 4, 2);
         int button_width = m->pins ? width / 2 - 2 : width - 4;
-        button_draw(w, height - 4, 2, button_width, "[Ir para mensagem]",
+        button_draw(w, height - 4, 2, button_width, _("[Ir para mensagem]"),
                     m->focus == 0 ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
         if (m->pins)
             button_draw(w, height - 4, width / 2, width / 2 - 2,
-                        m->unpin_pending ? "[Aguarde…]" : "[Desafixar]",
+                        m->unpin_pending ? _("[Aguarde…]") : _("[Desafixar]"),
                         m->focus == 1 ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
     } else {
         wattrset(w, COLOR_PAIR(m->focus == QUERY ? THEME_FOCUSED : THEME_PANEL));
-        text_label(w, 2, 2, 8, "Buscar: ");
+        text_label(w, 2, 2, 8, _("Buscar: "));
         text_draw_field(w, &m->query, &m->field_first, 2, 10, width - 12, false);
         if (!m->pins) {
-            button_draw(w, 3, 2, width / 2 - 2, "[Buscar]",
+            button_draw(w, 3, 2, width / 2 - 2, _("[Buscar]"),
                         m->focus == SUBMIT ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
-            button_draw(w, 3, width / 2, width / 2 - 2, "[Filtros]",
+            button_draw(w, 3, width / 2, width / 2 - 2, _("[Filtros]"),
                         m->focus == FILTERS ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
         }
         keep_visible(m->selected, &m->first, MAX(1, height - 9));
@@ -765,17 +902,18 @@ WINDOW *message_browser_draw(message_browser *m)
             snprintf(m->selected_id, sizeof(m->selected_id), "%s", s(v, "id"));
         } else
             text_label(w, 4, 2, width - 4,
-                       m->pins        ? "Nenhuma fixada corresponde à busca."
-                       : m->submitted ? "Nenhuma mensagem encontrada."
-                                      : "Informe texto ou filtros e selecione Buscar.");
+                       m->pins        ? _("Nenhuma fixada corresponde à busca.")
+                       : m->submitted ? _("Nenhuma mensagem encontrada.")
+                                      : _("Informe texto ou filtros e selecione Buscar."));
         char total[128];
         snprintf(total, sizeof(total), "%zu resultado(s)%s", m->count,
-                 dirty(m) ? " · Alterações pendentes: Buscar para aplicar" : "");
+                 dirty(m) ? _(" · Alterações pendentes: Buscar para aplicar") : "");
         wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
         text_label(w, height - 5, 2, width - 4, total);
         if (!m->pins)
             button_draw(w, height - 4, 2, width - 4,
-                        history_search_has_more(m->h) ? "[Carregar mais]" : "[Sem mais resultados]",
+                        history_search_has_more(m->h) ? _("[Carregar mais]")
+                                                      : _("[Sem mais resultados]"),
                         m->focus == MORE ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
     }
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
@@ -791,10 +929,10 @@ WINDOW *message_browser_draw(message_browser *m)
     }
     text_label(w, height - 3, 2, width - 4, notice);
     text_label(w, height - 2, 2, width - 4,
-               m->detail && m->pins ? "←→/Tab: ações · ↑↓ rolar · Enter: abrir · Esc: voltar"
+               m->detail && m->pins ? _("←→/Tab: ações · ↑↓ rolar · Enter: abrir · Esc: voltar")
                : !m->pins && !m->editing_filters && !m->picker && !m->detail
-                   ? "↑↓: áreas · ←→: botões · Enter: abrir · Esc: voltar"
-                   : "Tab: áreas · ↑↓ rolar · Enter: abrir/aplicar · Esc: voltar");
+                   ? _("↑↓: áreas · ←→: botões · Enter: abrir · Esc: voltar")
+                   : _("Tab: áreas · ↑↓ rolar · Enter: abrir/aplicar · Esc: voltar"));
     wnoutrefresh(w);
     return w;
 }
@@ -812,7 +950,7 @@ bool message_browser_cursor(message_browser *m)
                (m->settings_focus == 4 || m->settings_focus == 5)) {
         input = m->settings_focus == 4 ? &m->draft.start : &m->draft.end;
         x = 16;
-        y = 3 + m->settings_focus - m->settings_first;
+        y = 3 + filter_row(m->settings_focus) - m->settings_first;
         first = m->date_first[m->settings_focus - 4];
     } else if (!m->picker && !m->editing_filters && m->focus == QUERY)
         input = &m->query;

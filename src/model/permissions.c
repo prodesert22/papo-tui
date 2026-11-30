@@ -21,9 +21,9 @@ static bool uuid_value(const json_t *v)
     const char *s = json_string_value(v);
     return s && json_string_length(v) == 36 && strlen(s) == 36 && g_uuid_string_is_valid(s);
 }
-static const char *const role_keys[] = {"manage_server",  "manage_channels", "manage_roles",
-                                        "ban_members",    "pin_message",     "everyone_message",
-                                        "send_attachment"};
+static const char *const role_keys[] = {"manage_server",   "manage_channels", "manage_roles",
+                                        "ban_members",     "pin_message",     "everyone_message",
+                                        "send_attachment", "manage_webhooks"};
 static const char *const channel_keys[] = {"read_channel", "send_messages", "delete_messages",
                                            "connect_voice"};
 static bool flags_valid(const json_t *o, const char *const *keys, size_t count)
@@ -247,8 +247,12 @@ permission_decision permissions_channel(const permissions *p, const char *id,
     if (owner(p))
         return PERMISSION_ALLOWED;
     json_t *entries = json_object_get(channel, "permissions");
+    /* A channel without role entries is open: the backend frees reading,
+     * sending and connecting to voice for every member (CanConnectVoice uses
+     * the same freeIfOpen rule as CanReadChannel). */
     if (!json_array_size(entries) &&
-        (permission == PERMISSION_READ_CHANNEL || permission == PERMISSION_SEND_MESSAGES))
+        (permission == PERMISSION_READ_CHANNEL || permission == PERMISSION_SEND_MESSAGES ||
+         permission == PERMISSION_CONNECT_VOICE))
         return PERMISSION_ALLOWED;
     if (!p->identity_known)
         return PERMISSION_UNKNOWN;
@@ -335,6 +339,10 @@ unsigned permissions_member_color(const permissions *p, const char *user, const 
 const json_t *permissions_role_info(const permissions *p, const char *id)
 {
     return p && id ? json_object_get(p->roles, id) : NULL;
+}
+const json_t *permissions_roles(const permissions *p)
+{
+    return p ? p->roles : NULL;
 }
 const char *permissions_owner(const permissions *p)
 {

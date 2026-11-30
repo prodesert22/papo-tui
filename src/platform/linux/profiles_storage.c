@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "config/profiles_storage.h"
+#include "config/keymap.h"
+#include "model/text/translation.h"
 #include "platform/runtime.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -31,21 +33,38 @@ static bool mkdir_parents(char *path)
     }
     return true;
 }
-static int open_directory(profile_config *config)
+/* The directory that holds papo-tui: an absolute XDG_CONFIG_HOME, else ~/.config. */
+static bool base_directory(char path[PATH_MAX])
 {
     const char *base = getenv("XDG_CONFIG_HOME");
     bool xdg = base && *base == '/';
     if (!xdg)
         base = getenv("HOME");
+    return base && *base == '/' &&
+           snprintf(path, PATH_MAX, "%s%s", base, xdg ? "" : "/.config") < PATH_MAX;
+}
+bool profiles_storage_path(const profile_config *config, char *output, size_t size)
+{
+    (void)config; /* The file is found from the environment, even when it could not be opened. */
+    char base[PATH_MAX];
+    if (!base_directory(base))
+        return false;
+    size_t length = strlen(base);
+    while (length > 1 && base[length - 1] == '/')
+        base[--length] = '\0';
+    int written = snprintf(output, size, "%s/papo-tui/config.json", length > 1 ? base : "");
+    return written > 0 && (size_t)written < size;
+}
+static int open_directory(profile_config *config)
+{
     char path[PATH_MAX];
-    if (!base || *base != '/' ||
-        snprintf(path, sizeof(path), "%s%s", base, xdg ? "" : "/.config") >= (int)sizeof(path)) {
-        error(config, "Não foi possível localizar a configuração XDG. Defina HOME ou "
-                      "XDG_CONFIG_HOME absoluto.");
+    if (!base_directory(path)) {
+        error(config, _("Não foi possível localizar a configuração XDG. Defina HOME ou "
+                        "XDG_CONFIG_HOME absoluto."));
         return -1;
     }
     if (!mkdir_parents(path)) {
-        error(config, "Não foi possível criar o diretório de configuração.");
+        error(config, _("Não foi possível criar o diretório de configuração."));
         return -1;
     }
     int root = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -67,7 +86,7 @@ static int open_directory(profile_config *config)
     }
     return directory;
 failed:
-    error(config, "Não foi possível abrir um diretório privado de configuração.");
+    error(config, _("Não foi possível abrir um diretório privado de configuração."));
     return -1;
 }
 static bool unchanged(const profile_config *config)
@@ -137,7 +156,7 @@ bool profiles_storage_commit(profile_config *config, const char *serialized)
     bool result = false;
     if (!profiles_random_id(token)) {
 
-        return error(config, "Não foi possível criar o arquivo temporário.");
+        return error(config, _("Não foi possível criar o arquivo temporário."));
     }
     snprintf(temporary, sizeof(temporary), "config.tmp.%s", token);
     fd = openat(config->directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
@@ -169,14 +188,14 @@ bool profiles_storage_commit(profile_config *config, const char *serialized)
     result = true;
     snprintf(config->message, sizeof(config->message), "%s",
              fsync(config->directory) == 0
-                 ? "Perfis salvos; senhas e cookies permanecem somente em memória."
-                 : "Alteração salva; não foi possível confirmar a sincronização do diretório.");
+                 ? _("Perfis salvos; senhas e cookies permanecem somente em memória.")
+                 : _("Alteração salva; não foi possível confirmar a sincronização do diretório."));
 done:
     if (fd >= 0)
         close(fd);
     if (!result) {
         unlinkat(config->directory, temporary, 0);
-        error(config, "Não foi possível salvar. Os perfis anteriores foram preservados.");
+        error(config, _("Não foi possível salvar. Os perfis anteriores foram preservados."));
     }
 
     return result;
@@ -184,11 +203,10 @@ done:
 bool profiles_storage_save(profile_config *config, bool (*serialize)(profile_config *))
 {
     if (flock(config->directory, LOCK_EX | LOCK_NB) < 0)
-        return error(config, "Configuração ocupada por outro processo. Tente salvar novamente.");
-    bool result =
-        unchanged(config)
-            ? serialize(config)
-            : error(config, "A configuração mudou em outro processo. Use Ctrl+R antes de salvar.");
+        return error(config, _("Configuração ocupada por outro processo. Tente salvar novamente."));
+    bool result = unchanged(config) ? serialize(config)
+                                    : error(config, K_("A configuração mudou em outro processo. "
+                                                       "Use {k1:app.refresh} antes de salvar."));
     flock(config->directory, LOCK_UN);
     return result;
 }

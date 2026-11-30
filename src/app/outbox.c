@@ -2,6 +2,9 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "app/outbox.h"
+#include "config/draft_state.h"
+#include "model/text/translation.h"
+#include "net/clock.h"
 #include "platform/unicode.h"
 
 #include <graphemebreak.h>
@@ -21,6 +24,7 @@ typedef struct {
 } draft;
 typedef struct {
     uint64_t id, generation, revision;
+    int64_t submitted_at; /* Wall-clock seconds, for the optimistic history entry. */
     outbox_state state;
     long status;
     char channel[64];
@@ -36,9 +40,14 @@ struct outbox {
     auth_client *session;
     char *instance, *account;
     uint64_t generation, next_id, active;
+    /* Drafts changed since they were saved for the next run, and when. */
+    bool dirty;
+    uint64_t dirty_at, logouts;
     draft drafts[OUTBOX_DRAFT_LIMIT];
     operation operations[OUTBOX_OPERATION_LIMIT];
 };
+
+static draft *find_draft(outbox *box, const char *channel, bool create);
 
 static bool valid_channel(const char *value)
 {
@@ -96,6 +105,7 @@ void outbox_reset(outbox *box)
         g_clear_pointer(&box->drafts[i].files, g_ptr_array_unref);
         memset(&box->drafts[i], 0, sizeof(draft));
     }
+    box->dirty = false;
     for (size_t i = 0; i < OUTBOX_OPERATION_LIMIT; ++i)
         dispose_operation(&box->operations[i]);
     free(box->instance);
@@ -104,10 +114,90 @@ void outbox_reset(outbox *box)
     box->active = 0;
 }
 
+/* Text and reply drafts are written after a pause in typing, never on every key. */
+#define DRAFT_SAVE_DELAY_MS 1000U
+
+static void clear_drafts(outbox *box)
+{
+    for (size_t i = 0; i < OUTBOX_DRAFT_LIMIT; ++i) {
+        free(box->drafts[i].text);
+        g_clear_pointer(&box->drafts[i].files, g_ptr_array_unref);
+        memset(&box->drafts[i], 0, sizeof(draft));
+    }
+    box->dirty = false;
+}
+
+/* The save waits for this long without changes. */
+static void mark_dirty(outbox *box)
+{
+    net_now_ms(&box->dirty_at);
+    box->dirty = true;
+}
+
+/* Saves the text and reply of every draft of the verified account; files stay
+ * in memory only. A failed save is retried after the same delay. */
+static void save_drafts(outbox *box)
+{
+    if (!box->dirty || !box->instance || !box->account)
+        return;
+    json_t *drafts = json_object();
+    bool ok = drafts != NULL;
+    for (size_t i = 0; ok && i < OUTBOX_DRAFT_LIMIT; ++i) {
+        const draft *item = &box->drafts[i];
+        bool text = item->text && *item->text;
+        if (!*item->channel || (!text && !*item->reply) || !g_uuid_string_is_valid(item->channel))
+            continue;
+        json_t *entry = json_pack("{s:s,s:o}", "text", text ? item->text : "", "reply_to",
+                                  *item->reply ? json_string(item->reply) : json_null());
+        ok = entry && json_object_set_new(drafts, item->channel, entry) == 0;
+    }
+    if (ok && draft_state_save(box->instance, box->account, drafts))
+        box->dirty = false;
+    else
+        net_now_ms(&box->dirty_at);
+    json_decref(drafts);
+}
+
+/* Fills the drafts of a newly verified account from the previous run. */
+static void load_drafts(outbox *box)
+{
+    json_t *saved = draft_state_load(box->instance, box->account);
+    const char *channel;
+    json_t *entry;
+    json_object_foreach(saved, channel, entry)
+    {
+        const char *text = json_string_value(json_object_get(entry, "text"));
+        const char *reply = json_string_value(json_object_get(entry, "reply_to"));
+        if (!valid_channel(channel) || !valid_text(text, NULL))
+            continue;
+        draft *item = find_draft(box, channel, true);
+        if (!item)
+            break;
+        item->text = *text ? strdup(text) : NULL;
+        if (reply && g_uuid_string_is_valid(reply))
+            snprintf(item->reply, sizeof(item->reply), "%s", reply);
+        if (!item->text && !*item->reply) {
+            memset(item, 0, sizeof(*item));
+            continue;
+        }
+        /* A revision the editor has not seen, so it shows the restored text. */
+        item->revision = item->reply_revision = 1;
+    }
+    json_decref(saved);
+    box->dirty = false;
+}
+
 /* Never move an old operation into a newly authenticated generation. Frozen
  * drafts can be restored only after the same instance/account is verified. */
 static bool synchronize(outbox *box)
 {
+    /* Signing out removes the account's drafts here and from the next run. */
+    if (auth_logouts(box->session) != box->logouts) {
+        box->logouts = auth_logouts(box->session);
+        if (box->instance && box->account)
+            draft_state_forget(box->instance, box->account);
+        clear_drafts(box);
+    }
     uint64_t generation = auth_context_generation(box->session);
     if (box->account && box->generation != generation) {
         for (size_t i = 0; i < OUTBOX_OPERATION_LIMIT; ++i) {
@@ -137,10 +227,12 @@ static bool synchronize(outbox *box)
         free(new_account);
         return false;
     }
+    save_drafts(box); /* The previous account keeps what it typed. */
     outbox_reset(box);
     box->instance = new_instance;
     box->account = new_account;
     box->generation = generation;
+    load_drafts(box);
     return true;
 }
 
@@ -151,6 +243,7 @@ outbox *outbox_create(auth_client *session)
     outbox *box = calloc(1, sizeof(*box));
     if (box) {
         box->session = session;
+        box->logouts = auth_logouts(session);
         init_graphemebreak();
     }
     return box;
@@ -160,6 +253,9 @@ void outbox_destroy(outbox *box)
 {
     if (!box)
         return;
+    /* Closing the application keeps the drafts unless the account signed out. */
+    if (auth_logouts(box->session) == box->logouts)
+        save_drafts(box);
     outbox_reset(box);
     free(box);
 }
@@ -222,6 +318,7 @@ bool outbox_set_draft(outbox *box, const char *channel, const char *content)
     free(item->text);
     item->text = copy;
     ++item->revision;
+    mark_dirty(box);
     return true;
 }
 
@@ -243,6 +340,7 @@ bool outbox_set_reply(outbox *box, const char *channel, const char *reply)
         return false;
     snprintf(item->reply, sizeof(item->reply), "%s", reply ? reply : "");
     ++item->reply_revision;
+    mark_dirty(box);
     return true;
 }
 
@@ -331,14 +429,12 @@ static outbox_submit_result enqueue(outbox *box, const char *channel, const char
         if (item->id && item->state == OUTBOX_CONFIRMED && !item->confirmed &&
             (!oldest || item->id < oldest->id))
             oldest = item;
-        if (item->id && !strcmp(item->channel, channel)) {
-            if (item->state == OUTBOX_QUEUED || item->state == OUTBOX_SENDING)
-                return OUTBOX_BUSY;
-            if (item->state == OUTBOX_UNCERTAIN && !accept_duplicate &&
-                !strncmp(content, item->text, strlen(item->text)) &&
-                contains_files(files, item->files))
-                return OUTBOX_CONFIRM_DUPLICATION;
-        }
+        /* A send already queued or in flight in this channel does not block a
+         * new one: it waits behind it and outbox_poll() dispatches in order. */
+        if (item->id && !strcmp(item->channel, channel) && item->state == OUTBOX_UNCERTAIN &&
+            !accept_duplicate && !strncmp(content, item->text, strlen(item->text)) &&
+            contains_files(files, item->files))
+            return OUTBOX_CONFIRM_DUPLICATION;
     }
     if (!slot)
         slot = oldest;
@@ -353,6 +449,7 @@ static outbox_submit_result enqueue(outbox *box, const char *channel, const char
         dispose_operation(slot);
     slot->id = ++box->next_id;
     slot->generation = box->generation;
+    slot->submitted_at = g_get_real_time() / G_USEC_PER_SEC;
     slot->revision = editor ? editor->revision : 0;
     snprintf(slot->reply, sizeof(slot->reply), "%s", reply ? reply : "");
     slot->reply_revision = editor ? editor->reply_revision : 0;
@@ -367,6 +464,34 @@ static outbox_submit_result enqueue(outbox *box, const char *channel, const char
     return OUTBOX_ACCEPTED;
 }
 
+static void consume_draft(outbox *box, operation *item)
+{
+    draft *editor = find_draft(box, item->channel, false);
+    if (!editor)
+        return;
+    /* IDs distinguish submitted files from later additions, even with equal names. */
+    for (guint i = 0; item->files && i < item->files->len; ++i)
+        outbox_remove_attachment(box, item->channel,
+                                 attachment_id(g_ptr_array_index(item->files, i)));
+    if (editor->reply_revision == item->reply_revision && !strcmp(editor->reply, item->reply)) {
+        editor->reply[0] = 0;
+        ++editor->reply_revision;
+        mark_dirty(box);
+    }
+    if (!editor->text || !item->prefix_untouched || editor->revision == UINT64_MAX)
+        return;
+    size_t length = strlen(item->text);
+    if (strncmp(editor->text, item->text, length))
+        return;
+    char breaks[OUTBOX_TEXT_BYTES];
+    set_graphemebreaks_utf8((const utf8_t *)editor->text, strlen(editor->text), NULL, breaks);
+    if (length && breaks[length - 1] != GRAPHEMEBREAK_BREAK)
+        return;
+    memmove(editor->text, editor->text + length, strlen(editor->text + length) + 1);
+    ++editor->revision;
+    mark_dirty(box);
+}
+
 outbox_submit_result outbox_submit(outbox *box, const char *channel, bool accept_duplicate,
                                    uint64_t *id)
 {
@@ -375,8 +500,20 @@ outbox_submit_result outbox_submit(outbox *box, const char *channel, bool accept
     if (!synchronize(box))
         return OUTBOX_NO_SESSION;
     draft *item = find_draft(box, channel, false);
-    return enqueue(box, channel, item && item->text ? item->text : "", item ? item->reply : "",
-                   item ? item->files : NULL, accept_duplicate, id);
+    uint64_t accepted = 0;
+    outbox_submit_result result =
+        enqueue(box, channel, item && item->text ? item->text : "", item ? item->reply : "",
+                item ? item->files : NULL, accept_duplicate, &accepted);
+    if (result == OUTBOX_ACCEPTED) {
+        /* The message appears in the history at once; its text, reply and files
+         * leave the editor now and stay retryable in the operation. */
+        operation *sent = find_operation(box, accepted);
+        consume_draft(box, sent);
+        sent->prefix_untouched = false;
+    }
+    if (id)
+        *id = accepted;
+    return result;
 }
 
 outbox_submit_result outbox_retry(outbox *box, uint64_t id, bool accept_duplicate, uint64_t *new_id)
@@ -390,34 +527,40 @@ outbox_submit_result outbox_retry(outbox *box, uint64_t id, bool accept_duplicat
         return OUTBOX_BUSY;
     if (item->state == OUTBOX_UNCERTAIN && !accept_duplicate)
         return OUTBOX_CONFIRM_DUPLICATION;
-    return enqueue(box, item->channel, item->text, item->reply, item->files, accept_duplicate,
-                   new_id);
+    uint64_t accepted = 0;
+    outbox_submit_result result = enqueue(box, item->channel, item->text, item->reply, item->files,
+                                          accept_duplicate, &accepted);
+    /* The retry replaces the failed entry instead of showing the text twice. */
+    if (result == OUTBOX_ACCEPTED && (item = find_operation(box, id)))
+        dispose_operation(item);
+    if (new_id)
+        *new_id = accepted;
+    return result;
 }
 
-static void consume_confirmation(outbox *box, operation *item)
+/* Applies the result of the request in flight, when there is one. */
+static void consume_receipt(outbox *box)
 {
-    draft *editor = find_draft(box, item->channel, false);
-    if (!editor)
+    if (!auth_send_result_ready(box->session))
         return;
-    /* IDs distinguish submitted files from later additions, even with equal names. */
-    for (guint i = 0; item->files && i < item->files->len; ++i)
-        outbox_remove_attachment(box, item->channel,
-                                 attachment_id(g_ptr_array_index(item->files, i)));
-    if (editor->reply_revision == item->reply_revision && !strcmp(editor->reply, item->reply)) {
-        editor->reply[0] = 0;
-        ++editor->reply_revision;
+    auth_send_receipt receipt;
+    json_t *message = auth_take_send_result(box->session, &receipt);
+    operation *item = find_operation(box, receipt.operation_id);
+    if (item && receipt.generation == box->generation && receipt.generation == item->generation) {
+        item->state = receipt.outcome == AUTH_SEND_CONFIRMED   ? OUTBOX_CONFIRMED
+                      : receipt.outcome == AUTH_SEND_UNCERTAIN ? OUTBOX_UNCERTAIN
+                                                               : OUTBOX_FAILED;
+        item->status = receipt.status;
+        item->transmitted = receipt.transmitted;
+        item->cancelled = receipt.cancelled;
+        if (item->state == OUTBOX_CONFIRMED) {
+            item->confirmed = message;
+            message = NULL;
+            consume_draft(box, item);
+        }
     }
-    if (!editor->text || !item->prefix_untouched || editor->revision == UINT64_MAX)
-        return;
-    size_t length = strlen(item->text);
-    if (strncmp(editor->text, item->text, length))
-        return;
-    char breaks[OUTBOX_TEXT_BYTES];
-    set_graphemebreaks_utf8((const utf8_t *)editor->text, strlen(editor->text), NULL, breaks);
-    if (length && breaks[length - 1] != GRAPHEMEBREAK_BREAK)
-        return;
-    memmove(editor->text, editor->text + length, strlen(editor->text + length) + 1);
-    ++editor->revision;
+    json_decref(message);
+    box->active = 0;
 }
 
 void outbox_poll(outbox *box)
@@ -425,27 +568,10 @@ void outbox_poll(outbox *box)
     if (!box)
         return;
     bool verified = synchronize(box);
-    if (auth_send_result_ready(box->session)) {
-        auth_send_receipt receipt;
-        json_t *message = auth_take_send_result(box->session, &receipt);
-        operation *item = find_operation(box, receipt.operation_id);
-        if (item && receipt.generation == box->generation &&
-            receipt.generation == item->generation) {
-            item->state = receipt.outcome == AUTH_SEND_CONFIRMED   ? OUTBOX_CONFIRMED
-                          : receipt.outcome == AUTH_SEND_UNCERTAIN ? OUTBOX_UNCERTAIN
-                                                                   : OUTBOX_FAILED;
-            item->status = receipt.status;
-            item->transmitted = receipt.transmitted;
-            item->cancelled = receipt.cancelled;
-            if (item->state == OUTBOX_CONFIRMED) {
-                item->confirmed = message;
-                message = NULL;
-                consume_confirmation(box, item);
-            }
-        }
-        json_decref(message);
-        box->active = 0;
-    }
+    uint64_t now = 0;
+    if (verified && box->dirty && net_now_ms(&now) && now - box->dirty_at >= DRAFT_SAVE_DELAY_MS)
+        save_drafts(box);
+    consume_receipt(box);
     if (!verified || box->active)
         return;
     operation *next = NULL;
@@ -486,6 +612,31 @@ bool outbox_cancel(outbox *box, uint64_t id)
     return item->state == OUTBOX_SENDING && box->active == id && auth_cancel_send(box->session);
 }
 
+outbox_withdraw_result outbox_withdraw(outbox *box, uint64_t id)
+{
+    if (!box || !synchronize(box))
+        return OUTBOX_WITHDRAW_NONE;
+    operation *item = find_operation(box, id);
+    if (!item || item->confirmed || item->state == OUTBOX_CONFIRMED)
+        return OUTBOX_WITHDRAW_NONE;
+    if (item->state == OUTBOX_SENDING) {
+        /* The receipt of a cancelled request is ready at once: a body the server
+         * never fully received is dropped, one it may have kept stays uncertain. */
+        if (box->active != id || !auth_cancel_send(box->session))
+            return OUTBOX_WITHDRAW_NONE;
+        consume_receipt(box);
+        if ((item = find_operation(box, id)) && item->state == OUTBOX_UNCERTAIN)
+            return OUTBOX_WITHDRAW_UNCERTAIN;
+        if (item)
+            dispose_operation(item);
+        return OUTBOX_WITHDRAW_CANCELLED;
+    }
+    outbox_withdraw_result result =
+        item->state == OUTBOX_QUEUED ? OUTBOX_WITHDRAW_DEQUEUED : OUTBOX_WITHDRAW_DISCARDED;
+    dispose_operation(item);
+    return result;
+}
+
 static void view(const operation *item, outbox_operation *value)
 {
     *value = (outbox_operation){.id = item->id,
@@ -497,7 +648,32 @@ static void view(const operation *item, outbox_operation *value)
                                 .content = item->text ? item->text : "",
                                 .reply_to = item->reply,
                                 .transmitted = item->transmitted,
-                                .cancelled = item->cancelled};
+                                .cancelled = item->cancelled,
+                                .submitted_at = item->submitted_at,
+                                .file_count = item->files ? item->files->len : 0};
+}
+
+size_t outbox_unconfirmed(outbox *box, const char *channel, outbox_operation *values, size_t limit)
+{
+    if (!box || !valid_channel(channel) || !synchronize(box))
+        return 0;
+    size_t count = 0;
+    uint64_t after = 0;
+    while (count < limit) {
+        operation *next = NULL;
+        for (size_t i = 0; i < OUTBOX_OPERATION_LIMIT; ++i) {
+            operation *item = &box->operations[i];
+            if (item->id > after && item->state != OUTBOX_CONFIRMED &&
+                item->generation == box->generation && !strcmp(item->channel, channel) &&
+                (!next || item->id < next->id))
+                next = item;
+        }
+        if (!next)
+            break;
+        view(next, &values[count++]);
+        after = next->id;
+    }
+    return count;
 }
 
 bool outbox_get_operation(outbox *box, uint64_t id, outbox_operation *value)
@@ -509,6 +685,19 @@ bool outbox_get_operation(outbox *box, uint64_t id, outbox_operation *value)
         return false;
     view(item, value);
     return true;
+}
+
+bool outbox_pending(outbox *box, const char *channel)
+{
+    if (!box || !valid_channel(channel) || !synchronize(box))
+        return false;
+    for (size_t i = 0; i < OUTBOX_OPERATION_LIMIT; ++i) {
+        const operation *item = &box->operations[i];
+        if (item->id && !strcmp(channel, item->channel) &&
+            (item->state == OUTBOX_QUEUED || item->state == OUTBOX_SENDING))
+            return true;
+    }
+    return false;
 }
 
 bool outbox_latest(outbox *box, const char *channel, outbox_operation *value)
@@ -572,30 +761,30 @@ const char *outbox_operation_notice(const outbox_operation *item)
     if (!item)
         return "";
     if (item->state == OUTBOX_QUEUED)
-        return "Aguardando para enviar.";
+        return _("Aguardando para enviar.");
     if (item->state == OUTBOX_SENDING)
-        return "Enviando mensagem; você pode continuar digitando.";
+        return _("Enviando mensagem; você pode continuar digitando.");
     if (item->state == OUTBOX_CONFIRMED)
-        return "Mensagem confirmada pelo servidor.";
+        return _("Mensagem confirmada pelo servidor.");
     if (item->state == OUTBOX_UNCERTAIN)
-        return "Envio sem confirmação. Pode já existir; reenviar pode duplicar.";
+        return _("Envio sem confirmação. Pode já existir; reenviar pode duplicar.");
     if (item->cancelled)
-        return "Envio cancelado; rascunho preservado.";
+        return _("Envio cancelado; rascunho preservado.");
     switch (item->status) {
     case 400:
     case 413:
     case 415:
     case 422:
-        return "Mensagem recusada. Confira o texto; rascunho preservado.";
+        return _("Mensagem recusada. Confira o texto; rascunho preservado.");
     case 401:
-        return "Envio não autorizado. Confirme a sessão antes de tentar novamente.";
+        return _("Envio não autorizado. Confirme a sessão antes de tentar novamente.");
     case 403:
-        return "Sem permissão para enviar neste canal; rascunho preservado.";
+        return _("Sem permissão para enviar neste canal; rascunho preservado.");
     case 404:
-        return "Conversa indisponível; rascunho preservado.";
+        return _("Conversa indisponível; rascunho preservado.");
     case 429:
-        return "Limite de envios atingido. Aguarde e tente manualmente.";
+        return _("Limite de envios atingido. Aguarde e tente manualmente.");
     default:
-        return "Não foi possível enviar; rascunho preservado.";
+        return _("Não foi possível enviar; rascunho preservado.");
     }
 }

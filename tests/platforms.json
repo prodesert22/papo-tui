@@ -44,16 +44,28 @@
   "tests/terminal/test_app_modes.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
   },
+  "tests/terminal/test_linux_console.py": {
+    "windows": "Emulates the Linux virtual console (TERM=linux), which exists only on Linux"
+  },
   "tests/terminal/test_media_cadence.py": {
     "windows": "POSIX media cadence fixtures; native ConPTY media lifecycle scenarios are registered separately"
   },
   "tests/terminal/test_attachments.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
   },
+  "tests/terminal/test_downloads.py": {
+    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
+  },
   "tests/terminal/test_emojis_terminal.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
   },
   "tests/terminal/test_footer_terminal.py": {
+    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
+  },
+  "tests/terminal/test_language_terminal.py": {
+    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
+  },
+  "tests/terminal/test_quick_switcher.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
   },
   "tests/terminal/test_history_terminal.py": {
@@ -69,6 +81,12 @@
   "tests/terminal/test_media_backends.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
   },
+  "tests/terminal/test_gif_attachments.py": {
+    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
+  },
+  "tests/terminal/test_gif_picker.py": {
+    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
+  },
   "tests/terminal/test_media_modal.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
   },
@@ -82,6 +100,12 @@
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
   },
   "tests/terminal/test_members_media.py": {
+    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
+  },
+  "tests/terminal/test_call_media.py": {
+    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
+  },
+  "tests/terminal/test_call_portal.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
   },
   "tests/terminal/test_mentions.py": {
@@ -114,6 +138,9 @@
   "tests/terminal/test_terminal_synchronization.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
   },
+  "tests/terminal/test_termux_keyboard.py": {
+    "windows": "Termux is an Android terminal; the scenario needs the POSIX pseudo terminal mouse reports it consumes"
+  },
   "tests/terminal/test_typing_terminal.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
   },
@@ -144,5 +171,51 @@
   },
   "tests/terminal/test_channel_preferences.py": {
     "windows": "POSIX PTY/graphics channel-menu fixtures; portable mute persistence is checked natively by channel-mutes-unit"
+  },
+  "tests/terminal/test_accessibility_terminal.py": {
+    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
+  },
+  "tests/terminal/test_shortcuts_terminal.py": {
+    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
+  },
+  "tests/terminal/test_update_terminal.py": {
+    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
+  },
+  "tests/terminal/test_update_download.py": {
+    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
+  },
+  "tests/terminal/test_update_install.py": {
+    "windows": "Replacing an AppImage or an unpacked archive exists on Linux only"
+  },
+  "tests/terminal/test_server_settings.py": {
+    "skips": {
+      "windows": {
+        "ServerSettings.test_emojis_are_added_from_a_file_and_deleted": "Native Windows file dialogs cannot be driven through ConPTY",
+        "ServerSettings.test_nickname_avatar_and_revocation_of_a_webhook": "Native Windows file dialogs cannot be driven through ConPTY"
+      }
+    }
+  },
+  "tests/terminal/test_profile_edit.py": {
+    "skips": {
+      "windows": {
+        "ProfileEdit.test_images_within_limits_are_sent_unchanged_and_larger_ones_reduced": "Native Windows file dialogs cannot be driven through ConPTY"
+      }
+    }
+  },
+  "tests/integration/test_release.py": {
+    "skips": {
+      "windows": {
+        "ReleaseCLI.test_help_colors_only_structure_on_a_terminal": "pseudo-terminals are POSIX only"
+      }
+    }
+  },
+  "tests/unit/test_terminal_stream.py": {
+    "skips": {
+      "windows": {
+        "PosixTerminalReads.test_a_redraw_that_arrives_in_pieces_is_read_whole": "POSIX pseudo-terminal reads; test_terminal_windows.py covers the ConPTY ones",
+        "PosixTerminalReads.test_output_that_never_pauses_extends_a_read_by_a_limited_time": "POSIX pseudo-terminal reads; test_terminal_windows.py covers the ConPTY ones",
+        "PosixTerminalReads.test_a_read_without_output_lasts_only_its_time": "POSIX pseudo-terminal reads; test_terminal_windows.py covers the ConPTY ones"
+      }
+    }
   }
 }

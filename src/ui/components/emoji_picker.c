@@ -4,6 +4,9 @@
 #include "ui/components/emoji_picker.h"
 #include "model/text/emoji_catalog.h"
 #include "model/text/emoji_usage.h"
+#include "model/text/translation.h"
+#include "net/clock.h"
+#include "net/gif_search.h"
 #include "ui/components/theme.h"
 #include "ui/input/shortcuts.h"
 #include <glib.h>
@@ -24,10 +27,14 @@ struct emoji_picker {
     text_buffer search;
     emoji_match *matches;
     emoji_usage *usage;
-    char **unicode_search;
+    char **unicode_search, **unicode_names;
     size_t count, selected, first;
     uint64_t revision, generation;
-    bool open, server, suggesting, dismissed, reaction;
+    bool open, server, gif, suggesting, dismissed, reaction;
+    auth_client *gif_auth; /* Borrowed; the search itself is created on first use. */
+    gif_search *gifs;
+    gif_state gif_seen;
+    size_t gif_seen_count;
     json_t *reaction_choice;
     size_t start, end;
     int focus, columns, rows, left, top, width, height, tile_width, tile_height, image_rows;
@@ -69,8 +76,38 @@ static const char *item_key(emoji_picker *p, uint32_t id)
     const unicode_emoji *e = emoji_catalog_get(id - 1);
     return e ? e->text : "";
 }
+/* An emoji's other names as they are typed, each after a space:
+ * " :+1: :thumbup:". Names that do not fit are left out whole. */
+static void alias_list(const unicode_emoji *e, char *out, size_t size)
+{
+    size_t used = 0;
+    *out = 0;
+    for (const char *alias = e ? e->aliases : ""; *alias;) {
+        size_t length = strcspn(alias, " ");
+        int written = snprintf(out + used, size - used, " :%.*s:", (int)length, alias);
+        if (written < 0 || (size_t)written >= size - used) {
+            out[used] = 0;
+            return;
+        }
+        used += (size_t)written;
+        alias += length + strspn(alias + length, " ");
+    }
+}
+/* Every name that types the item: ":thumbsup: :+1: :thumbup: :thumbs_up:".
+ * The aliases fill what the name leaves of out, so one that does not fit is
+ * left out whole instead of being cut. */
+static void item_names(emoji_picker *p, uint32_t id, char *out, size_t size)
+{
+    int written = snprintf(out, size, ":%s:", item_name(p, id));
+    if (written < 0 || (size_t)written >= size)
+        return;
+    alias_list(id & ICON_CUSTOM ? NULL : emoji_catalog_get(id - 1), out + written,
+               size - (size_t)written);
+}
 static void remember(emoji_picker *p)
 {
+    if (p->gif)
+        return;
     snprintf(p->selected_key, sizeof(p->selected_key), "%s",
              p->selected < p->count ? item_key(p, p->matches[p->selected].id) : "");
 }
@@ -81,45 +118,145 @@ static void usage_key(emoji_picker *p, uint32_t id, char key[164])
 static int compare_matches(const void *a, const void *b)
 {
     const emoji_match *x = a, *y = b;
+    /* A complete name is a shortcut: it leads whatever is used more often. */
+    if (!x->quality != !y->quality)
+        return x->quality ? 1 : -1;
     if (x->uses != y->uses)
         return x->uses > y->uses ? -1 : 1;
     if (x->quality != y->quality)
         return x->quality < y->quality ? -1 : 1;
     return x->order < y->order ? -1 : x->order != y->order;
 }
+/* Whether query begins name once the spaces of name are skipped, so that
+ * "pointup" meets "point up"; whole tells that it also ends it. */
+static bool joined_prefix(const char *name, size_t length, const char *query, bool *whole)
+{
+    size_t at = 0;
+    for (; *query; ++query) {
+        while (at < length && name[at] == ' ')
+            ++at;
+        if (at == length || name[at++] != *query)
+            return false;
+    }
+    while (at < length && name[at] == ' ')
+        ++at;
+    *whole = at == length;
+    return true;
+}
+/* How a folded query meets one folded name: 0 is the whole name, 1 its
+ * beginning, 2 another part of it and 3 none of it. joined is the query
+ * without its spaces: it may run over the words of the name from the start
+ * of any of them. */
+static int name_quality(const char *name, size_t length, const char *query, const char *joined)
+{
+    size_t size = strlen(query);
+    int best = 3;
+    if (size <= length && !memcmp(name, query, size))
+        best = size == length ? 0 : 1;
+    else if (g_strstr_len(name, (gssize)length, query))
+        best = 2;
+    for (size_t at = 0; *joined && best && at < length; ++at) {
+        bool whole;
+        if (name[at] == ' ' || (at && name[at - 1] != ' ') ||
+            !joined_prefix(name + at, length - at, joined, &whole))
+            continue;
+        int quality = at ? 2 : whole ? 0 : 1;
+        if (quality < best)
+            best = quality;
+    }
+    return best;
+}
+/* The best match among folded names, one per line; what else the search
+ * covers, such as keywords, counts as 3. */
+static int names_quality(const char *names, const char *query, const char *joined)
+{
+    int best = *query ? 3 : 0;
+    for (const char *name = names; *name && best;) {
+        size_t length = strcspn(name, "\n");
+        int quality = name_quality(name, length, query, joined);
+        if (quality < best)
+            best = quality;
+        name += length + (name[length] == '\n');
+    }
+    return best;
+}
+static void free_index(char **index, size_t count)
+{
+    for (size_t i = 0; index && i < count; ++i)
+        g_free(index[i]);
+    free(index);
+}
+/* Adds the folded form of one name and its line end; false when it cannot. */
+static bool add_folded(GString *names, const char *name, size_t length)
+{
+    char *copy = g_strndup(name, length), *folded = fold(copy);
+    g_free(copy);
+    if (!folded)
+        return false;
+    g_string_append_printf(names, "%s\n", folded);
+    g_free(folded);
+    return true;
+}
+/* The folded names an emoji answers to, one per line: its Discord name, the
+ * aliases and the CLDR names. Caller g_free(). */
+static char *folded_names(const unicode_emoji *e)
+{
+    GString *names = g_string_new(NULL);
+    bool ok = add_folded(names, e->name, strlen(e->name)) &&
+              add_folded(names, e->portuguese, strlen(e->portuguese)) &&
+              add_folded(names, e->english, strlen(e->english));
+    for (const char *alias = e->aliases; ok && *alias;) {
+        size_t length = strcspn(alias, " ");
+        ok = add_folded(names, alias, length);
+        alias += length + strspn(alias + length, " ");
+    }
+    return g_string_free(names, !ok);
+}
 static bool prepare_search(emoji_picker *p)
 {
     if (p->unicode_search)
         return true;
     size_t count = emoji_catalog_count();
-    char **index = calloc(count, sizeof(*index));
-    if (!index)
-        return false;
-    for (size_t i = 0; i < count; ++i) {
+    char **index = calloc(count, sizeof(*index)), **names = calloc(count, sizeof(*names));
+    bool ok = index && names;
+    for (size_t i = 0; ok && i < count; ++i) {
         const unicode_emoji *e = emoji_catalog_get(i);
-        char *words = g_strdup_printf("%s %s %s %s", e->name, e->english, e->keywords, e->text);
+        char *words = g_strdup_printf("%s %s %s %s %s %s", e->name, e->aliases, e->portuguese,
+                                      e->english, e->keywords, e->text);
         index[i] = words ? fold(words) : NULL;
         g_free(words);
-        if (!index[i]) {
-            for (size_t j = 0; j < i; ++j)
-                g_free(index[j]);
-            free(index);
-            return false;
-        }
+        names[i] = folded_names(e);
+        ok = index[i] && names[i];
+    }
+    if (!ok) {
+        free_index(index, count);
+        free_index(names, count);
+        return false;
     }
     p->unicode_search = index;
+    p->unicode_names = names;
     return true;
 }
 static void update_matches(emoji_picker *p)
 {
     if ((p->suggesting || !p->server) && !prepare_search(p)) {
         p->count = 0;
-        snprintf(p->error, sizeof(p->error), "Não foi possível carregar a busca de emojis.");
+        snprintf(p->error, sizeof(p->error), _("Não foi possível carregar a busca de emojis."));
         return;
     }
     char query[TEXT_UTF8_BYTES];
     text_encode(&p->search, query);
-    char *normalized = fold(query);
+    /* A name may be searched as it is written in a message, as in :+1:. */
+    char *end = query + strlen(query);
+    while (end > query && end[-1] == ':')
+        *--end = 0;
+    char *normalized = fold(query + strspn(query, ":"));
+    /* The underscores of a name may be left out: pointup finds point_up. */
+    char *joined = g_strdup(normalized ? normalized : ""), *tail = joined;
+    for (const char *c = joined; *c; ++c)
+        if (*c != ' ')
+            *tail++ = *c;
+    *tail = 0;
     p->count = 0;
     size_t unicode_count = emoji_catalog_count(), custom_count = chat_assets_emoji_count(p->assets);
     size_t count = p->suggesting ? unicode_count + custom_count
@@ -131,22 +268,13 @@ static void update_matches(emoji_picker *p)
         uint32_t id = (uint32_t)(index + 1) | (custom ? ICON_CUSTOM : 0);
         const unicode_emoji *e = !custom ? emoji_catalog_get(index) : NULL;
         char *candidate = e ? p->unicode_search[index] : fold(item_name(p, id));
-        if (candidate && normalized && strstr(candidate, normalized)) {
+        int quality =
+            candidate && normalized
+                ? names_quality(e ? p->unicode_names[index] : candidate, normalized, joined)
+                : 3;
+        if (candidate && normalized && (quality < 3 || strstr(candidate, normalized))) {
             char key[164];
             usage_key(p, id, key);
-            char *name = *normalized ? fold(item_name(p, id)) : NULL;
-            char *english = *normalized && e ? fold(e->english) : NULL;
-            int quality = 3;
-            if (!*normalized || (name && !strcmp(name, normalized)) ||
-                (english && !strcmp(english, normalized)))
-                quality = 0;
-            else if ((name && g_str_has_prefix(name, normalized)) ||
-                     (english && g_str_has_prefix(english, normalized)))
-                quality = 1;
-            else if ((name && strstr(name, normalized)) || (english && strstr(english, normalized)))
-                quality = 2;
-            g_free(name);
-            g_free(english);
             p->matches[p->count++] =
                 (emoji_match){id, emoji_usage_count(p->usage, key), i, quality};
         }
@@ -154,6 +282,7 @@ static void update_matches(emoji_picker *p)
             g_free(candidate);
     }
     g_free(normalized);
+    g_free(joined);
     qsort(p->matches, p->count, sizeof(*p->matches), compare_matches);
     p->selected = 0;
     for (size_t i = 0; i < p->count; ++i)
@@ -188,15 +317,52 @@ void emoji_picker_destroy(emoji_picker *p)
     if (p) {
         if (p->window)
             delwin(p->window);
-        if (p->unicode_search)
-            for (size_t i = 0; i < emoji_catalog_count(); ++i)
-                g_free(p->unicode_search[i]);
-        free(p->unicode_search);
+        free_index(p->unicode_search, emoji_catalog_count());
+        free_index(p->unicode_names, emoji_catalog_count());
         free(p->matches);
+        gif_search_destroy(p->gifs);
         json_decref(p->reaction_choice);
         emoji_usage_destroy(p->usage);
         free(p);
     }
+}
+void emoji_picker_gifs(emoji_picker *p, auth_client *auth)
+{
+    if (p)
+        p->gif_auth = auth;
+}
+static uint64_t now_ms(void)
+{
+    uint64_t now = 0;
+    net_now_ms(&now);
+    return now;
+}
+/* The GIF source shows what the search returned; typing asks for a new search. */
+static void gif_query(emoji_picker *p)
+{
+    char query[TEXT_UTF8_BYTES];
+    text_encode(&p->search, query);
+    p->count = p->selected = p->first = 0;
+    p->error[0] = 0;
+    gif_search_request(p->gifs, query, now_ms());
+    p->gif_seen = gif_search_state(p->gifs);
+    p->gif_seen_count = 0;
+}
+static void select_source(emoji_picker *p, int source)
+{
+    /* The transfer directory is only created once someone asks for GIFs. */
+    if (source == 2 && !p->gifs && p->gif_auth && !p->reaction)
+        p->gifs = gif_search_create(p->gif_auth);
+    if (source == 2 && (!p->gifs || p->reaction))
+        source = 1;
+    p->server = source == 1;
+    p->gif = source == 2;
+    p->selected_key[0] = 0;
+    p->first = 0;
+    if (p->gif)
+        gif_query(p);
+    else
+        update_matches(p);
 }
 bool emoji_picker_open(const emoji_picker *p)
 {
@@ -206,7 +372,9 @@ void emoji_picker_close(emoji_picker *p)
 {
     if (!p)
         return;
-    p->open = p->suggesting = p->reaction = false;
+    /* The GIF source belongs to the open picker: left on, completing a :name:
+     * would insert the GIF last selected instead of the emoji. */
+    p->open = p->suggesting = p->reaction = p->gif = false;
     if (p->window) {
         delwin(p->window);
         p->window = NULL;
@@ -259,6 +427,22 @@ bool emoji_picker_update(emoji_picker *p, chat_assets *assets, const char *chann
         p->generation = generation;
     }
     p->assets = assets;
+    if (p->open && p->gif && p->gifs) {
+        bool changed = gif_search_poll(p->gifs, now_ms());
+        size_t count = gif_search_count(p->gifs);
+        gif_state state = gif_search_state(p->gifs);
+        if (changed || state != p->gif_seen || count != p->gif_seen_count) {
+            p->gif_seen = state;
+            p->gif_seen_count = count;
+            p->count = count;
+            if (p->selected >= count)
+                p->selected = count ? count - 1 : 0;
+            snprintf(p->error, sizeof(p->error), "%s",
+                     state == GIF_SEARCH_FAILED ? gif_search_error(p->gifs) : "");
+            return true;
+        }
+        return open != (p->open || p->suggesting);
+    }
     if ((p->open || p->suggesting) && p->revision != chat_assets_emoji_revision(assets)) {
         update_matches(p);
         return true;
@@ -280,6 +464,22 @@ static bool word(uint32_t c)
 {
     return g_unichar_isalnum(c) || c == '_' || c == '-' || c == '+' || c == '.';
 }
+/* The colon at index colon ends a server emoji's :name:, as completing one
+ * inserts, so another completion may start right after it. */
+static bool ends_server_emoji(const emoji_picker *p, const text_buffer *b, size_t colon)
+{
+    for (size_t i = 0; i < chat_assets_emoji_count(p->assets); ++i) {
+        text_buffer name;
+        if (!text_decode(&name, chat_assets_emoji(p->assets, i)->name) || !name.length ||
+            name.length + 1 > colon)
+            continue;
+        size_t start = colon - name.length;
+        if (b->data[start - 1] == ':' &&
+            !memcmp(b->data + start, name.data, name.length * sizeof(*b->data)))
+            return true;
+    }
+    return false;
+}
 bool emoji_picker_suggest(emoji_picker *p, text_buffer *b, bool enabled)
 {
     if (!p || p->open)
@@ -293,8 +493,8 @@ bool emoji_picker_suggest(emoji_picker *p, text_buffer *b, bool enabled)
     while (at && word(b->data[at - 1]))
         --at;
     if (!at || b->data[at - 1] != ':' ||
-        (at > 1 && (word(b->data[at - 2]) || b->data[at - 2] == ':' || b->data[at - 2] == '/' ||
-                    b->data[at - 2] == '\\')) ||
+        (at > 1 && (word(b->data[at - 2]) || b->data[at - 2] == '/' || b->data[at - 2] == '\\' ||
+                    (b->data[at - 2] == ':' && !ends_server_emoji(p, b, at - 2)))) ||
         icons_literal(b->data, at - 1)) {
         emoji_picker_close(p);
         p->dismissed = false;
@@ -335,21 +535,28 @@ static void move_selection(emoji_picker *p, int delta)
             (size_t)delta >= p->count - p->selected ? p->count - 1 : p->selected + (size_t)delta;
     remember(p);
 }
-static bool choose(emoji_picker *p, text_buffer *editor)
+static bool choose_gif(emoji_picker *p, text_buffer *editor)
 {
-    if (p->selected >= p->count)
+    const gif_result *r = gif_search_result(p->gifs, p->selected);
+    if (!r || !editor)
         return false;
-    uint32_t id = p->matches[p->selected].id;
-    if (p->reaction) {
-        json_t *choice =
-            json_pack("{s:s}", id & ICON_CUSTOM ? "emoji_id" : "unicode", item_key(p, id));
-        if (!choice)
-            return false;
-        json_decref(p->reaction_choice);
-        p->reaction_choice = choice;
-        emoji_picker_close(p);
-        return true;
+    /* The address goes into the draft: the server turns the link into the
+     * preview, so nothing is promised beyond what the draft already does. */
+    char value[1100];
+    snprintf(value, sizeof(value), "%s ", r->url);
+    text_buffer insertion;
+    text_buffer next = *editor;
+    if (!text_decode(&insertion, value) || !text_insert_buffer(&next, &insertion)) {
+        snprintf(p->error, sizeof(p->error), _("O endereço do GIF excede o limite do editor."));
+        return false;
     }
+    *editor = next;
+    emoji_picker_close(p);
+    return true;
+}
+/* Puts the item in the draft, over the name being completed if there is one. */
+static bool insert_item(emoji_picker *p, text_buffer *editor, uint32_t id)
+{
     if (!editor)
         return false;
     char value[256];
@@ -367,7 +574,7 @@ static bool choose(emoji_picker *p, text_buffer *editor)
         next.selecting = true;
     }
     if (!text_decode(&insertion, value) || !text_insert_buffer(&next, &insertion)) {
-        snprintf(p->error, sizeof(p->error), "O emoji excede o limite do editor.");
+        snprintf(p->error, sizeof(p->error), _("O emoji excede o limite do editor."));
         return false;
     }
     *editor = next;
@@ -376,6 +583,42 @@ static bool choose(emoji_picker *p, text_buffer *editor)
     emoji_usage_record(p->usage, key);
     emoji_picker_close(p);
     return true;
+}
+static bool choose(emoji_picker *p, text_buffer *editor)
+{
+    if (p->gif)
+        return choose_gif(p, editor);
+    if (p->selected >= p->count)
+        return false;
+    uint32_t id = p->matches[p->selected].id;
+    if (p->reaction) {
+        json_t *choice =
+            json_pack("{s:s}", id & ICON_CUSTOM ? "emoji_id" : "unicode", item_key(p, id));
+        if (!choice)
+            return false;
+        json_decref(p->reaction_choice);
+        p->reaction_choice = choice;
+        emoji_picker_close(p);
+        return true;
+    }
+    return insert_item(p, editor, id);
+}
+/* Typing the colon that closes a complete name, as in :+1:, inserts the emoji
+ * it names. A server emoji with that name keeps its text, which is how the
+ * server knows it. */
+static bool complete_name(emoji_picker *p, text_buffer *editor)
+{
+    char name[TEXT_UTF8_BYTES];
+    if (!editor || !p->search.length || editor->cursor != p->end ||
+        editor->cursor != p->start + 1 + p->search.length || !text_encode(&p->search, name))
+        return false;
+    const unicode_emoji *e = emoji_catalog_named(name);
+    if (!e)
+        return false;
+    for (size_t i = 0; i < chat_assets_emoji_count(p->assets); ++i)
+        if (!strcmp(chat_assets_emoji(p->assets, i)->name, name))
+            return false;
+    return insert_item(p, editor, (uint32_t)(emoji_catalog_index(e) + 1));
 }
 bool emoji_picker_key(emoji_picker *p, text_buffer *editor, int type, uint32_t key, bool *inserted)
 {
@@ -398,16 +641,21 @@ bool emoji_picker_key(emoji_picker *p, text_buffer *editor, int type, uint32_t k
                                                  : p->rows);
             return true;
         }
+        if (type == OK && key == ':')
+            return *inserted = complete_name(p, editor);
         return false;
     }
     if (!emoji_picker_open(p))
         return false;
-    if ((type == OK && key == 27) || (shortcut_is(type, key, SHORTCUT_EMOJIS))) {
+    if ((type == OK && key == 27) || (shortcut_is(type, key, KEYMAP_EMOJIS))) {
         emoji_picker_close(p);
         return true;
     }
-    if (type == OK && key == 18) {
-        chat_assets_emojis_request(p->assets, true);
+    if (shortcut_is(type, key, KEYMAP_REFRESH)) {
+        if (p->gif)
+            gif_query(p);
+        else
+            chat_assets_emojis_request(p->assets, true);
         return true;
     }
     if (type == KEY_CODE_YES && (key == KEY_UP || key == KEY_DOWN)) {
@@ -425,10 +673,9 @@ bool emoji_picker_key(emoji_picker *p, text_buffer *editor, int type, uint32_t k
         return true;
     }
     if (p->focus == 1 && type == KEY_CODE_YES && (key == KEY_LEFT || key == KEY_RIGHT)) {
-        p->server = key == KEY_RIGHT;
-        p->selected_key[0] = 0;
-        p->first = 0;
-        update_matches(p);
+        int source = p->gif ? 2 : p->server ? 1 : 0;
+        select_source(p,
+                      key == KEY_RIGHT ? (source < 2 ? source + 1 : 2) : (source ? source - 1 : 0));
         return true;
     }
     if ((type == OK && (key == '\n' || key == '\r')) ||
@@ -465,7 +712,10 @@ bool emoji_picker_key(emoji_picker *p, text_buffer *editor, int type, uint32_t k
         if (text_edit(&p->search, type, key, p->width > 12 ? p->width - 12 : 20, false)) {
             p->error[0] = p->selected_key[0] = 0;
             p->first = 0;
-            update_matches(p);
+            if (p->gif)
+                gif_query(p);
+            else
+                update_matches(p);
         }
     }
     return true;
@@ -511,12 +761,9 @@ bool emoji_picker_mouse(emoji_picker *p, text_buffer *editor, const MEVENT *even
     if (y == 1) {
         p->focus = 0;
         text_click(&p->search, p->width - 12, 0, x - 9);
-    } else if (y == 2 && x >= 2 && x < 24) {
-        p->server = x >= 13;
+    } else if (y == 2 && x >= 2 && x < 31) {
         p->focus = 1;
-        p->selected_key[0] = 0;
-        p->first = 0;
-        update_matches(p);
+        select_source(p, x >= 25 ? 2 : x >= 13 ? 1 : 0);
     } else if (y >= 4 && y < 4 + p->rows * p->tile_height && x >= 2 &&
                x < 2 + p->columns * p->tile_width) {
         size_t index =
@@ -557,9 +804,24 @@ void emoji_picker_draw(emoji_picker *p)
     p->tile_width = image_columns + 2 > 12 ? image_columns + 2 : 12;
     p->tile_height = p->image_rows + 2;
     p->columns = (width - 4) / p->tile_width;
+    if (p->gif) {
+        p->columns = width >= 48 ? 3 : 2;
+        p->image_rows = 4;
+        p->tile_height = p->image_rows + 2;
+    }
+    /* The Linux console has no emoji glyphs: emojis are listed by name, one
+     * per row, and the chosen row takes the focus fill. */
+    bool list = theme_text_symbols() && !p->gif;
+    if (list) {
+        p->columns = 1;
+        p->image_rows = 0;
+        p->tile_height = 1;
+    }
     if (p->columns < 1)
         p->columns = 1;
     p->tile_width = (width - 4) / p->columns;
+    if (p->gif)
+        image_columns = p->tile_width - 2;
     p->rows = (height - 7) / p->tile_height;
     if (p->rows < 1)
         p->rows = 1;
@@ -579,33 +841,60 @@ void emoji_picker_draw(emoji_picker *p)
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
     box(w, 0, 0);
     wattrset(w, COLOR_PAIR(THEME_PANEL_ACCENT) | A_BOLD);
-    text_label(w, 0, 2, width - 4, p->reaction ? " Reagir · Esc voltar " : " Emojis · Esc voltar ");
+    text_label(w, 0, 2, width - 4,
+               p->reaction ? _(" Reagir · Esc voltar ") : _(" Emojis · Esc voltar "));
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
-    text_label(w, 1, 2, 7, "Buscar:");
+    text_label(w, 1, 2, 7, _("Buscar:"));
     wattrset(w, COLOR_PAIR(p->focus == 0 ? THEME_FOCUS_AREA : THEME_PANEL));
     mvwhline(w, 1, 9, ' ', width - 12);
     text_layout search;
     text_measure(&p->search, width - 12, &search);
     text_draw(w, &p->search, &search, search.cursor_row, 1, 1, 9);
-    wattrset(w, COLOR_PAIR(!p->server ? THEME_PANEL_ACCENT : THEME_PANEL_MUTED) |
+    /* Like a tab: the chosen source is white while the row has focus. */
+    int chosen = p->focus == 1 ? THEME_PROFILE_BUTTON_FOCUS : THEME_PANEL_ACCENT;
+    wattrset(w, COLOR_PAIR(!p->server && !p->gif ? chosen : THEME_PANEL_MUTED) |
                     (p->focus == 1 ? A_BOLD : 0));
-    text_label(w, 2, 2, 10, "[Unicode]");
-    wattrset(w, COLOR_PAIR(p->server ? THEME_PANEL_ACCENT : THEME_PANEL_MUTED) |
-                    (p->focus == 1 ? A_BOLD : 0));
-    text_label(w, 2, 13, 11, "[Servidor]");
-    for (size_t i = p->first; i < p->count && i < p->first + page; ++i) {
+    text_label(w, 2, 2, 10, _("[Unicode]"));
+    wattrset(w, COLOR_PAIR(p->server ? chosen : THEME_PANEL_MUTED) | (p->focus == 1 ? A_BOLD : 0));
+    text_label(w, 2, 13, 11, _("[Servidor]"));
+    if (p->gif_auth && !p->reaction) {
+        wattrset(w, COLOR_PAIR(p->gif ? chosen : THEME_PANEL_MUTED) | (p->focus == 1 ? A_BOLD : 0));
+        text_label(w, 2, 25, 5, _("[GIF]"));
+    }
+    for (size_t i = p->first; p->gif && i < p->count && i < p->first + page; ++i) {
+        const gif_result *r = gif_search_result(p->gifs, i);
+        if (!r)
+            break;
         int y = 4 + (int)((i - p->first) / (size_t)p->columns) * p->tile_height;
         int x = 2 + (int)((i - p->first) % (size_t)p->columns) * p->tile_width;
-        int image_x = x + (p->tile_width - image_columns) / 2;
-        uint32_t id = p->matches[i].id;
         int pair = i == p->selected ? THEME_FOCUS_AREA : THEME_PANEL;
         wattrset(w, COLOR_PAIR(pair));
         for (int row = 0; row <= p->image_rows; ++row)
             mvwhline(w, y + row, x, ' ', p->tile_width - 1);
+        /* Without graphics the title alone identifies the tile. */
+        icons_url_picture(p->icons, w, r->thumb_url, "emoji-picker", i, y, x + 1, image_columns,
+                          p->image_rows, pair);
+        text_label(w, y + p->image_rows, x, p->tile_width - 1, r->title);
+    }
+    for (size_t i = p->first; !p->gif && i < p->count && i < p->first + page; ++i) {
+        int y = 4 + (int)((i - p->first) / (size_t)p->columns) * p->tile_height;
+        int x = 2 + (int)((i - p->first) % (size_t)p->columns) * p->tile_width;
+        int image_x = x + (p->tile_width - image_columns) / 2;
+        uint32_t id = p->matches[i].id;
+        int pair = i != p->selected ? THEME_PANEL : list ? THEME_PROFILE_FOCUS : THEME_FOCUS_AREA;
+        wattrset(w, COLOR_PAIR(pair));
+        for (int row = 0; row <= p->image_rows; ++row)
+            mvwhline(w, y + row, x, ' ', p->tile_width - 1);
+        if (list) {
+            char name[160];
+            snprintf(name, sizeof(name), ":%s:", item_name(p, id));
+            text_label(w, y, x + 1, p->tile_width - 2, name);
+            continue;
+        }
         icons_scope(p->icons, "emoji-picker", 0);
         if (!icons_paint_size(p->icons, w, id, y, image_x, pair, id, 32)) {
             if (id & ICON_CUSTOM)
-                text_label(w, y, x, p->tile_width - 1, ":emoji:");
+                text_label(w, y, x, p->tile_width - 1, _(":emoji:"));
             else
                 text_label(w, y, image_x, 2, item_key(p, id));
         }
@@ -613,21 +902,30 @@ void emoji_picker_draw(emoji_picker *p)
     }
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
     if (!p->count)
-        text_label(w, 4, 2, width - 4, "Nenhum emoji encontrado");
+        text_label(w, 4, 2, width - 4,
+                   !p->gif                                           ? _("Nenhum emoji encontrado")
+                   : gif_search_state(p->gifs) == GIF_SEARCH_LOADING ? _("Buscando GIFs…")
+                   : gif_search_state(p->gifs) == GIF_SEARCH_FAILED  ? _("A busca de GIFs falhou")
+                                                                     : _("Nenhum GIF encontrado"));
+    char names[512] = "";
+    if (!p->gif && p->selected < p->count)
+        item_names(p, p->matches[p->selected].id, names, sizeof(names));
     text_label(w, height - 3, 2, width - 4,
-               *p->error                ? p->error
-               : p->selected < p->count ? item_name(p, p->matches[p->selected].id)
-                                        : "");
-    text_label(w, height - 2, 2, width - 4,
-               p->server     ? chat_assets_notice(p->assets)
-               : p->reaction ? "↑↓←→ escolher · Enter reagir · Ctrl+R atualizar"
-                             : "↑↓←→ escolher · Enter inserir · Ctrl+R atualizar");
+               *p->error ? p->error
+               : p->gif
+                   ? (p->selected < p->count ? gif_search_result(p->gifs, p->selected)->title : "")
+                   : names);
+    text_label(
+        w, height - 2, 2, width - 4,
+        p->gif ? K_("Busca no Wikimedia Commons · Enter inserir o link · {k1:app.refresh} repetir")
+        : p->server   ? chat_assets_notice(p->assets)
+        : p->reaction ? K_("↑↓←→ escolher · Enter reagir · {k1:app.refresh} atualizar")
+                      : K_("↑↓←→ escolher · Enter inserir · {k1:app.refresh} atualizar"));
     wnoutrefresh(w);
-    if (p->focus == 0) {
-        curs_set(1);
+    /* Where the caret goes; the frame shows it once doupdate is done, as
+     * emoji_picker_cursor says, so it never blinks mid-frame. */
+    if (p->focus == 0)
         setsyx(top + 1, left + 9 + search.cursor_column);
-    } else
-        curs_set(0);
 }
 
 void emoji_picker_draw_suggestions(emoji_picker *p, int cy, int cx, int left, int available)
@@ -637,7 +935,8 @@ void emoji_picker_draw_suggestions(emoji_picker *p, int cy, int cx, int left, in
     graphics_terminal terminal = graphics_terminal_get();
     int cw = terminal.cell_width > 0 ? terminal.cell_width : 8;
     int ch = terminal.cell_height > 0 ? terminal.cell_height : 16;
-    int image_columns = (32 + cw - 1) / cw;
+    bool console = theme_text_symbols();
+    int image_columns = console ? -1 : (32 + cw - 1) / cw;
     p->tile_height = (32 + ch - 1) / ch;
     if (p->tile_height < 2)
         p->tile_height = 2;
@@ -675,30 +974,38 @@ void emoji_picker_draw_suggestions(emoji_picker *p, int cy, int cx, int left, in
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
     box(w, 0, 0);
     wattrset(w, COLOR_PAIR(THEME_PANEL_ACCENT) | A_BOLD);
-    text_label(w, 0, 2, p->width - 4, " Emojis · mais usados ");
+    text_label(w, 0, 2, p->width - 4, _(" Emojis · mais usados "));
     icons_scope(p->icons, "emoji-popup", 0);
     for (int row = 0; row < p->rows; ++row) {
         size_t i = p->first + (size_t)row;
         if (i >= p->count)
             break;
         uint32_t id = p->matches[i].id;
-        int pair = i == p->selected ? THEME_FOCUS_AREA : THEME_PANEL;
+        int pair = i != p->selected ? THEME_PANEL
+                   : console        ? THEME_PROFILE_FOCUS
+                                    : THEME_FOCUS_AREA;
         int y = 1 + row * p->tile_height;
         wattrset(w, COLOR_PAIR(pair));
         for (int line = 0; line < p->tile_height; ++line)
             mvwhline(w, y + line, 1, ' ', p->width - 2);
-        if (!icons_paint_size(p->icons, w, id, y, 2, pair, id, 32) && !(id & ICON_CUSTOM))
+        /* The console shows names alone: it has no glyph for the emoji. */
+        if (!console && !icons_paint_size(p->icons, w, id, y, 2, pair, id, 32) &&
+            !(id & ICON_CUSTOM))
             text_label(w, y, 2, 2, item_key(p, id));
         int x = image_columns + 3;
         text_label(w, y, x, p->width - x - 2, item_name(p, id));
-        wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
-        text_label(w, y + 1, x, p->width - x - 2, id & ICON_CUSTOM ? "Servidor" : "Unicode");
+        wattrset(w, COLOR_PAIR(console && i == p->selected ? pair : THEME_PANEL_MUTED));
+        char source[512], aliases[384];
+        alias_list(id & ICON_CUSTOM ? NULL : emoji_catalog_get(id - 1), aliases, sizeof(aliases));
+        snprintf(source, sizeof(source), "%s%s%s", id & ICON_CUSTOM ? _("Servidor") : _("Unicode"),
+                 *aliases ? " ·" : "", aliases);
+        text_label(w, y + 1, x, p->width - x - 2, source);
     }
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
     if (!p->count)
-        text_label(w, 1, 2, p->width - 4, "Nenhum emoji encontrado");
+        text_label(w, 1, 2, p->width - 4, _("Nenhum emoji encontrado"));
     text_label(w, p->height - 2, 1, p->width - 2,
-               *p->error ? p->error : "↑↓ escolher · Tab/Enter inserir · Esc fechar");
+               *p->error ? p->error : _("↑↓ escolher · Tab/Enter inserir · Esc fechar"));
     wnoutrefresh(w);
     setsyx(cy, cx);
 }

@@ -31,6 +31,7 @@ tags:
   - name: Admin
   - name: Voice
   - name: WebSocket
+  - name: Webhooks
 
 security:
   - cookieAuth: []
@@ -647,6 +648,34 @@ paths:
           $ref: '#/components/responses/InternalError'
 
   /users/{user_id}/avatar:
+    get:
+      tags: [Users]
+      summary: Serve a imagem do avatar do usuário (público, sem autenticação; consumido pelo bot bridge)
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: Bytes do avatar (Content-Type do MIME registrado; Cache-Control public, max-age=3600)
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/gif:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/NotFound'
     put:
       tags: [Users]
       summary: Atualiza o avatar (base64, GIF/JPEG/JPG/PNG/WEBP, máx. 2MB, 512px)
@@ -835,8 +864,9 @@ paths:
       description: |
         Para o próprio usuário, marca `reset_password=true` para permitir a
         troca autenticada em `PUT /users/{user_id}/password`.
-        Para outro usuário, exige dono do servidor ou role `manage_server`
-        e gera um token aleatório de uso único; somente o SHA-256 é persistido.
+        Para outro usuário, exige dono do servidor (role `manage_server`
+        não autoriza) e gera um token aleatório de uso único; somente o
+        SHA-256 é persistido.
         Um novo link administrativo invalida links anteriores do usuário.
       parameters:
         - $ref: '#/components/parameters/UserId'
@@ -865,7 +895,13 @@ paths:
       description: |
         Upsert do dispositivo de push do usuário autenticado (cookie `Auth`).
         O `user_id` nunca vem do cliente. `platform` deve ser `android` ou
-        `ios`; `provider` é opcional (padrão `fcm`).
+        `ios`; `provider` é opcional (padrão `fcm`). `app_id` é obrigatório:
+        é o app que gerou o token (no FCM, o ID do projeto Firebase com que o
+        app foi compilado). O servidor só aceita apps cuja credencial está no
+        `papo-push`; para os demais, ou com o push desligado, responde 400
+        (`push-app-unsupported`), com os apps aceitos no `detail`: o servidor
+        não consegue enviar push a esse dispositivo. O `DELETE` não valida o
+        app.
       requestBody:
         required: true
         content:
@@ -876,7 +912,9 @@ paths:
         '204':
           $ref: '#/components/responses/NoContent'
         '400':
-          description: Campo ausente ou inválido
+          description: |
+            Campo ausente ou inválido (type `.../errors/invalid-param`), ou app
+            que este servidor não atende (type `.../errors/push-app-unsupported`).
           content:
             application/problem+json:
               schema:
@@ -1211,6 +1249,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Usuário não encontrado (a role não é criada)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '409':
           description: Nome de role já existe
           content:
@@ -1324,6 +1368,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Categoria de parent_id ou role de access_roles não encontrada (nada é criado)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '409':
           description: Nome de canal já existe ou limite de canais atingido (500)
           content:
@@ -1559,6 +1609,50 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /channels/{channel_id}/read:
+    put:
+      tags: [Notifications]
+      summary: Registra a leitura do canal pelo usuário até uma mensagem
+      description: >
+        Permission Check: usuário com permissão de leitura no canal
+        (read_channel; canal aberto ou role com a permissão; dono do servidor
+        bypassa). Avança o last_read do usuário somente para frente e marca
+        como lidas as notificações do usuário nesse canal até a mensagem
+        informada. Listar mensagens NÃO avança o last_read; este endpoint é o
+        ponto de registro do read (chamado quando o usuário alcança a mensagem
+        mais nova do canal).
+      parameters:
+        - $ref: '#/components/parameters/ChannelId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message_id]
+              properties:
+                message_id:
+                  type: string
+                  format: uuid
+                  description: Mensagem até a qual o canal foi lido (deve pertencer ao canal)
+      responses:
+        '204':
+          description: Leitura registrada
+        '400':
+          description: Campo ausente ou inválido
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /voice/ice-servers:
     get:
       tags: [Voice]
@@ -1584,7 +1678,7 @@ paths:
   /channels/{channel_id}/messages:
     get:
       tags: [Messages]
-      summary: Lista mensagens do canal (Limite de 100; paginação por since + last_id; order asc/desc)
+      summary: Lista mensagens do canal (Limite de 100; página padrão de 30; paginação por since + last_id; order asc/desc)
       parameters:
         - $ref: '#/components/parameters/ChannelId'
         - name: since
@@ -1609,6 +1703,15 @@ paths:
             enum: [asc, desc]
             default: desc
           description: Direção da paginação e ordenação; has_more se refere a esta direção
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 30
+          description: Tamanho da página em mensagens (1 a 100); fora desse intervalo responde 400
       responses:
         '200':
           description: Mensagens do canal
@@ -1616,6 +1719,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MessageListResponse'
+        '400':
+          description: Parâmetro de query inválido (since, order ou limit)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -2149,8 +2258,10 @@ paths:
       tags: [Embeds]
       summary: Embed (dados + imagem em base64)
       description: >
-        Dados do embed com a imagem da thumbnail embutida em base64
-        (image_data). Embed de link (source_type='link') é o preview
+        Dados do embed com uma imagem embutida em base64 (image_data): a
+        thumbnail ou, quando o embed não tem thumbnail, a imagem adicional
+        (`image`); com as duas, a imagem adicional não é servida. Embed de
+        link (source_type='link') é o preview
         automático obtido por OpenGraph/oEmbed e reutilizado pelo cache por
         URL; embed customizado (source_type='custom') pertence à mensagem
         que o enviou.
@@ -2354,6 +2465,279 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /webhooks:
+    post:
+      tags: [Webhooks]
+      summary: Cria webhook
+      description: "Permission Check: `manage_webhooks`"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWebhookRequest'
+      responses:
+        '201':
+          description: >
+            Webhook criado. O campo `token` é retornado somente aqui (única vez
+            em que existe em texto puro; a tabela guarda apenas o hash).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Webhook'
+                  - type: object
+                    properties:
+                      token:
+                        type: string
+        '400':
+          description: Nome ausente ou inválido
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    get:
+      tags: [Webhooks]
+      summary: Lista webhooks ativos
+      description: "Permission Check: `manage_webhooks`"
+      responses:
+        '200':
+          description: Webhooks não revogados de todos os canais
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  webhooks:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Webhook'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /webhooks/{webhook_id}:
+    patch:
+      tags: [Webhooks]
+      summary: Atualiza identidade persistente do webhook (nickname/avatar)
+      description: "Permission Check: `manage_webhooks`. Campos ausentes preservam o valor atual; `avatar` vazio remove o avatar; `display_name` vazio remove o nickname (volta a usar o name)."
+      parameters:
+        - $ref: '#/components/parameters/WebhookId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateWebhookIdentityRequest'
+      responses:
+        '200':
+          description: Webhook atualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+        '400':
+          description: Nickname ou avatar inválido
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Webhooks]
+      summary: Revoga webhook (soft delete)
+      description: "Permission Check: `manage_webhooks`. O token deixa de autenticar; mensagens já enviadas mantêm a atribuição."
+      parameters:
+        - $ref: '#/components/parameters/WebhookId'
+      responses:
+        '204':
+          description: Webhook revogado
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /webhooks/{webhook_id}/avatar:
+    get:
+      tags: [Webhooks]
+      summary: Avatar persistente do webhook
+      security: []
+      description: >
+        Público (sem cookie): serve a imagem do avatar do webhook, como
+        GET /users/{user_id}/avatar. 404 quando o webhook não tem avatar.
+      parameters:
+        - $ref: '#/components/parameters/WebhookId'
+      responses:
+        '200':
+          description: Imagem do avatar
+          content:
+            image/png: {}
+            image/jpeg: {}
+            image/gif: {}
+            image/webp: {}
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /webhooks/{webhook_id}/messages:
+    post:
+      tags: [Webhooks]
+      summary: Envia mensagem via webhook
+      security: []
+      description: |
+        Autenticação: header `Authorization: Bearer <token>` do webhook (nunca
+        cookie de sessão). Mesma validação/attachments/embeds de POST /messages.
+        `external_message_id` é a chave de idempotência opcional: retry com a
+        mesma chave devolve 200 com a mensagem existente (sem duplicar).
+        `external_author` (JSON) sobrescreve a identidade persistente do
+        webhook somente nesta mensagem.
+      parameters:
+        - $ref: '#/components/parameters/WebhookId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                content:
+                  type: string
+                external_message_id:
+                  type: string
+                  maxLength: 200
+                external_author:
+                  type: string
+                  description: JSON de ExternalAuthor (autoria temporária)
+                reply_to:
+                  type: string
+                  format: uuid
+                embeds:
+                  type: string
+                  description: JSON array de embeds customizados
+                attachments:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+      responses:
+        '201':
+          description: Mensagem criada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '200':
+          description: Retry idempotente (mensagem existente, mesmo shape da criação)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          description: Corpo não-multipart, external_author/embeds inválidos ou limite excedido
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Token de webhook ausente ou inválido
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /webhooks/{webhook_id}/messages/{message_id}:
+    put:
+      tags: [Webhooks]
+      summary: Edita mensagem enviada pelo webhook
+      security: []
+      description: "Autenticação: `Authorization: Bearer <token>`. Somente o webhook autor da mensagem pode editá-la."
+      parameters:
+        - $ref: '#/components/parameters/WebhookId'
+        - $ref: '#/components/parameters/MessageId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMessageRequest'
+      responses:
+        '200':
+          description: Mensagem editada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          description: Corpo inválido
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Token de webhook ausente ou inválido
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Webhooks]
+      summary: Remove mensagem enviada pelo webhook
+      security: []
+      description: "Autenticação: `Authorization: Bearer <token>`. Somente o webhook autor da mensagem pode excluí-la."
+      parameters:
+        - $ref: '#/components/parameters/WebhookId'
+        - $ref: '#/components/parameters/MessageId'
+      responses:
+        '204':
+          description: Mensagem removida
+        '401':
+          description: Token de webhook ausente ou inválido
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /ws:
     get:
       tags: [WebSocket]
@@ -2362,16 +2746,22 @@ paths:
         Endpoint WebSocket: `ws://localhost:8080/ws`. O JWT do cookie `Auth`
         é validado no handshake. Eventos (conforme `websocket/events.go` e `webrtc/events.go`):
 
-
+        
         Semântica de conexão dos eventos de voz:
         `voice_join` vincula o Peer WebRTC à conexão WebSocket que enviou o evento.
         Os eventos de sinalização e controle dessa call devem ser enviados pela mesma conexão WebSocket.
         `voice_answer`, `voice_offer` outbound, `voice_ice_candidate` outbound e erros de sinalização são enviados somente para a conexão dona da call, não para todas as abas/dispositivos do mesmo usuário.
         Se a conexão WebSocket dona da call fechar, o Peer é removido mesmo que o mesmo usuário possua outra conexão WebSocket aberta.
 
+        Áudio da transmissão (screen share) em faixa separada do microfone:
+        o cliente NÃO deve mixar o áudio capturado da tela na faixa do microfone. Enquanto transmite, o cliente publica o áudio da tela em uma segunda m-line de áudio (`sendonly`), no `voice_offer` enviado depois de `screen_share_start`; a m-line do microfone vem antes no SDP e continua publicando. Uma segunda publicação de áudio fora de uma transmissão, ou uma terceira, resulta em `voice-invalid-sdp`.
+        Para receber, o primeiro `voice_offer` deve oferecer `VOICE_AUDIO_SLOTS + VOICE_SCREEN_AUDIO_SLOTS` m-lines de áudio receptoras (padrão 8 + 2): as primeiras `VOICE_AUDIO_SLOTS` recebem os microfones (`papo-audio-N`) e as seguintes o áudio das transmissões (`papo-screen-audio-N`). Um cliente que oferece só as m-lines de microfone continua funcionando e apenas não recebe áudio de transmissões.
+        O áudio da transmissão só é encaminhado a quem assina: quando `screen_audio` for `true` no estado do publicador, enviar `track_subscribe` com `kind: "screen_audio"` (independente da assinatura de `screen`). A rota aparece em `voice_audio_routes` com `kind: "screen_audio"`. Esse áudio não participa do active-speaker e não é afetado por `voice_mute`.
+        Para que os participantes não ouçam a própria voz de volta pela transmissão, o cliente transmissor deve capturar o áudio da tela sem o áudio da própria aplicação (por exemplo `restrictOwnAudio` em `getDisplayMedia`, quando o navegador suportar); o servidor apenas encaminha os pacotes e não consegue remover vozes de dentro da faixa capturada.
+
         | Event            | Direction | Payload                                                                           |
         | ---------        | --------- | ---------------------------------------------------------------------             |
-        | `message`        | outbound  | `{ type: "message", id, channel_id, author_id, content, reply_to?, attachments?, created_at }` (reply_to: null quando não é resposta; sem reactions/embeds/user_reactions) |
+        | `message`        | outbound  | `{ type: "message", id, channel_id, author_id, webhook_id?, external_author?, content, reply_to?, attachments?, created_at }` (reply_to: null quando não é resposta; sem reactions/embeds/user_reactions; webhook_id/external_author presentes somente em mensagens de webhook) |
         | `message_edit`   | outbound  | `{ type: "message_edit", id, channel_id, content, edited_at }`                          |
         | `message_delete` | outbound  | `{ type: "message_delete", id, channel_id }`                                            |
         | `attachment_moderation_update` | outbound  | `{ type: "attachment_moderation_update", channel_id, message_id, attachment_id, status }` (status: sensitive; o blocked exclui a mensagem e chega como `message_delete`) |
@@ -2379,13 +2769,14 @@ paths:
         | `react_update`   | outbound  | `{ type: "react_update", message_id, emoji_id, unicode, count }` (emoji_id/unicode: um é null; count = usuários que reagiram com aquele emoji, 0 quando a última foi removida) |
         | `message_embeds_update` | outbound | `{ type: "message_embeds_update", channel_id, message_id, embeds }` (embeds: lista ATUAL de embeds da mensagem, mesma forma do campo `embeds` de `GET /channels/{channel_id}/messages`; metadados apenas, sem `image_data` — a mídia é buscada sob demanda por `GET /embeds/{embed_id}` e `GET /embeds/{embed_id}/video`. Um evento por mensagem, distribuído aos leitores do canal após o crawl em background (criação/edição), após a substituição de embeds na edição (lista vazia quando todos foram removidos) ou quando um embed compartilhado é refetchado por expiração de cache) |
         | `new_notification` | unicast  | `{ type: "new_notification", id, user_id, message_id, message_content }` (id: row de notificação ou UUID efêmero quando a configuração all gera evento sem row; user_id: autor da mensagem; message_content: truncado a 512 caracteres) |
-        | `channel_create` | outbound  | `{ type: "channel_create", channel_id, name, channel_type, position, topic? }` (topic: null para canais category) |
-        | `channel_update` | outbound  | `{ type: "channel_update", channel_id, name, position, topic? }`                               |
+        | `channel_create` | outbound  | `{ type: "channel_create", channel_id, name, channel_type, position, topic?, parent_id? }` (topic: null para canais category; parent_id: categoria do canal, null sem categoria) |
+        | `channel_update` | outbound  | `{ type: "channel_update", channel_id, name, position, topic?, parent_id? }` (parent_id: categoria atual do canal, null sem categoria; vem em todo evento, inclusive quando só a categoria mudou, atualiza com role change) |
         | `channel_delete` | outbound  | `{ type: "channel_delete", channel_id }`                                               |
         | `typing`         | inbound   | `{ type: "typing", channel_id }`                                                        |
         | `typing`         | outbound  | `{ type: "typing", channel_id, user_id, is_typing }`                                    |
         | `avatar_update`  | outbound  | `{ type: "avatar_update", user_id }`                                                    |
         | `user_join`      | outbound  | `{ type: "user_join", user_id }`                                                        |
+        | `emoji_created`  | outbound  | `{ type: "emoji_created", emoji: { id, name, format, created_by, created_at } }` (distribuído a todos os clientes conectados após `POST /emojis` ser concluído; `emoji` tem os mesmos campos de `Emoji` em `GET /emojis`, exceto `image_blob`: a imagem não trafega no websocket e é buscada por `GET /emojis`; um evento por emoji criado, nenhum quando a criação falha) |
         | `role_add`       | outbound  | `{ type: "role_add", user_id, role_id }` (role atribuída ao usuário)                     |
         | `role_remove`    | outbound  | `{ type: "role_remove", user_id, role_id }` (role removida do usuário)                   |
         | `dm_update`      | unicast   | `{ type: "dm_update", dm: DirectConversation }` (estado por usuário; usado para inserir/atualizar a DM na rail) |
@@ -2400,20 +2791,20 @@ paths:
         | `voice_offer`    | inbound   | `{ type: "voice_offer", channel_id, sdp }` (client-offers-first; renegociações do servidor chegam como `voice_offer` outbound) |
         | `voice_answer`   | inbound   | `{ type: "voice_answer", channel_id, sdp }`                                             |
         | `voice_ice_candidate` | inbound | `{ type: "voice_ice_candidate", channel_id, candidate, sdp_mid?, sdp_mline_index? }`    |
-        | `track_subscribe`   | inbound | `{ type: "track_subscribe", channel_id, publisher_id, kind }` (kind: video/screen; vídeo só é forwardado com subscribe explícito) |
-        | `track_unsubscribe` | inbound | `{ type: "track_unsubscribe", channel_id, publisher_id, kind }` (kind: video/screen) |
-        | `voice_mute` | inbound | `{ type: "voice_mute", channel_id, muted }` (mute autoritativo do servidor: usuário mutado não entra no active-speaker e seu áudio não é forwardado pelo SFU) |
+        | `track_subscribe`   | inbound | `{ type: "track_subscribe", channel_id, publisher_id, kind }` (kind: video/screen/screen_audio; vídeo e áudio de transmissão só são forwardados com subscribe explícito; sem a track ativa no publicador → `voice-not-found`; sem slot livre → `voice-room-full`) |
+        | `track_unsubscribe` | inbound | `{ type: "track_unsubscribe", channel_id, publisher_id, kind }` (kind: video/screen/screen_audio) |
+        | `voice_mute` | inbound | `{ type: "voice_mute", channel_id, muted }` (mute autoritativo do servidor: usuário mutado não entra no active-speaker e o áudio do seu microfone não é forwardado pelo SFU, inclusive durante uma transmissão; o áudio da tela tem faixa própria e não é afetado) |
         | `voice_camera` | inbound | `{ type: "voice_camera", channel_id, on }` (deve ser enviado antes do `voice_offer` correspondente; o backend usa esse estado para identificar/validar a publicação de câmera) |
-        | `screen_share_start` | inbound | `{ type: "screen_share_start", channel_id }` (deve ser enviado antes do `voice_offer` que adiciona/publica a track de screen) |
-        | `screen_share_stop` | inbound | `{ type: "screen_share_stop", channel_id }` (deve ser enviado antes do `voice_offer` que remove/inativa a publicação de screen) |
-        | `voice_joined`   | unicast   | `{ type: "voice_joined", channel_id, members: (user_id, muted, camera_on, screen_sharing)[], active_speakers: user_id[] }` (estado inicial do late joiner, o peer novo começa com muted=true camera_on=false screen_sharing=false) |
+        | `screen_share_start` | inbound | `{ type: "screen_share_start", channel_id }` (deve ser enviado antes do `voice_offer` que adiciona/publica a track de screen e, quando houver, a segunda m-line de áudio com o áudio da tela) |
+        | `screen_share_stop` | inbound | `{ type: "screen_share_stop", channel_id }` (deve ser enviado antes do `voice_offer` que remove/inativa a publicação de screen e do áudio da tela) |
+        | `voice_joined`   | unicast   | `{ type: "voice_joined", channel_id, members: (user_id, muted, camera_on, screen_sharing, screen_audio)[], active_speakers: user_id[] }` (estado inicial do late joiner, o peer novo começa com muted=true camera_on=false screen_sharing=false screen_audio=false) |
         | `voice_answer`   | unicast   | `{ type: "voice_answer", channel_id, sdp }` (resposta ao `voice_offer` do cliente)      |
         | `voice_offer`    | unicast   | `{ type: "voice_offer", channel_id, sdp }` (renegociação iniciada pelo servidor)        |
         | `voice_ice_candidate` | unicast | `{ type: "voice_ice_candidate", channel_id, candidate, sdp_mid?, sdp_mline_index? }`    |
-        | `voice_state_update` | outbound | `{ type: "voice_state_update", channel_id, user_id, muted, camera_on, screen_sharing }` |
+        | `voice_state_update` | outbound | `{ type: "voice_state_update", channel_id, user_id, muted, camera_on, screen_sharing, screen_audio }` (screen_audio: true quando a faixa de áudio da transmissão já chegou ao SFU e pode ser assinada) |
         | `voice_leave`    | outbound  | `{ type: "voice_leave", channel_id, user_id }` (explícita, WS caiu, sessão revogada ou sala destruída) |
         | `active_speaker_update` | outbound | `{ type: "active_speaker_update", channel_id, user_ids: user_id[] }` (top-K active speakers) |
-        | `voice_audio_routes` | unicast | `{ type: "voice_audio_routes", channel_id, routes: { track_id, user_id }[] }` (snapshot específico do subscriber; `track_id` é o ID da track SFU `papo-audio-N`; substitui integralmente o snapshot anterior e permite volume/mute local por usuário) |
+        | `voice_audio_routes` | unicast | `{ type: "voice_audio_routes", channel_id, routes: { track_id, user_id, kind }[] }` (snapshot específico do subscriber; kind: `audio` = microfone, `track_id` `papo-audio-N`; `screen_audio` = áudio da transmissão do usuário, `track_id` `papo-screen-audio-N`; substitui integralmente o snapshot anterior e permite volume/mute local por usuário e por transmissão) |
       responses:
         '101':
           description: WebSocket upgrade
@@ -2452,6 +2843,13 @@ components:
         format: uuid
     MessageId:
       name: message_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    WebhookId:
+      name: webhook_id
       in: path
       required: true
       schema:
@@ -2599,6 +2997,16 @@ components:
         provider:
           type: string
           default: fcm
+          description: Transporte do push. Hoje o servidor só entrega por `fcm`.
+        app_id:
+          type: string
+          maxLength: 128
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+          description: |
+            O app que gerou o token, no provedor. No FCM é o ID do projeto
+            Firebase com que o app foi compilado (`project_id`): o token só
+            aceita push das credenciais desse projeto. Obrigatório no PUT;
+            ignorado pelo DELETE.
 
     OpenDirectMessageRequest:
       type: object
@@ -3153,6 +3561,15 @@ components:
           description: >
             Tópico do canal (máx 512 caracteres). Válido apenas para canais de
             texto ou voz; null para canais category ou sem tópico.
+        parent_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: >
+            Categoria do canal. Null quando o canal não está em uma categoria
+            (sempre null em categorias). Canais criados antes deste campo
+            têm null; para eles, a categoria continua implícita na ordem.
+            Excluir a categoria deixa os canais dela com null.
         permissions:
           type: array
           items:
@@ -3187,7 +3604,7 @@ components:
         usuário é mencionado diretamente, é o autor da mensagem respondida
         (reply_to) ou o canal recebe @everyone; all: notifica toda mensagem
         do canal.
-
+        
 
     ChannelUserSetting:
       type: object
@@ -3227,7 +3644,21 @@ components:
           type: string
           format: uuid
           nullable: true
-          description: Autor da mensagem notificada (null quando o autor foi removido)
+          description: Autor da mensagem notificada (null quando o autor foi removido ou quando a mensagem é de webhook)
+        webhook_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: >
+            Presente somente quando a mensagem notificada foi enviada por
+            webhook (author_id é null nesse caso).
+        external_author:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ExternalAuthor'
+          description: >
+            Identidade de exibição da mensagem notificada quando ela é de
+            webhook; permite desenhar nome e avatar fora do chat.
         message_content:
           type: string
           description: Conteúdo da mensagem notificada, truncado a 512 caracteres
@@ -3339,6 +3770,24 @@ components:
           description: >
             Tópico do canal (máx 512 caracteres). Opcional; válido apenas para
             canais de texto ou voz.
+        parent_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: >
+            Opcional. Categoria em que o canal já nasce; ausente, null ou vazio
+            cria o canal sem categoria. Não é aceito em categorias (400).
+            Categoria inexistente responde 404 e nada é criado.
+        access_roles:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: >
+            Opcional. Roles com acesso ao canal: cada uma recebe read_channel,
+            send_messages e connect_voice na mesma transação da criação, então
+            o canal nunca existe aberto. Ausente ou vazio cria o canal aberto,
+            como antes. Role inexistente responde 404 e nada é criado.
 
     UpdateChannelRequest:
       type: object
@@ -3362,6 +3811,14 @@ components:
           type: integer
         new_position:
           type: integer
+        parent_id:
+          type: string
+          nullable: true
+          description: >
+            Opcional. Ausente ou null mantém a categoria; string vazia tira o
+            canal da categoria; um id coloca o canal nessa categoria, na mesma
+            transação da mudança de posição. Categorias não recebem categoria
+            (400); categoria inexistente responde 404.
 
     UpdateChannelPermissionsRequest:
       type: object
@@ -3401,6 +3858,21 @@ components:
             Id da mensagem respondida (sempre do mesmo canal). Null quando a
             mensagem não é uma resposta. Sem FK: pode apontar para uma mensagem
             já excluída (o cliente exibe "mensagem não disponível").
+        webhook_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: >
+            Presente somente em mensagens enviadas por webhook (POST
+            /webhooks/{webhook_id}/messages). Null em mensagens humanas.
+        external_author:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ExternalAuthor'
+          description: >
+            Identidade de exibição da mensagem de webhook (nunca um usuário do
+            Papo): nickname/avatar do webhook ou autoria temporária informada
+            no envio. Null em mensagens humanas.
         attachments:
           type: array
           items:
@@ -3432,6 +3904,91 @@ components:
           description: >
             Reações do usuário autenticado à mensagem (indica com quais emojis
             ele já reagiu). Vazio quando o usuário não reagiu.
+
+    Webhook:
+      type: object
+      description: >
+        Webhook de canal (tabela webhooks). O secret_hash jamais é exposto;
+        o token em texto puro aparece somente na resposta de criação.
+        `display_name` é o nickname persistente de exibição (null = usa o
+        name); o avatar persistente é servido por GET /webhooks/{webhook_id}/avatar.
+      properties:
+        id:
+          type: string
+          format: uuid
+        channel_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        display_name:
+          type: string
+          nullable: true
+        created_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    CreateWebhookRequest:
+      type: object
+      required: [channel_id, name]
+      properties:
+        channel_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          maxLength: 80
+
+    UpdateWebhookIdentityRequest:
+      type: object
+      description: >
+        Identidade persistente do webhook. Campos ausentes preservam o valor
+        atual; display_name "" remove o nickname; avatar "" remove o avatar.
+        Avatar: base64 de GIF, JPEG/JPG, PNG ou WEBP de até 2MB (mesmas regras
+        do avatar de usuário), com avatar_format correspondente.
+      properties:
+        display_name:
+          type: string
+          nullable: true
+          maxLength: 100
+        avatar:
+          type: string
+          nullable: true
+        avatar_format:
+          type: string
+          enum: [gif, jpg, jpeg, png, webp]
+
+    ExternalAuthor:
+      type: object
+      description: >
+        Identidade de exibição de mensagem de webhook. Não é um usuário do
+        Papo e nunca determina autorização. avatar_url pode ser URL absoluta
+        externa ou caminho do backend (avatar persistente do webhook).
+      properties:
+        source:
+          type: string
+          maxLength: 40
+          description: Identificador da máquina de origem (minúsculas, dígitos, _ e -)
+        id:
+          type: string
+          maxLength: 200
+          description: Id do remetente na origem
+        name:
+          type: string
+          maxLength: 100
+        avatar_url:
+          type: string
+          nullable: true
+        profile_url:
+          type: string
+          nullable: true
 
     ChannelLastMessage:
       type: object
@@ -3702,6 +4259,20 @@ components:
         size_bytes:
           type: integer
           format: int64
+        width:
+          type: integer
+          nullable: true
+          description: >
+            Largura do vídeo original em pixels, extraída dos metadados do
+            contêiner; null quando o formato não é suportado ou as dimensões
+            são inválidas/suspeitas.
+        height:
+          type: integer
+          nullable: true
+          description: >
+            Altura do vídeo original em pixels, extraída dos metadados do
+            contêiner; null quando o formato não é suportado ou as dimensões
+            são inválidas/suspeitas.
         thumbnail_id:
           type: string
           format: uuid
@@ -3710,6 +4281,21 @@ components:
             ID da thumbnail gerada no upload (imagens jpeg/png/webp/gif);
             null quando não há thumbnail. Download em
             /attachments/{file_id}/thumbnail.
+        thumbnail_width:
+          type: integer
+          nullable: true
+          description: >
+            Largura em pixels da thumbnail gerada no upload; null quando não
+            há thumbnail. Usada pelo frontend junto com thumbnail_height
+            para reservar o box da imagem antes do download (sem salto de
+            layout ao rolar). Para GIF a thumbnail tem o mesmo aspect ratio
+            do original.
+        thumbnail_height:
+          type: integer
+          nullable: true
+          description: >
+            Altura em pixels da thumbnail gerada no upload; null quando não
+            há thumbnail.
         created_at:
           type: string
           format: date-time
@@ -3727,10 +4313,13 @@ components:
         obtido por fetch e reutilizado pelo cache por URL normalizada) ou
         'custom' (embed enviado pela mensagem, dono do próprio registro).
         fetch_method: 'opengraph' (parser OpenGraph), 'oembed' (provedor
-        allowlistado) ou 'manual' (embed customizado).
+        allowlistado), 'gif' (resolvedor tenor/giphy/klipy: título + thumbnail
+        GIF animada linkando ao page URL original) ou 'manual' (embed
+        customizado).
 
-        A mídia é referenciada internamente: a imagem da thumbnail é servida
-        por GET /embeds/{embed_id} (image_data) e o vídeo por
+        A mídia é referenciada internamente: a imagem da thumbnail (ou, sem
+        thumbnail, a de `image`) é servida por GET /embeds/{embed_id}
+        (image_data) e o vídeo por
         GET /embeds/{embed_id}/video (relay autenticado com suporte a Range).
 
         Player: `video` tem duas formas. Vídeo direto (og:video ou embed
@@ -3749,7 +4338,7 @@ components:
           enum: [link, custom]
         fetch_method:
           type: string
-          enum: [opengraph, oembed, manual]
+          enum: [opengraph, oembed, manual, gif]
         provider:
           type: string
           nullable: true
@@ -3920,8 +4509,9 @@ components:
 
     EmbedWithImage:
       description: >
-        Embed + imagem da thumbnail embutida em base64 (image_data) e ícone do
-        autor em base64 (author_image_data) — resposta de GET /embeds/{embed_id}.
+        Embed + imagem embutida em base64 (image_data: a thumbnail ou, sem
+        thumbnail, a imagem adicional) e ícone do autor em base64
+        (author_image_data) — resposta de GET /embeds/{embed_id}.
       allOf:
         - $ref: '#/components/schemas/Embed'
         - type: object
@@ -3930,7 +4520,9 @@ components:
               type: string
               format: byte
               nullable: true
-              description: Imagem do embed em base64 (null quando não há imagem)
+              description: >
+                Imagem do embed em base64: a thumbnail ou, quando não há
+                thumbnail, a imagem adicional (null quando não há nenhuma)
             author_image_data:
               type: string
               format: byte
@@ -4008,17 +4600,21 @@ components:
     EmbedMediaInput:
       type: object
       description: >
-        Mídia de um embed customizado informada por URL: o backend baixa e
-        re-serve (client SSRF-safe, robots.txt, teto de tamanho e magic bytes
-        verificados). Thumbnail/image: exige HTTPS e MIME de imagem suportado
-        (image/jpeg, image/png, image/webp, image/gif). Video: exige HTTPS e
+        Mídia de um embed customizado. Thumbnail/image aceitam uma URL HTTPS
+        (o backend baixa e re-serve com client SSRF-safe) ou attachment_name,
+        que referencia um arquivo multipart da mesma mensagem e grava seus bytes
+        diretamente na mídia do embed, sem exibir o arquivo como attachment
+        independente. Informe exatamente um dos dois. Video exige URL HTTPS e
         mime_type obrigatório dentro do allowlist (video/mp4, video/webm,
         video/ogg); é servido pelo relay GET /embeds/{embed_id}/video.
-      required: [url]
       properties:
         url:
           type: string
           format: uri
+          description: URL HTTPS de imagem/vídeo; alternativamente use attachment_name para thumbnail/image
+        attachment_name:
+          type: string
+          description: Nome exato de um arquivo multipart enviado na mesma mensagem; permitido para thumbnail/image
         mime_type:
           type: string
           description: MIME declarado; rejeitado quando não suportado
@@ -4064,6 +4660,8 @@ components:
           type: boolean
         manage_roles:
           type: boolean
+        manage_webhooks:
+          type: boolean
         ban_members:
           type: boolean
         pin_message:
@@ -4083,6 +4681,16 @@ components:
           type: string
         permissions:
           $ref: '#/components/schemas/RolePermissions'
+        users:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: >
+            Opcional. Usuários que já nascem com a role, na mesma transação da
+            criação; cada um gera um role_add, como em POST /users/{user_id}/roles.
+            Repetições contam uma vez. Usuário inexistente responde 404 e a
+            role não é criada.
 
     UpdateRoleRequest:
       type: object
@@ -4222,6 +4830,23 @@ components:
           format: uuid
         author_username:
           type: string
+          description: >
+            Nome de exibição do autor: username do usuário ou, em mensagem de
+            webhook, o name de external_author.
+        webhook_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: >
+            Presente somente quando o resultado é uma mensagem de webhook
+            (author_id é null nesse caso).
+        external_author:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ExternalAuthor'
+          description: >
+            Identidade de exibição do resultado quando ele é de webhook;
+            permite desenhar nome e avatar na busca.
         created_at:
           type: string
           format: date-time

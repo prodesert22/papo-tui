@@ -1,5 +1,7 @@
+#include "config/keymap.h"
 #include "model/conversation/discovery.h"
 #include "model/conversation/private.h"
+#include "model/text/translation.h"
 
 /* One auxiliary owner shares history's REST dispatcher. All JSON is owned here;
  * public accessors borrow until the next event/poll/context change. */
@@ -20,6 +22,9 @@ struct history_actions {
     char scan_id[37], scan_time[65], page_id[37], page_time[65];
     char jump[37], ready[37], reactors[37], user_id[37], user_time[65];
     char jump_time[65];
+    /* Approximate upper bound for the target (a notification time): one
+     * descending page usually contains it; otherwise scanning starts there. */
+    char jump_hint[65];
     bool jump_located, jump_missing, jump_silent;
     char mutation_message[37], mutation_channel[37], requested_message[37];
     bool end, failed, want_users, users_more, users_failed, queued, remove, restart_scan,
@@ -49,6 +54,15 @@ static struct history_actions *actions(history *h)
     }
     return h->actions;
 }
+/* Publishes the receipt of the edit held in mutation_message. The UI stops
+ * showing its optimistic text, so the history needs a new layout. */
+static void edit_settled(history *h, struct history_actions *a, bool success)
+{
+    snprintf(a->edited_message, sizeof(a->edited_message), "%s", a->mutation_message);
+    a->edit_ready = true;
+    a->edit_success = success;
+    ++h->messages_revision;
+}
 bool history_internal_actions_mutating(history *h)
 {
     return h->pending == ACTIONS && h->actions &&
@@ -65,7 +79,7 @@ void history_internal_actions_reset(history *h)
     json_array_clear(a->users);
     a->bytes = 0;
     a->scan_id[0] = a->scan_time[0] = a->jump[0] = a->ready[0] = a->reactors[0] = 0;
-    a->jump_time[0] = 0;
+    a->jump_time[0] = a->jump_hint[0] = 0;
     a->jump_located = a->jump_missing = false;
     a->end = a->failed = a->want_users = a->users_more = a->users_failed = false;
     a->restart_scan = a->yield_scan = a->edit_ready = false;
@@ -73,11 +87,8 @@ void history_internal_actions_reset(history *h)
     if (!history_internal_actions_mutating(h)) {
         /* A queued edit can be canceled by a refresh before dispatch. Release
          * the editor's pending state even when no HTTP receipt will arrive. */
-        if (a->queued && a->mutation == ACTION_EDIT) {
-            snprintf(a->edited_message, sizeof(a->edited_message), "%s", a->mutation_message);
-            a->edit_ready = true;
-            a->edit_success = false;
-        }
+        if (a->queued && a->mutation == ACTION_EDIT)
+            edit_settled(h, a, false);
         if (a->queued && (a->mutation == ACTION_PIN || a->mutation == ACTION_UNPIN)) {
             snprintf(a->pin_message, sizeof(a->pin_message), "%s", a->mutation_message);
             a->pin_ready = true;
@@ -198,9 +209,9 @@ void history_reference_request(history *h, const char *id)
 const char *history_reference_notice(history *h)
 {
     struct history_actions *a = h->actions;
-    return a && a->failed ? "Falha ao buscar mensagem; Ctrl+R: tentar novamente"
-           : a && a->end  ? "mensagem não disponível"
-                          : "Carregando mensagem…";
+    return a && a->failed ? K_("Falha ao buscar mensagem; {k1:app.refresh}: tentar novamente")
+           : a && a->end  ? _("mensagem não disponível")
+                          : _("Carregando mensagem…");
 }
 uint64_t history_reference_revision(history *h)
 {
@@ -222,9 +233,9 @@ bool history_jump(history *h, const char *id)
     if (ok) {
         h->actions->jump_silent = false;
         if (*h->actions->jump)
-            history_internal_status(h, "Localizando mensagem…");
+            history_internal_status(h, _("Localizando mensagem…"));
     } else if (h)
-        history_internal_status(h, "Mensagem original não disponível.");
+        history_internal_status(h, _("Mensagem original não disponível."));
     return ok;
 }
 bool history_jump_at(history *h, const char *id, const char *created_at)
@@ -244,7 +255,7 @@ bool history_jump_at(history *h, const char *id, const char *created_at)
     a->failed = false;
     a->jump_silent = true;
     a->jump_missing = a->jump_located = false;
-    a->jump_time[0] = 0;
+    a->jump_time[0] = a->jump_hint[0] = 0;
     a->jump[0] = a->ready[0] = 0;
     if (history_internal_find(h->messages, id) != SIZE_MAX)
         snprintf(a->ready, sizeof(a->ready), "%s", id);
@@ -266,19 +277,33 @@ void history_cancel_jump(history *h)
         return;
     if (*a->jump && json_is_null(json_object_get(a->references, a->jump)))
         json_object_del(a->references, a->jump);
-    a->jump[0] = a->ready[0] = a->jump_time[0] = 0;
+    a->jump[0] = a->ready[0] = a->jump_time[0] = a->jump_hint[0] = 0;
     a->jump_missing = a->jump_located = false;
+}
+
+bool history_jump_near(history *h, const char *id, const char *hint)
+{
+    uint64_t parsed;
+    if (!hint || strlen(hint) >= sizeof(((struct history_actions *)0)->jump_hint) ||
+        !session_time_parse(hint, &parsed))
+        return history_jump_at(h, id, NULL);
+    if (!history_jump_at(h, id, NULL))
+        return false;
+    struct history_actions *a = h->actions;
+    if (a && *a->jump)
+        snprintf(a->jump_hint, sizeof(a->jump_hint), "%s", hint);
+    return true;
 }
 const char *history_jump_error(history *h)
 {
     if (!h || !h->actions)
-        return "Não foi possível localizar a mensagem.";
+        return _("Não foi possível localizar a mensagem.");
     if (h->actions->jump_missing)
-        return "Mensagem não disponível.";
+        return _("Mensagem não disponível.");
     if (h->actions->failed || h->failed == MESSAGES)
-        return "Falha ao localizar mensagem. Enter: tentar novamente.";
+        return _("Falha ao localizar mensagem. Enter: tentar novamente.");
     if (!*h->actions->jump && !*h->actions->ready)
-        return "Busca interrompida. Enter: tentar novamente.";
+        return _("Busca interrompida. Enter: tentar novamente.");
     return "";
 }
 bool history_take_jump(history *h, char id[37])
@@ -291,13 +316,14 @@ bool history_take_jump(history *h, char id[37])
         h->actions->jump[0] = 0;
     }
     if (h->actions && h->actions->request == ACTION_IDLE && h->actions->end &&
-        !h->actions->failed && !*h->actions->jump_time && *h->actions->jump &&
+        !h->actions->failed && !*h->actions->jump_time && !*h->actions->jump_hint &&
+        *h->actions->jump &&
         !json_is_object(json_object_get(h->actions->references, h->actions->jump))) {
         json_object_set_new(h->actions->references, h->actions->jump, json_false());
         h->actions->jump[0] = 0;
         h->actions->jump_missing = true;
         if (!h->actions->jump_silent)
-            history_internal_status(h, "Mensagem não disponível.");
+            history_internal_status(h, _("Mensagem não disponível."));
     }
     if (!h->actions || !*h->actions->ready)
         return false;
@@ -358,7 +384,7 @@ bool history_react(history *h, const char *message, const json_t *emoji, bool re
     a->remove = remove;
     a->mutation = ACTION_REACT;
     a->queued = true;
-    history_internal_status(h, "Reação aguardando envio…");
+    history_internal_status(h, _("Reação aguardando envio…"));
     return true;
 }
 static bool queue_message_mutation(history *h, const char *message, const char *content,
@@ -394,10 +420,13 @@ static bool queue_message_mutation(history *h, const char *message, const char *
     a->mutation = kind;
     a->queued = true;
     a->pin_ready = false;
+    if (kind == ACTION_EDIT)
+        ++h->messages_revision; /* The UI now shows the submitted text. */
     history_internal_notice(h, HISTORY_NOTICE_MUTATION,
-                            kind == ACTION_PIN || kind == ACTION_UNPIN ? "Fixação aguardando envio…"
-                            : kind == ACTION_EDIT ? "Edição aguardando envio…"
-                                                  : "Exclusão aguardando envio…");
+                            kind == ACTION_PIN || kind == ACTION_UNPIN
+                                ? _("Fixação aguardando envio…")
+                            : kind == ACTION_EDIT ? _("Edição aguardando envio…")
+                                                  : _("Exclusão aguardando envio…"));
     return true;
 }
 bool history_edit_message(history *h, const char *message, const char *content)
@@ -421,6 +450,18 @@ bool history_take_pin_result(history *h, char message[37], bool *success)
     memcpy(message, h->actions->pin_message, 37);
     *success = h->actions->pin_success;
     h->actions->pin_ready = false;
+    return true;
+}
+bool history_pending_edit(history *h, const char *message, const char **content)
+{
+    struct history_actions *a = h ? h->actions : NULL;
+    if (!a || a->mutation != ACTION_EDIT || !(a->queued || a->request == ACTION_EDIT) || !message ||
+        strcmp(a->mutation_message, message) ||
+        strcmp(a->mutation_channel, s(history_channel(h, h->selected), "id")) ||
+        !json_is_string(json_object_get(a->payload, "content")))
+        return false;
+    if (content)
+        *content = s(a->payload, "content");
     return true;
 }
 bool history_take_edit_result(history *h, char message[37], bool *success)
@@ -465,23 +506,35 @@ json_t *history_reactors(history *h)
 const char *history_reactors_notice(history *h)
 {
     struct history_actions *a = h->actions;
-    return !a || a->users_failed ? "Falha ao listar reações. Ctrl+R: tentar novamente."
+    return !a || a->users_failed
+               ? K_("Falha ao listar reações. {k1:app.refresh}: tentar novamente.")
            : json_array_size(a->users) >= HISTORY_MESSAGE_LIMIT
-               ? "Lista parcial: limite local atingido."
-           : a->want_users || a->request == ACTION_USERS ? "Carregando reações…"
-           : a->users_more                               ? "Role para carregar mais · Esc fechar"
-                                                         : "Fim da lista · Esc fechar";
+               ? _("Lista parcial: limite local atingido.")
+           : a->want_users || a->request == ACTION_USERS ? _("Carregando reações…")
+           : a->users_more                               ? _("Role para carregar mais · Esc fechar")
+                                                         : _("Fim da lista · Esc fechar");
 }
+/* messages adds the page size the message list accepts; other lists keep
+ * their own server default. */
 static bool page_path(char *path, size_t capacity, const char *base, const char *time,
-                      const char *id)
+                      const char *id, bool messages)
 {
     char *encoded = *id ? curl_easy_escape(NULL, time, 0) : NULL;
     if (*id && !encoded)
         return false;
-    snprintf(path, capacity, "%s?order=desc%s%s%s%s", base, *id ? "&since=" : "",
-             encoded ? encoded : "", *id ? "&last_id=" : "", id);
+    char limit[24] = "";
+    if (messages)
+        snprintf(limit, sizeof(limit), "&limit=%d", HISTORY_PAGE_LIMIT);
+    snprintf(path, capacity, "%s?order=desc%s%s%s%s%s", base, *id ? "&since=" : "",
+             encoded ? encoded : "", *id ? "&last_id=" : "", id, limit);
     curl_free(encoded);
     return true;
+}
+bool history_internal_jump_notice(const history *h)
+{
+    /* As where the failure is reported: a jump the account asked for, not a quiet lookup. */
+    const struct history_actions *a = h->actions;
+    return a && a->failed && *a->jump && !a->jump_silent;
 }
 bool history_internal_actions_dispatch(history *h, bool foreground)
 {
@@ -510,18 +563,15 @@ bool history_internal_actions_dispatch(history *h, bool foreground)
             a->queued = false;
             json_decref(a->payload);
             a->payload = NULL;
-            if (a->mutation == ACTION_EDIT) {
-                snprintf(a->edited_message, sizeof(a->edited_message), "%s", a->mutation_message);
-                a->edit_ready = true;
-                a->edit_success = false;
-            }
+            if (a->mutation == ACTION_EDIT)
+                edit_settled(h, a, false);
             if (a->mutation == ACTION_PIN || a->mutation == ACTION_UNPIN) {
                 snprintf(a->pin_message, sizeof(a->pin_message), "%s", a->mutation_message);
                 a->pin_ready = true;
                 a->pin_success = false;
             }
             history_internal_notice(h, HISTORY_NOTICE_MUTATION,
-                                    "Permissão indisponível; operação não enviada.");
+                                    _("Permissão indisponível; operação não enviada."));
             return true;
         }
         const char *method;
@@ -551,7 +601,7 @@ bool history_internal_actions_dispatch(history *h, bool foreground)
     } else if (*a->reactors && a->want_users && a->users_more &&
                json_array_size(a->users) < HISTORY_MESSAGE_LIMIT) {
         snprintf(base, sizeof(base), "/channels/%s/messages/%s/reactions", channel, a->reactors);
-        if (!page_path(path, sizeof(path), base, a->user_time, a->user_id) ||
+        if (!page_path(path, sizeof(path), base, a->user_time, a->user_id, false) ||
             !auth_get_json(h->auth, path))
             return false;
         kind = ACTION_USERS;
@@ -560,25 +610,33 @@ bool history_internal_actions_dispatch(history *h, bool foreground)
     } else if (*a->jump && *a->jump_time && !a->failed && !h->want_messages && !h->want_channels) {
         snprintf(base, sizeof(base), "/channels/%s/messages", channel);
         if (a->jump_located) {
-            if (!page_path(path, sizeof(path), base, a->page_time, a->page_id))
+            if (!page_path(path, sizeof(path), base, a->page_time, a->page_id, true))
                 return false;
             kind = ACTION_JUMP;
         } else {
             char *encoded = curl_easy_escape(NULL, a->jump_time, 0);
             if (!encoded)
                 return false;
-            snprintf(path, sizeof(path), "%s?order=asc&since=%s&last_id=%s", base, encoded,
-                     a->jump);
+            snprintf(path, sizeof(path), "%s?order=asc&since=%s&last_id=%s&limit=%d", base, encoded,
+                     a->jump, HISTORY_PAGE_LIMIT);
             curl_free(encoded);
             kind = ACTION_LOCATE;
         }
         if (!auth_get_json(h->auth, path))
             return false;
+    } else if (*a->jump && *a->jump_hint && !a->failed && !h->want_messages && !h->want_channels) {
+        /* Newest first up to the hint, including messages at that instant. */
+        snprintf(base, sizeof(base), "/channels/%s/messages", channel);
+        if (!page_path(path, sizeof(path), base, a->jump_hint,
+                       "ffffffff-ffff-ffff-ffff-ffffffffffff", true) ||
+            !auth_get_json(h->auth, path))
+            return false;
+        kind = ACTION_JUMP;
     } else if (*a->jump && !a->failed && json_is_object(json_object_get(a->references, a->jump))) {
         json_t *target = json_object_get(a->references, a->jump);
         snprintf(base, sizeof(base), "/channels/%s/messages", channel);
         if (!page_path(path, sizeof(path), base, s(target, "_reply_page_time"),
-                       s(target, "_reply_page_id")) ||
+                       s(target, "_reply_page_id"), true) ||
             !auth_get_json(h->auth, path))
             return false;
         kind = ACTION_JUMP;
@@ -601,7 +659,7 @@ bool history_internal_actions_dispatch(history *h, bool foreground)
             snprintf(a->scan_time, sizeof(a->scan_time), "%s", s(oldest, "created_at"));
         }
         snprintf(base, sizeof(base), "/channels/%s/messages", channel);
-        if (!page_path(path, sizeof(path), base, a->scan_time, a->scan_id) ||
+        if (!page_path(path, sizeof(path), base, a->scan_time, a->scan_id, true) ||
             !auth_get_json(h->auth, path))
             return false;
         snprintf(a->page_id, sizeof(a->page_id), "%s", a->scan_id);
@@ -755,13 +813,13 @@ void history_internal_actions_response(history *h, json_t *body, long code, bool
                 history_internal_pins_invalidate(h);
             history_internal_notice(
                 h, HISTORY_NOTICE_MUTATION,
-                ok            ? (remove ? "Fixação removida." : "Mensagem fixada.")
-                : code == 403 ? "Sem permissão para alterar a fixação."
-                : code == 404 ? "Mensagem ou fixação não disponível."
-                : code == 409 ? "Limite de 100 mensagens fixadas atingido."
-                : code == 429 ? "Limite de requisições. Aguarde antes de tentar novamente."
-                : uncertain   ? "Fixação sem confirmação. Atualize antes de tentar novamente."
-                              : "Não foi possível alterar a fixação.");
+                ok            ? (remove ? _("Fixação removida.") : _("Mensagem fixada."))
+                : code == 403 ? _("Sem permissão para alterar a fixação.")
+                : code == 404 ? _("Mensagem ou fixação não disponível.")
+                : code == 409 ? _("Limite de 100 mensagens fixadas atingido.")
+                : code == 429 ? _("Limite de requisições. Aguarde antes de tentar novamente.")
+                : uncertain   ? _("Fixação sem confirmação. Atualize antes de tentar novamente.")
+                              : _("Não foi possível alterar a fixação."));
         }
         json_decref(a->payload);
         a->payload = NULL;
@@ -794,25 +852,28 @@ void history_internal_actions_response(history *h, json_t *body, long code, bool
                     uncertain = true;
                 json_decref(event);
             }
-            /* Reconcile embeds and races through the active conversation only.
-             * Recovery resets auxiliary state, so publish the receipt afterward. */
-            if (ok || uncertain)
+            /* A confirmed edit is already applied from its body, and realtime
+             * delivers its embeds as message_embeds_update. Reload only when the
+             * outcome is unknown or realtime is down; a deletion still reloads. */
+            if (uncertain || (ok && (!edit || auth_ws_state(h->auth) != WS_OPEN)))
                 history_recover(h);
-            if (edit) {
-                snprintf(a->edited_message, sizeof(a->edited_message), "%s", a->mutation_message);
-                a->edit_ready = true;
-                a->edit_success = ok;
-            }
+        } else if (ok || uncertain || code == 404)
+            /* The cached window of the channel left meanwhile may predate it. */
+            history_internal_stash_forget(h, a->mutation_channel);
+        /* Recovery resets auxiliary state, so publish the receipt afterward.
+         * An edit reports its outcome even after the reader left its channel. */
+        if (edit)
+            edit_settled(h, a, ok);
+        if (current || edit)
             history_internal_notice(
                 h, HISTORY_NOTICE_MUTATION,
-                ok            ? edit ? "Mensagem editada." : "Mensagem excluída."
-                : code == 429 ? "Limite de requisições. Aguarde antes de tentar novamente."
-                : code == 403 ? "Sem permissão para alterar esta mensagem."
-                : code == 404 ? "Mensagem não disponível."
+                ok            ? edit ? _("Mensagem editada.") : _("Mensagem excluída.")
+                : code == 429 ? _("Limite de requisições. Aguarde antes de tentar novamente.")
+                : code == 403 ? _("Sem permissão para alterar esta mensagem.")
+                : code == 404 ? _("Mensagem não disponível.")
                 : uncertain
-                    ? "Alteração sem confirmação. Confira o histórico antes de tentar novamente."
-                    : "Não foi possível alterar a mensagem.");
-        }
+                    ? _("Alteração sem confirmação. Confira o histórico antes de tentar novamente.")
+                    : _("Não foi possível alterar a mensagem."));
         json_decref(a->payload);
         a->payload = NULL;
         return;
@@ -832,13 +893,13 @@ void history_internal_actions_response(history *h, json_t *body, long code, bool
             if (ok)
                 own_reaction(h, a);
             history_internal_status(
-                h, ok            ? "Reação confirmada."
-                   : code == 429 ? "Limite de requisições. Aguarde antes de tentar novamente."
-                   : code == 409 ? "Limite de 20 tipos de reação atingido."
-                   : code == 403 ? "Sem permissão para reagir."
+                h, ok            ? _("Reação confirmada.")
+                   : code == 429 ? _("Limite de requisições. Aguarde antes de tentar novamente.")
+                   : code == 409 ? _("Limite de 20 tipos de reação atingido.")
+                   : code == 403 ? _("Sem permissão para reagir.")
                    : uncertain
-                       ? "Reação sem confirmação. Atualizando histórico antes de nova tentativa."
-                       : "Não foi possível alterar a reação.");
+                       ? _("Reação sem confirmação. Atualizando histórico antes de nova tentativa.")
+                       : _("Não foi possível alterar a reação."));
         }
         json_decref(a->payload);
         a->payload = NULL;
@@ -887,14 +948,33 @@ void history_internal_actions_response(history *h, json_t *body, long code, bool
             snprintf(a->page_time, sizeof(a->page_time), "%s", s(next, "created_at"));
             a->jump_located = true;
         }
+    } else if (kind == ACTION_JUMP && ok && *a->jump_hint &&
+               !history_internal_contains(page, a->jump) &&
+               !json_is_null(json_object_get(h->patches, a->jump))) {
+        /* The target is older than this page: scan older pages from here
+         * instead of from the loaded window. */
+        a->jump_hint[0] = 0;
+        json_t *oldest = json_array_get(page, json_array_size(page) - 1);
+        if (oldest && json_is_true(json_object_get(body, "has_more"))) {
+            history_reference_request(h, a->jump);
+            snprintf(a->scan_id, sizeof(a->scan_id), "%s", s(oldest, "id"));
+            snprintf(a->scan_time, sizeof(a->scan_time), "%s", s(oldest, "created_at"));
+        } else {
+            json_object_set_new(a->references, a->jump, json_false());
+            a->jump[0] = 0;
+            a->jump_missing = true;
+            if (!a->jump_silent)
+                history_internal_status(h, _("Mensagem não disponível."));
+        }
     } else if (kind == ACTION_JUMP && ok) {
+        a->jump_hint[0] = 0;
         if (!history_internal_contains(page, a->jump) ||
             json_is_null(json_object_get(h->patches, a->jump))) {
             json_object_set_new(a->references, a->jump, json_false());
             a->jump[0] = 0;
             a->jump_missing = true;
             if (!a->jump_silent)
-                history_internal_status(h, "Mensagem não disponível.");
+                history_internal_status(h, _("Mensagem não disponível."));
         } else {
             json_t *old = h->messages;
             h->messages = NULL;
@@ -977,10 +1057,11 @@ void history_internal_actions_response(history *h, json_t *body, long code, bool
     if (!ok) {
         a->failed = true;
         if (kind == ACTION_SCAN && *a->jump && !a->jump_silent)
-            history_internal_status(h, "Falha ao localizar mensagem. Ctrl+R: tentar novamente.");
+            history_internal_status(
+                h, K_("Falha ao localizar mensagem. {k1:app.refresh}: tentar novamente."));
         else if (kind == ACTION_JUMP && !a->jump_silent)
             history_internal_status(
-                h, "Falha ao carregar mensagem original. Ctrl+R: tentar novamente.");
+                h, K_("Falha ao carregar mensagem original. {k1:app.refresh}: tentar novamente."));
     }
     ++a->revision;
 }
@@ -994,9 +1075,10 @@ void history_internal_actions_users(history *h, json_t *ids, json_t *seen)
     {
         (void)key;
         const char *id = s(m, "author_id");
-        if (history_uuid(id) && !json_object_get(h->users, id) &&
+        if (history_uuid(id) && !history_internal_user_resolved(h, id) &&
             !json_object_get(h->queried, id) && !json_object_get(seen, id) &&
-            json_array_size(ids) < 1000) {
+            json_array_size(ids) < 1000 &&
+            json_object_size(h->queried) + json_array_size(ids) < 10000) {
             json_array_append_new(ids, json_string(id));
             json_object_set_new(seen, id, json_true());
         }
@@ -1005,13 +1087,36 @@ void history_internal_actions_users(history *h, json_t *ids, json_t *seen)
     json_array_foreach(h->actions->users, i, m)
     {
         const char *id = s(m, "user_id");
-        if (history_uuid(id) && !json_object_get(h->users, id) &&
+        if (history_uuid(id) && !history_internal_user_resolved(h, id) &&
             !json_object_get(h->queried, id) && !json_object_get(seen, id) &&
-            json_array_size(ids) < 1000) {
+            json_array_size(ids) < 1000 &&
+            json_object_size(h->queried) + json_array_size(ids) < 10000) {
             json_array_append_new(ids, json_string(id));
             json_object_set_new(seen, id, json_true());
         }
     }
+}
+bool history_internal_actions_protect(const history *h, json_t *ids)
+{
+    if (!h->actions)
+        return true;
+    const char *key;
+    json_t *m;
+    json_object_foreach(h->actions->references, key, m)
+    {
+        (void)key;
+        const char *id = s(m, "author_id");
+        if (history_uuid(id) && json_object_set_new(ids, id, json_true()))
+            return false;
+    }
+    size_t i;
+    json_array_foreach(h->actions->users, i, m)
+    {
+        const char *id = s(m, "user_id");
+        if (history_uuid(id) && json_object_set_new(ids, id, json_true()))
+            return false;
+    }
+    return true;
 }
 void history_internal_reference_event(history *h, const json_t *event)
 {

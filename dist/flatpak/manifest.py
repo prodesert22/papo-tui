@@ -7,7 +7,12 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bootstrap import ROOT, ncurses_options, sha256
+from bootstrap import LEAK_PATCHES, ROOT, ffmpeg_protocol_options, ncurses_options, sha256
+from voice_dependencies import (
+    cmake_options as voice_cmake_options,
+    libvpx_options,
+    meson_options as voice_meson_options,
+)
 
 APP_ID = "io.github.prodesert22.PapoTUI"
 RUNTIME = "26.08"
@@ -50,7 +55,9 @@ def module(entry):
                 "-DCURL_ZSTD=OFF",
                 "-DCURL_USE_LIBSSH2=OFF",
             ]
-        else:
+        elif name == "md4c":
+            result["config-opts"] += ["-DBUILD_HTML_LIBRARY=OFF", "-DBUILD_MD2HTML_EXECUTABLE=OFF"]
+        elif name == "jansson":
             result["config-opts"] += [
                 "-DJANSSON_BUILD_SHARED_LIBS=ON",
                 "-DJANSSON_BUILD_DOCS=OFF",
@@ -60,6 +67,8 @@ def module(entry):
         result["config-opts"] = ["--enable-shared", "--disable-static", "--libdir=/app/lib"]
         if name == "chafa":
             result["config-opts"] += ["--without-imagemagick", "--without-librsvg"]
+        elif name == "libvpx":
+            result["config-opts"] = libvpx_options()
         elif name == "ncurses":
             result["config-opts"] = ncurses_options("/app")
     elif name == "ffmpeg":
@@ -72,7 +81,7 @@ def module(entry):
             "--disable-gpl",
             "--disable-nonfree",
             "--disable-autodetect",
-            "--disable-network",
+            *ffmpeg_protocol_options(),
             "--enable-zlib",
             "--enable-vaapi",
             "--libdir=/app/lib",
@@ -127,6 +136,32 @@ def module(entry):
                 "-Dlibunibreak=enabled",
                 "-Dasm=auto",
             ]
+        elif name == "libdisplay-info":
+            result["post-install"] = [
+                "install -Dm644 /run/build/libdisplay-info/LICENSE "
+                "/app/share/licenses/libdisplay-info/LICENSE"
+            ]
+    if entry["buildsystem"] == "cmake":
+        result["config-opts"] += voice_cmake_options(name)
+    elif result.get("buildsystem") == "meson":
+        result["config-opts"] += ["--wrap-mode=nodownload", *voice_meson_options(name)]
+    if name == "webrtc-audio-processing":
+        result["sources"].append(
+            {
+                "type": "patch",
+                "path": str(ROOT / "dist/patches/webrtc-audio-processing-cstdint.patch"),
+            }
+        )
+    if name in LEAK_PATCHES:
+        result["sources"].append(
+            {"type": "patch", "path": str(ROOT / "dist/patches" / LEAK_PATCHES[name])}
+        )
+    if name == "gst-plugins-bad":
+        # Meson post-install commands run in the build directory, not the source.
+        result["post-install"] = [
+            "install -Dm644 /run/build/gst-plugins-bad/ext/sctp/usrsctp/LICENSE.md "
+            "/app/share/licenses/usrsctp/LICENSE.md"
+        ]
     return result
 
 

@@ -8,6 +8,7 @@ import time
 import unittest
 from urllib.parse import urlsplit, parse_qs
 from history_mock import CHANNEL, OTHER, STAMP, uuid, assert_history_reads
+from r8_mock import R8Mock, DM, AUTHOR
 from realtime_mock import RealtimeMock
 from terminal_support import Terminal, BINARY
 
@@ -230,7 +231,7 @@ class Mentions(unittest.TestCase):
                     return route(method, path, body)
 
                 s.api_handler = other_channel
-                t.click(8, 4)
+                t.click(5, 4)
                 self.wait(t, "Bob no outro canal")
                 t.send("@")
                 self.wait(t, "@alice")
@@ -369,7 +370,7 @@ class Mentions(unittest.TestCase):
                 self.wait(t, "@josé")
                 # Own mentions mark the left edge of the conversation.
                 self.assertTrue(
-                    any(t.screen.buffer[y][26].data in ("│", "x") for y in range(8, 16))
+                    any(t.screen.buffer[y][26].data in ("│", "x") for y in range(6, 14))
                 )
                 s.emit(
                     dict(
@@ -385,6 +386,38 @@ class Mentions(unittest.TestCase):
                 assert_history_reads(self, s, {CHANNEL: (1, 2)})
             finally:
                 self.assertTrue(t.close())
+
+    def test_replies_to_you_and_everyone_mark_the_left_edge_like_mentions(self):
+        # Messages that reach the notification center are highlighted, whatever
+        # the channel's notification setting; your own messages never are.
+        for case in ("reply", "everyone"):
+            with self.subTest(case=case), MentionServer(2) as s:
+                t = self.open(s)
+                try:
+
+                    def bar():
+                        return any(t.screen.buffer[y][26].data in ("│", "x") for y in range(7, 15))
+
+                    mine = dict(
+                        s.message(1), id=uuid(900), author_id=uuid(1), content="Minha pergunta"
+                    )
+                    s.emit(dict(mine, type="message"))
+                    self.wait(t, "Minha pergunta")
+                    t.read(0.3)
+                    self.assertFalse(bar())
+                    other = dict(s.message(2), id=uuid(901))
+                    if case == "reply":
+                        other.update(reply_to=mine["id"], content="Resposta para você")
+                    else:
+                        other.update(content="Aviso para @everyone")
+                    s.emit(dict(other, type="message"))
+                    self.wait(t, other["content"])
+                    deadline = time.monotonic() + 4
+                    while not bar() and time.monotonic() < deadline:
+                        t.read(0.03)
+                    self.assertTrue(bar())
+                finally:
+                    self.assertTrue(t.close())
 
     def test_embed_mentions_resolve_highlight_and_follow_live_updates(self):
         with MentionServer(2) as s:
@@ -433,7 +466,7 @@ class Mentions(unittest.TestCase):
                 title_x = t.screen.display[title_y].index("Título ")
                 self.assertTrue(t.screen.buffer[title_y][title_x].bold)
                 self.assertTrue(
-                    any(t.screen.buffer[y][26].data in ("│", "x") for y in range(8, 20))
+                    any(t.screen.buffer[y][26].data in ("│", "x") for y in range(7, 19))
                 )
                 s.emit(
                     dict(
@@ -596,7 +629,7 @@ class Mentions(unittest.TestCase):
                 self.wait(t, "@alice")
                 t.send("\t")
                 self.wait(t, "@Álice")
-                click("[+ Adicionar]")
+                click("+ Adicionar")
                 self.wait(t, "URL do servidor")
                 t.send(second.url + "\tjosé\tSynthetic!123\n")
                 self.wait(t, "[Trabalho")
@@ -618,6 +651,58 @@ class Mentions(unittest.TestCase):
                 self.wait(t, "@Álice")
                 self.assertNotIn("Outro nome", "\n".join(t.screen.display))
                 self.assertFalse(first.sent_messages or second.sent_messages)
+            finally:
+                self.assertTrue(t.close())
+
+    def test_dm_offers_only_its_two_people_without_reading_the_directory(self):
+        class DirectMentions(R8Mock):
+            def route(self, method, path, body):
+                if method == "GET" and urlsplit(path).path.endswith("/users"):
+                    return 200, dict(
+                        users=[
+                            dict(id=uuid(1), username="josé", created_at=STAMP),
+                            dict(id=AUTHOR, username="bob", nickname="Bia", created_at=STAMP),
+                            dict(id=uuid(1000), username="alice", created_at=STAMP),
+                        ],
+                        has_more=False,
+                    )
+                return super().route(method, path, body)
+
+        with DirectMentions(count=1) as s:
+            t = Terminal()
+            try:
+                t.send(s.url + "\tjosé\tSynthetic!123\n")
+                self.wait(t, "[Canais]")
+                t.click(2, 13)
+                self.wait(t, "Bia")
+                t.send("\x1bOB\n")
+                self.wait(t, "Mensagem direta")
+                directory = sum(
+                    r[0] == "GET" and urlsplit(r[1]).path.endswith("/users") for r in s.requests
+                )
+                t.send("@")
+                self.wait(t, "Menções")
+                self.wait(t, "Bia · @bob")
+                self.wait(t, "@josé")
+                self.assertNotIn("@alice", "\n".join(t.screen.display))
+                t.send("ali")
+                self.wait(t, "Nenhum usuário encontrado.")
+                self.assertNotIn("Carregando", "\n".join(t.screen.display))
+                t.send("\x03@jo\t")
+                self.wait(t, "@josé")
+                self.assertNotIn("Menções", "\n".join(t.screen.display))
+                t.send("\n")
+                end = time.monotonic() + 8
+                while not s.sent_messages and time.monotonic() < end:
+                    t.read(0.03)
+                self.assertEqual(s.sent_messages[-1]["content"], f"@mention(<@{uuid(1)}>) ")
+                self.assertEqual(s.sent_messages[-1]["channel_id"], DM)
+                self.assertEqual(
+                    sum(
+                        r[0] == "GET" and urlsplit(r[1]).path.endswith("/users") for r in s.requests
+                    ),
+                    directory,
+                )
             finally:
                 self.assertTrue(t.close())
 

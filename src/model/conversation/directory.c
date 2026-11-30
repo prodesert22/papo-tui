@@ -1,5 +1,7 @@
+#include "config/keymap.h"
 #include "model/conversation/discovery.h"
 #include "model/conversation/private.h"
+#include "model/text/translation.h"
 
 const char *history_author_username(const history *h, const char *id)
 {
@@ -9,7 +11,7 @@ const char *history_author_username(const history *h, const char *id)
 const char *history_author(const history *h, const char *id)
 {
     const char *name = history_mention_name((void *)h, id);
-    return name ? name : "Autor indisponível";
+    return name ? name : _("Autor indisponível");
 }
 
 unsigned history_member_color(const history *h, const char *id)
@@ -34,7 +36,7 @@ const char *history_message_author(const history *h, const json_t *message)
     return name && *name && strlen(name) <= 512 &&
                    strlen(name) == json_string_length(json_object_get(external, "name"))
                ? name
-               : "Webhook";
+               : _("Webhook");
 }
 
 void history_users_active(history *h, bool active)
@@ -52,6 +54,8 @@ void history_users_retry(history *h)
     h->users_failed = false;
 }
 
+/* Pages through /users again from the start, keeping the loaded entries on
+ * screen; entries the complete pass no longer returns become unlisted. */
 void history_users_refresh(history *h)
 {
     if (h->pending == USERS) {
@@ -61,7 +65,9 @@ void history_users_refresh(history *h)
     h->users_active = true;
     h->users_complete = h->users_failed = false;
     h->users_id[0] = h->users_time[0] = 0;
-    json_array_clear(h->directory);
+    h->users_complete_at = 0;
+    h->users_refreshing = true;
+    json_object_clear(h->refresh_seen);
     ++h->users_revision;
     const char *id;
     json_t *user;
@@ -70,6 +76,17 @@ void history_users_refresh(history *h)
         (void)id;
         json_object_del(user, "_presence");
     }
+}
+
+void history_users_open(history *h)
+{
+    uint64_t now = 0;
+    if (h->users_complete && !h->users_partial && h->users_complete_at && net_now_ms(&now) &&
+        now >= h->users_complete_at && now - h->users_complete_at < USERS_REUSE_MS) {
+        h->users_active = true;
+        return;
+    }
+    history_users_refresh(h);
 }
 
 size_t history_user_count(const history *h)
@@ -89,16 +106,50 @@ uint64_t history_users_revision(const history *h)
 
 json_t *history_user(const history *h, size_t i)
 {
-    return json_object_get(h->users, json_string_value(json_array_get(h->directory, i)));
+    const char *id = json_string_value(json_array_get(h->directory, i));
+    return id && !json_object_get(h->unlisted, id) ? json_object_get(h->users, id) : NULL;
 }
 
+json_t *history_dm_participant(history *h, size_t index)
+{
+    json_t *channel = history_channel(h, h->selected);
+    if (index > 1 || !json_is_true(json_object_get(channel, "_dm")))
+        return NULL;
+    json_t *other = json_object_get(channel, "user");
+    const char *other_id = history_internal_str(other, "id"),
+               *id = index ? auth_user_id(h->auth) : other_id;
+    if (!history_uuid(id) || (index && other_id && !strcmp(id, other_id)))
+        return NULL;
+    json_t *u = json_object_get(h->users, id);
+    if (u)
+        return u;
+    const char *username = auth_username(h->auth);
+    json_t *summary = !index     ? json_incref(other)
+                      : username ? json_pack("{s:s,s:s}", "id", id, "username", username)
+                                 : NULL;
+    bool ok = summary && history_internal_cache_user(h, summary, false);
+    json_decref(summary);
+    return ok ? json_object_get(h->users, id) : NULL;
+}
+
+bool history_users_ready(const history *h)
+{
+    /* A revalidation keeps the loaded list usable while it runs. */
+    return !h->users_failed && !h->users_partial &&
+           (h->users_complete || (h->users_refreshing && json_array_size(h->directory)));
+}
+bool history_users_loading(const history *h)
+{
+    return !h->users_failed && !h->users_partial && !history_users_ready(h);
+}
 const char *history_users_notice(const history *h)
 {
     if (h->users_failed)
-        return "Falha ao listar usuários. Ctrl+R: tentar novamente.";
+        return K_("Falha ao listar usuários. {k1:app.refresh}: tentar novamente.");
     if (h->users_partial)
-        return "Lista parcial: limite local atingido.";
-    return h->users_complete ? "Tab / Enter / clique: mencionar" : "Carregando usuários…";
+        return _("Lista parcial: limite local atingido.");
+    return history_users_ready(h) ? _("Tab / Enter / clique: mencionar")
+                                  : _("Carregando usuários…");
 }
 
 const char *history_mention_name(void *context, const char *id)
@@ -137,6 +188,10 @@ static bool user_resolved(const history *h, const char *id)
         return false;
     const char *name = history_internal_str(json_object_get(h->users, id), "username");
     return name && *name;
+}
+bool history_internal_user_resolved(const history *h, const char *id)
+{
+    return user_resolved(h, id);
 }
 
 static json_t *user_roles(const json_t *source)
@@ -361,14 +416,14 @@ void history_typing_text(const history *h, char *text, size_t capacity)
     if (!h || !h->typing_count)
         return;
     if (h->typing_count > 4) {
-        snprintf(text, capacity, "Várias pessoas estão digitando…");
+        snprintf(text, capacity, _("Várias pessoas estão digitando…"));
         return;
     }
     size_t used = 0;
     for (size_t i = 0; i < h->typing_count; ++i) {
         const char *name = history_mention_name((void *)h, h->typing[i].id);
         int wrote = snprintf(text + used, capacity - used, "%s%s", i ? ", " : "",
-                             name ? name : "Usuário indisponível");
+                             name ? name : _("Usuário indisponível"));
         if (wrote < 0 || (size_t)wrote >= capacity - used)
             return;
         used += (size_t)wrote;
@@ -379,8 +434,8 @@ void history_typing_text(const history *h, char *text, size_t capacity)
             : NULL;
     snprintf(text + used, capacity - used, " %s",
              phrase && *phrase      ? phrase
-             : h->typing_count == 1 ? "está digitando…"
-                                    : "estão digitando…");
+             : h->typing_count == 1 ? _("está digitando…")
+                                    : _("estão digitando…"));
 }
 
 void history_typing_activity(history *h)
@@ -472,6 +527,28 @@ bool history_internal_presence_event(history *h, const json_t *event)
     return ok;
 }
 
+/* A complete pass: entries a revalidation did not return are unlisted, unless
+ * the local limit cut the pass short. */
+static void finish_users(history *h)
+{
+    if (h->users_refreshing && !h->users_partial) {
+        size_t i;
+        json_t *entry;
+        json_array_foreach(h->directory, i, entry)
+        {
+            const char *id = json_string_value(entry);
+            if (id && !json_object_get(h->refresh_seen, id))
+                json_object_set_new(h->unlisted, id, json_true());
+        }
+    }
+    json_object_clear(h->refresh_seen);
+    h->users_refreshing = false;
+    h->users_complete = true;
+    uint64_t now = 0;
+    h->users_complete_at = net_now_ms(&now) ? now : 0;
+    ++h->users_revision;
+}
+
 bool history_internal_users_response(history *h, json_t *body)
 {
     json_t *users = json_object_get(body, "users"), *more = json_object_get(body, "has_more");
@@ -487,13 +564,15 @@ bool history_internal_users_response(history *h, json_t *body)
             !history_internal_cache_user(h, u, false))
             return false;
         const char *id = history_internal_str(u, "id");
-        bool found = false;
-        for (size_t j = 0; j < json_array_size(h->directory); ++j)
-            if (!strcmp(id, json_string_value(json_array_get(h->directory, j)))) {
-                found = true;
-                break;
-            }
-        if (!found && !h->users_partial && json_array_append_new(h->directory, json_string(id)))
+        if (json_object_get(h->listed, id)) {
+            json_object_del(h->unlisted, id); /* Listed again. */
+        } else if (!h->users_partial) {
+            if (json_array_append_new(h->directory, json_string(id)) ||
+                json_object_set_new(h->listed, id, json_true()))
+                return false;
+        } else
+            continue;
+        if (h->users_refreshing && json_object_set_new(h->refresh_seen, id, json_true()))
             return false;
     }
     if (count) {
@@ -504,7 +583,8 @@ bool history_internal_users_response(history *h, json_t *body)
                  history_internal_str(last, "created_at"));
         snprintf(h->users_id, sizeof(h->users_id), "%s", history_internal_str(last, "id"));
     }
-    h->users_complete |= !count || json_is_false(more);
+    if (!count || json_is_false(more))
+        finish_users(h);
     return true;
 }
 
@@ -566,6 +646,21 @@ bool history_internal_request_authors(history *h)
         }
     }
     history_internal_actions_users(h, ids, seen);
+    for (size_t channel = 0; channel < history_channel_count(h); ++channel) {
+        const json_t *participants =
+            voice_members(h->voice, history_internal_str(history_channel(h, channel), "id"));
+        size_t member_index;
+        json_t *participant;
+        json_array_foreach(participants, member_index, participant)
+        {
+            const char *id = json_string_value(participant);
+            if (history_uuid(id) && !user_resolved(h, id) && !json_object_get(h->queried, id) &&
+                !json_object_get(seen, id) && json_array_size(ids) < 1000 &&
+                json_object_size(h->queried) + json_array_size(ids) < 10000)
+                ok &= json_array_append(ids, participant) == 0 &&
+                      json_object_set_new(seen, id, json_true()) == 0;
+        }
+    }
     json_array_foreach(h->messages, i, m)
     {
         const char *id = history_internal_str(m, "author_id");
@@ -642,7 +737,7 @@ bool history_maintain(history *h, uint64_t now)
     if (!h || now < h->maintenance || now - h->maintenance < 1000)
         return false;
     h->maintenance = now;
-    if (h->users_active || h->members_active)
+    if (h->users_active || h->members_active || h->admin_users)
         return false; /* A popup borrows directory indices. */
     json_t *protected = json_object();
     if (!protected)
@@ -669,6 +764,10 @@ bool history_maintain(history *h, uint64_t now)
     for (size_t i = 0; i < h->typing_count; ++i)
         if (json_object_set_new(protected, h->typing[i].id, json_true()))
             pins.ok = false;
+    /* Replied-to messages outside the loaded window and the people of an
+     * open reactions list keep their names too. */
+    if (!history_internal_actions_protect(h, protected))
+        pins.ok = false;
     if (h->r8) {
         size_t persisted = inbox_notification_count(h->inbox);
         for (size_t i = 0; i < persisted + inbox_event_count(h->inbox); ++i) {
@@ -705,14 +804,28 @@ bool history_maintain(history *h, uint64_t now)
         }
         iter = next;
     }
-    if (changed) {
-        for (size_t i = json_array_size(h->directory); i > 0; --i)
-            if (!json_object_get(h->users, json_string_value(json_array_get(h->directory, i - 1))))
-                json_array_remove(h->directory, i - 1);
+    /* No panel borrows directory indices here, so entries can move. */
+    bool evicted = false, compacted = false;
+    for (size_t i = json_array_size(h->directory); i > 0; --i) {
+        const char *entry = json_string_value(json_array_get(h->directory, i - 1));
+        bool missing = !json_object_get(h->users, entry);
+        if (!missing && !json_object_get(h->unlisted, entry))
+            continue;
+        evicted |= missing;
+        compacted = true;
+        json_object_del(h->listed, entry);
+        json_object_del(h->unlisted, entry);
+        json_array_remove(h->directory, i - 1);
+    }
+    if (changed || evicted) {
+        /* Evicted entries must be listed again by a new pass. */
         h->users_complete = h->users_partial = false;
         h->users_id[0] = h->users_time[0] = 0;
-        ++h->users_revision;
+        h->users_complete_at = 0;
     }
+    if (changed || compacted)
+        ++h->users_revision;
+    changed |= compacted;
     iter = json_object_iter(h->queried);
     while (iter) {
         id = json_object_iter_key(iter);

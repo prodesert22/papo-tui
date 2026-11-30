@@ -158,7 +158,11 @@ class R8Tests(unittest.TestCase):
                 message_content="Efêmera",
             )
             c.command("event " + json.dumps(event))
-            self.assertEqual(c.command()["unread"], 1)
+            # An event without a server record (a channel set to "all") is a
+            # desktop alert only: the notification center does not count it.
+            r = c.command()
+            self.assertEqual(len(r["events"]), 1)
+            self.assertEqual(r["unread"], 0)
             r = c.command("view " + uuid(5001))
             self.assertEqual(r["unread"], 0)
             self.assertTrue(r["events"][0]["_viewed"])
@@ -251,6 +255,84 @@ class R8Tests(unittest.TestCase):
             c = self.observer(server)
             r = c.wait(lambda r: len(r["notifications"]) == 2)
             self.assertEqual(r["notifications"][0]["id"], uuid(4001))
+
+    @staticmethod
+    def channel_lists(server):
+        with server.lock:
+            return sum(
+                1
+                for method, path, *_ in server.requests
+                if method == "GET" and path.split("?")[0].endswith("/channels")
+            )
+
+    def settled(self, server, c):
+        """The startup reads of the channel list are over."""
+        c.wait(lambda r: not r["loading"] and not r["recovering"])
+        last, since = self.channel_lists(server), time.monotonic()
+        while time.monotonic() - since < 0.5:
+            c.command()
+            if self.channel_lists(server) != last:
+                last, since = self.channel_lists(server), time.monotonic()
+        return last
+
+    def test_deleting_the_newest_message_reads_the_channel_list_again(self):
+        from history_mock import OTHER
+
+        with R8Mock(count=0) as server:
+            c = self.observer(server)
+            lists = self.settled(server, c)
+            other = next(ch for ch in server.channels if ch["id"] == OTHER)
+            message = dict(server.message(30), channel_id=OTHER, author_id=AUTHOR, content="oi")
+            c.command("event " + json.dumps(dict(message, type="message")))
+            c.wait(lambda r: r["channel_unread"][OTHER])
+            # As the server: once deleted, the summary has no newest message again.
+            with server.lock:
+                other.pop("last_message", None)
+            c.command(
+                "event "
+                + json.dumps(dict(type="message_delete", id=message["id"], channel_id=OTHER))
+            )
+            c.wait(lambda r: not r["channel_unread"][OTHER])
+            self.assertEqual(self.channel_lists(server), lists + 1)
+            # Deleting an older message reads nothing again.
+            c.command(
+                "event " + json.dumps(dict(type="message_delete", id=uuid(999), channel_id=OTHER))
+            )
+            time.sleep(0.3)
+            c.command()
+            self.assertEqual(self.channel_lists(server), lists + 1)
+
+    def test_a_deleted_mention_no_longer_counts(self):
+        from history_mock import OTHER
+
+        with R8Mock(count=0) as server:
+            c = self.observer(server)
+            self.settled(server, c)
+            content = "oi @mention(<@" + uuid(1) + ">)"
+            message = dict(server.message(31), channel_id=OTHER, author_id=AUTHOR, content=content)
+            c.command("event " + json.dumps(dict(message, type="message")))
+            event = dict(
+                type="new_notification",
+                id=uuid(5031),
+                message_id=message["id"],
+                user_id=AUTHOR,
+                message_content=content,
+            )
+            c.command("event " + json.dumps(event))
+            c.wait(lambda r: r["mentions"] == 1)
+            c.command(
+                "event "
+                + json.dumps(dict(type="message_delete", id=message["id"], channel_id=OTHER))
+            )
+            r = c.wait(lambda r: r["mentions"] == 0)
+            self.assertEqual(r["events"], [])
+            # A record the server keeps for it stays listed, but counts for nothing.
+            row = dict(notification(31), message_id=message["id"], channel_id=OTHER)
+            server.notifications = [row]
+            c.command("refresh")
+            r = c.wait(lambda r: len(r["notifications"]) == 1)
+            self.assertEqual((r["mentions"], r["unread"]), (0, 0))
+            self.assertEqual(server.marked, [])
 
 
 if __name__ == "__main__":

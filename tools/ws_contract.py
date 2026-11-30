@@ -49,6 +49,7 @@ def schemas():
                 "channel_type": {"enum": ["text", "category", "voice"]},
                 "position": {"type": "integer"},
                 "topic": {"type": "string", "nullable": True},
+                "parent_id": {"type": "string", "format": "uuid", "nullable": True},
             },
             ["channel_id", "name", "channel_type", "position"],
         ),
@@ -59,10 +60,32 @@ def schemas():
                 "name": {"type": "string"},
                 "position": {"type": "integer"},
                 "topic": {"type": "string", "nullable": True},
+                "parent_id": {"type": "string", "format": "uuid", "nullable": True},
             },
             ["channel_id", "name", "position"],
         ),
         "channel_delete": shape("channel_delete", {"channel_id": uuid()}, ["channel_id"]),
+        # An item of GET /emojis without its image, which never comes by the socket.
+        "emoji_created": shape(
+            "emoji_created",
+            {
+                "emoji": {
+                    "type": "object",
+                    "properties": {
+                        "id": uuid(),
+                        "name": {"type": "string"},
+                        "format": {
+                            "$ref": SPEC_URI + "#/components/schemas/Emoji/properties/format"
+                        },
+                        "created_by": uuid(),
+                        "created_at": {"type": "string", "format": "date-time"},
+                    },
+                    "required": ["id", "name", "format", "created_by", "created_at"],
+                    "not": {"required": ["image_blob"]},
+                }
+            },
+            ["emoji"],
+        ),
         "dm_update": shape(
             "dm_update",
             {"dm": {"$ref": SPEC_URI + "#/components/schemas/DirectConversation"}},
@@ -122,6 +145,56 @@ def schemas():
     }
     values["presence_sync"] = shape(
         "presence_sync", {"members": {"type": "array", "items": member}}, ["members"]
+    )
+    # Voice state events consumed by the client. screen_audio stays optional:
+    # instances older than the separate screen-audio track do not send it.
+    voice_state = {
+        "user_id": uuid(),
+        "muted": {"type": "boolean"},
+        "camera_on": {"type": "boolean"},
+        "screen_sharing": {"type": "boolean"},
+        "screen_audio": {"type": "boolean"},
+    }
+    voice_member = {
+        "type": "object",
+        "properties": voice_state,
+        "required": ["user_id", "muted", "camera_on", "screen_sharing"],
+    }
+    values["voice_joined"] = shape(
+        "voice_joined",
+        {
+            "channel_id": uuid(),
+            "members": {"type": "array", "items": voice_member},
+            "active_speakers": {"type": "array", "items": uuid()},
+        },
+        ["channel_id", "members", "active_speakers"],
+    )
+    values["voice_state_update"] = shape(
+        "voice_state_update",
+        {"channel_id": uuid(), **voice_state},
+        ["channel_id", "user_id", "muted", "camera_on", "screen_sharing"],
+    )
+    values["voice_leave"] = shape(
+        "voice_leave", {"channel_id": uuid(), "user_id": uuid()}, ["channel_id", "user_id"]
+    )
+    values["active_speaker_update"] = shape(
+        "active_speaker_update",
+        {"channel_id": uuid(), "user_ids": {"type": "array", "items": uuid()}},
+        ["channel_id", "user_ids"],
+    )
+    route = {
+        "type": "object",
+        "properties": {
+            "track_id": {"type": "string"},
+            "user_id": uuid(),
+            "kind": {"enum": ["audio", "screen_audio"]},
+        },
+        "required": ["track_id", "user_id"],
+    }
+    values["voice_audio_routes"] = shape(
+        "voice_audio_routes",
+        {"channel_id": uuid(), "routes": {"type": "array", "items": route}},
+        ["channel_id", "routes"],
     )
     return values
 

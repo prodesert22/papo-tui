@@ -8,7 +8,7 @@ import subprocess
 import time
 import unittest
 from realtime_mock import RealtimeMock
-from history_mock import CHANNEL, OTHER, uuid, STAMP
+from history_mock import CHANNEL, OTHER, VOICE, uuid, STAMP
 
 BINARY = argument(0)
 
@@ -136,6 +136,79 @@ class RealtimeTests(unittest.TestCase):
             self.assertEqual(result["messages"][-1]["embeds"], [])
             self.assertEqual(sum("/messages" in r[1] for r in server.requests), 1)
 
+    def attachments(self, status):
+        return [
+            {
+                "id": uuid(910 + i),
+                "mime_type": "image/png",
+                "original_file_name": f"imagem{i}.png",
+                "size_bytes": 10,
+                "thumbnail_id": None,
+                "created_at": STAMP,
+                "moderation_status": status,
+            }
+            for i in range(2)
+        ]
+
+    def moderation(self, attachment, status="sensitive", **fields):
+        return dict(
+            {
+                "type": "attachment_moderation_update",
+                "channel_id": CHANNEL,
+                "message_id": uuid(103),
+                "attachment_id": attachment,
+                "status": status,
+            },
+            **fields,
+        )
+
+    def test_attachment_moderation_update_changes_only_its_attachment(self):
+        with RealtimeMock() as server:
+            server.messages[-1]["attachments"] = self.attachments("pending")
+            client = self.observer(server)
+            initial = client.ready()
+
+            def states(r):
+                return [a["moderation_status"] for a in r["messages"][-1]["attachments"]]
+
+            self.assertEqual(states(initial), ["pending", "pending"])
+            result = client.command("event " + json.dumps(self.moderation(uuid(910))))
+            self.assertEqual(states(result), ["sensitive", "pending"])
+            # Another attachment of the same message keeps the earlier state.
+            result = client.command("event " + json.dumps(self.moderation(uuid(911), "clean")))
+            self.assertEqual(states(result), ["sensitive", "clean"])
+            # A confirmation snapshot with older states does not undo the events.
+            result = client.command("confirm " + json.dumps(server.messages[-1]))
+            self.assertEqual(states(result), ["sensitive", "clean"])
+            invalid = (
+                self.moderation(uuid(911), "blocked"),
+                self.moderation(uuid(911), "explícito"),
+                self.moderation("not-a-uuid"),
+                self.moderation(uuid(911), message_id="not-a-uuid"),
+                self.moderation(uuid(911), channel_id="not-a-uuid"),
+                dict(self.moderation(uuid(911)), status=None),
+            )
+            for event in invalid:
+                result = client.command("event " + json.dumps(event))
+                self.assertEqual(states(result), ["sensitive", "clean"], event)
+            # An attachment the message does not have is ignored.
+            result = client.command("event " + json.dumps(self.moderation(uuid(999))))
+            self.assertEqual(states(result), ["sensitive", "clean"])
+            self.assertEqual(sum("/messages" in r[1] for r in server.requests), 1)
+
+    def test_attachment_moderation_update_before_the_message_snapshot(self):
+        with RealtimeMock() as server:
+            server.delay = 0.6
+            server.messages[-1]["attachments"] = self.attachments("pending")
+            client = self.observer(server)
+            self.assertTrue(server.snapshot_started.wait(3))
+            server.emit(self.moderation(uuid(911)))
+            result = client.ready()
+            self.assertEqual(
+                [a["moderation_status"] for a in result["messages"][-1]["attachments"]],
+                ["pending", "sensitive"],
+            )
+
     def test_embed_update_before_message_snapshot_and_after_deletion(self):
         with RealtimeMock() as server:
             server.delay = 0.6
@@ -226,6 +299,12 @@ class RealtimeTests(unittest.TestCase):
         with RealtimeMock() as server:
             client = self.observer(server)
             client.ready()
+            # The list is read again after a channel event, so the server's own
+            # list changes with each event, as a real server's does.
+            with server.lock:
+                server.channels.append(
+                    {"id": uuid(5), "name": "novo", "position": 0, "topic": None, "type": "text"}
+                )
             server.emit(
                 {
                     "type": "channel_create",
@@ -238,6 +317,10 @@ class RealtimeTests(unittest.TestCase):
             )
             result = client.wait(lambda r: len(r.get("channels", [])) == 5)
             self.assertEqual(result["channels"][result["selected"]]["id"], CHANNEL)
+            with server.lock:
+                next(c for c in server.channels if c["id"] == CHANNEL).update(
+                    name="renomeado", position=8
+                )
             server.emit(
                 {
                     "type": "channel_update",
@@ -250,12 +333,78 @@ class RealtimeTests(unittest.TestCase):
             self.assertIn("Tópico remoto", result["channels"][-1]["topic"])
             server.emit({"type": "message_delete", "channel_id": OTHER, "id": uuid(101)})
             self.assertEqual(len(client.ready()["messages"]), 3)
+            with server.lock:
+                server.channels[:] = [c for c in server.channels if c["id"] != CHANNEL]
             server.emit({"type": "channel_delete", "channel_id": CHANNEL})
+            # The event also refreshes the permissions, whose notice holds the status
+            # until they arrive; the removal is said once they do.
             result = client.wait(
-                lambda r: not r.get("messages") and len(r.get("channels", [])) == 4
+                lambda r: (
+                    not r.get("messages")
+                    and len(r.get("channels", [])) == 4
+                    and "Canal removido" in r.get("status", "")
+                )
             )
             self.assertIn("Canal removido", result["status"])
             self.assertTrue(all(OTHER not in r[1] for r in server.requests if "/messages" in r[1]))
+
+    def test_a_channel_is_listed_under_the_category_it_names(self):
+        first, games = uuid(9), uuid(20)
+
+        def order(result):
+            return [c["id"] for c in result.get("channels", [])]
+
+        def update(channel):
+            return {
+                "type": "channel_update",
+                "channel_id": channel["id"],
+                "name": channel["name"],
+                "position": channel["position"],
+                "topic": None,
+                "parent_id": channel.get("parent_id"),
+            }
+
+        with RealtimeMock() as server:
+            by_id = {c["id"]: c for c in server.channels}
+            server.channels.append(
+                {"id": games, "name": "Jogos", "position": 5, "topic": None, "type": "category"}
+            )
+            # By position voz comes before Jogos; it names Jogos as its category.
+            by_id[VOICE]["parent_id"] = games
+            client = self.observer(server)
+            self.assertEqual(order(client.ready()), [first, CHANNEL, OTHER, games, VOICE])
+            # Another client changes the category of outro and leaves its position alone.
+            with server.lock:
+                by_id[OTHER]["parent_id"] = games
+            server.emit(update(by_id[OTHER]))
+            result = client.wait(lambda r: order(r) == [first, CHANNEL, games, OTHER, VOICE])
+            self.assertEqual(result["channels"][result["selected"]]["id"], CHANNEL)
+            # A move renumbers the channels between the two places, and the event
+            # names only the moved one: the others come from reading the list again.
+            with server.lock:
+                by_id[CHANNEL].update(position=4, parent_id=games)
+                by_id[OTHER]["position"], by_id[VOICE]["position"] = 2, 3
+            server.emit(update(by_id[CHANNEL]))
+            positions = {first: 1, OTHER: 2, VOICE: 3, CHANNEL: 4, games: 5}
+            result = client.wait(
+                lambda r: {c["id"]: c["position"] for c in r.get("channels", [])} == positions
+            )
+            self.assertEqual(order(result), [first, games, OTHER, VOICE, CHANNEL])
+            self.assertEqual(result["channels"][result["selected"]]["id"], CHANNEL)
+            # Removing the category leaves its channels in none on the server, with
+            # no event for them: they go back to the category before them.
+            with server.lock:
+                server.channels[:] = [c for c in server.channels if c["id"] != games]
+                for channel in server.channels:
+                    channel["parent_id"] = None
+            server.emit({"type": "channel_delete", "channel_id": games})
+            result = client.wait(
+                lambda r: (
+                    order(r) == [first, OTHER, VOICE, CHANNEL]
+                    and all(c.get("parent_id") is None for c in r["channels"])
+                )
+            )
+            self.assertEqual(result["channels"][result["selected"]]["id"], CHANNEL)
 
     def test_reconnect_recovers_offline_edits_deletions_and_new_pages(self):
         with RealtimeMock(count=250) as server:
@@ -301,14 +450,16 @@ class RealtimeTests(unittest.TestCase):
             result = client.wait(lambda r: not r.get("recovering") and not r.get("loading"))
             self.assertEqual(len(result["messages"]), 3)
 
-    def test_inactive_context_suspends_retries(self):
+    def test_inactive_context_keeps_reconnecting(self):
+        # Mentions and desktop alerts of servers in background tabs arrive only
+        # through realtime, so an inactive context reconnects on its own.
         with RealtimeMock() as server:
             client = self.observer(server)
             client.ready()
             client.command("active 0")
             server.disconnect()
-            time.sleep(1.5)
-            self.assertEqual(sum(r[1].endswith("/ws") for r in server.requests), 1)
+            client.wait(lambda r: r.get("epoch", 0) >= 2)
+            self.assertEqual(sum(r[1].endswith("/ws") for r in server.requests), 2)
             client.command("active 1")
             client.wait(lambda r: r.get("epoch", 0) >= 2)
 

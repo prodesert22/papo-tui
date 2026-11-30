@@ -1,7 +1,7 @@
 #include "ui/media/media_layout.h"
 #include <string.h>
-bool media_modal_geometry(int columns, int rows, bool info, int image_columns, int image_rows,
-                          media_modal_layout *out)
+bool media_modal_geometry(int columns, int rows, bool info, int nav_columns, int nav_rows,
+                          int image_columns, int image_rows, media_modal_layout *out)
 {
     memset(out, 0, sizeof(*out));
     if (columns < 30 || rows < 12)
@@ -34,6 +34,24 @@ bool media_modal_geometry(int columns, int rows, bool info, int image_columns, i
             out->info_width = out->area_width - 9;
         out->area_width -= out->info_width + 1;
         out->info_x = out->x + out->width - 3 - out->info_width;
+    }
+    /* Side buttons sit in the margins with one free column to the picture area,
+     * so the picture never covers them. */
+    enum { NAV_MIN_AREA = 10 };
+    int nav_height = nav_rows < out->height - 4 ? nav_rows : out->height - 4;
+    if (nav_columns > 0 && nav_height > 0) {
+        int right = info ? out->info_x - 1 - nav_columns : out->x + out->width - 1 - nav_columns;
+        int left_area = out->x + 1 + nav_columns + 1;
+        int right_area = right - 1;
+        if (right_area - left_area >= NAV_MIN_AREA) {
+            out->nav_width = nav_columns;
+            out->nav_height = nav_height;
+            out->prev_x = out->x + 1;
+            out->next_x = right;
+            out->nav_y = out->y + out->height / 2 - nav_height / 2;
+            out->area_width = right_area - left_area;
+            out->area_x = left_area;
+        }
     }
     /* Keep the toggle in the header so opening the pane never moves its hit box. */
     out->button_width = 6;
@@ -106,4 +124,42 @@ media_control media_controls_hit(const media_controls_layout *layout, int y, int
         return MEDIA_CONTROL_VOLUME;
     }
     return MEDIA_CONTROL_NONE;
+}
+
+bool media_audio_geometry(int row, int x, int width, media_audio_layout *out)
+{
+    memset(out, 0, sizeof(*out));
+    int speed = 3 + 1 + MEDIA_AUDIO_SPEED_WIDTH + 1 + 3;
+    if (row < 0 || x < 0 || width < speed)
+        return false;
+    out->row = row;
+    out->slower_x = x;
+    out->speed_x = x + 4;
+    out->faster_x = out->speed_x + MEDIA_AUDIO_SPEED_WIDTH + 1;
+    int next = x + speed + 2;
+    if (next + MEDIA_AUDIO_LOOP_WIDTH <= x + width) {
+        out->loop_x = next;
+        out->loop_width = MEDIA_AUDIO_LOOP_WIDTH;
+        next += MEDIA_AUDIO_LOOP_WIDTH + 2;
+    }
+    if (out->loop_width && next + MEDIA_AUDIO_STOP_WIDTH <= x + width) {
+        out->stop_x = next;
+        out->stop_width = MEDIA_AUDIO_STOP_WIDTH;
+    }
+    return true;
+}
+
+media_audio_control media_audio_hit(const media_audio_layout *layout, int y, int x)
+{
+    if (!layout || y != layout->row)
+        return MEDIA_AUDIO_NONE;
+    if (x >= layout->slower_x && x < layout->slower_x + 3)
+        return MEDIA_AUDIO_SLOWER;
+    if (x >= layout->faster_x && x < layout->faster_x + 3)
+        return MEDIA_AUDIO_FASTER;
+    if (layout->loop_width && x >= layout->loop_x && x < layout->loop_x + layout->loop_width)
+        return MEDIA_AUDIO_LOOP;
+    if (layout->stop_width && x >= layout->stop_x && x < layout->stop_x + layout->stop_width)
+        return MEDIA_AUDIO_STOP;
+    return MEDIA_AUDIO_NONE;
 }

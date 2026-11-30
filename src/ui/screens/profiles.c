@@ -2,11 +2,13 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "ui/screens/profiles.h"
+#include "model/text/translation.h"
 #include "net/auth/client.h"
 #include "net/rate_limit.h"
 #include "platform/clipboard.h"
 #include "ui/components/button.h"
 #include "ui/components/help.h"
+#include "ui/components/input_border.h"
 #include "ui/components/theme.h"
 #include "ui/input/mouse.h"
 #include "ui/input/text.h"
@@ -14,13 +16,14 @@
 #include <stdint.h>
 
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wctype.h>
 
-#define KEY_PASTE_START (KEY_MAX + 1)
-#define KEY_PASTE_END (KEY_MAX + 2)
+#define KEY_PASTE_START TEXT_PASTE_START
+#define KEY_PASTE_END TEXT_PASTE_END
 
 enum { TAB_AREA, LIST_AREA, SELECT, EDIT, REMOVE, LIMITS, VERIFY, AREA_COUNT };
 #define ACTION_COUNT (AREA_COUNT - SELECT)
@@ -41,6 +44,7 @@ typedef struct {
     hit top_tabs[2], tabs[PROFILE_LIMIT + 1], actions[ACTION_COUNT], buttons[3];
     int tab_count, action_count, dialog_width, dialog_height;
     int scroll[2];
+    int refused_plus; /* 1 + the refused input, red and focused until edited; 0 none. */
     profile_config *config;
     bool allow_http;
     bool chooser, selection_error;
@@ -130,7 +134,7 @@ static bool layout(profile_ui *ui)
 static chtype attributes(int color)
 {
     chtype result = COLOR_PAIR(color);
-    if (!has_colors()) {
+    if (!theme_colors()) {
         if (color == THEME_PROFILE_FOCUS || color == THEME_PROFILE_BUTTON_FOCUS)
             result |= A_REVERSE;
         else if (color == THEME_PROFILE_SELECTED || color == THEME_PROFILE_BUTTON_SELECTED)
@@ -147,7 +151,7 @@ static void label(WINDOW *window, int row, int column, int width, int color, con
 
 static void draw_tabs(profile_ui *ui)
 {
-    const char *titles[] = {"[Listar]", "[+ Adicionar]"};
+    const char *titles[] = {_("[Listar]"), _("[+ Adicionar]")};
     int x = 2;
     for (int i = 0; i < 2; ++i) {
         int width = (int)strlen(titles[i]);
@@ -176,7 +180,7 @@ static void draw_profile_list(profile_ui *ui)
         ui->first_tab = last;
     if (!ui->config->count) {
         label(ui->window, 4, 2, COLS - 4, THEME_MUTED,
-              "Nenhum perfil salvo. Use Adicionar no topo.");
+              _("Nenhum perfil salvo. Use Adicionar no topo."));
         return;
     }
     for (int i = ui->first_tab, row = 4; i < (int)ui->config->count && row < 4 + visible;
@@ -201,7 +205,13 @@ static void draw_profile_list(profile_ui *ui)
 
 static void field_draw(profile_ui *ui, text_buffer *buffer, int index, int row, const char *name)
 {
-    label(ui->dialog, row - 1, 2, ui->dialog_width - 4, THEME_PROFILE_PANEL, name);
+    bool refused = ui->refused_plus == index + 1;
+    label(ui->dialog, row - 1, 2, ui->dialog_width - 4,
+          refused ? THEME_NOTIFICATION : THEME_PROFILE_PANEL, name);
+    /* The refused input keeps its background and gets a red border on its sides. */
+    if (refused)
+        input_border_draw(ui->dialog, row, 2, ui->dialog_width - 4, THEME_NOTIFICATION, false,
+                          false);
     int color = ui->field == index ? THEME_PROFILE_FOCUS : THEME_PROFILE_PANEL;
     wattrset(ui->dialog, attributes(color));
     mvwhline(ui->dialog, row, 2, ' ', ui->dialog_width - 4);
@@ -216,45 +226,48 @@ static void draw_dialog(profile_ui *ui)
     wattrset(ui->dialog, COLOR_PAIR(THEME_BORDER));
     box(ui->dialog, 0, 0);
     label(ui->dialog, 0, 2, ui->dialog_width - 4, THEME_PROFILE_PANEL,
-          ui->dialog_type == REMOVE_DIALOG ? " Remover perfil "
-          : ui->dialog_type == RATE_DIALOG ? " Limites de requisições "
-          : *ui->editing                   ? " Editar perfil "
-                                           : " Adicionar perfil ");
+          ui->dialog_type == REMOVE_DIALOG ? _(" Remover perfil ")
+          : ui->dialog_type == RATE_DIALOG ? _(" Limites de requisições ")
+          : *ui->editing                   ? _(" Editar perfil ")
+                                           : _(" Adicionar perfil "));
     if (ui->dialog_type == EDIT_DIALOG || ui->dialog_type == RATE_DIALOG) {
         field_draw(ui, &ui->name, 0, 3,
-                   ui->dialog_type == RATE_DIALOG ? "Requisições por segundo (positivo e finito)"
-                                                  : "Nome local (até 128 bytes UTF-8)");
+                   ui->dialog_type == RATE_DIALOG ? _("Requisições por segundo (positivo e finito)")
+                                                  : _("Nome local (até 128 bytes UTF-8)"));
         field_draw(ui, &ui->url, 1, 6,
-                   ui->dialog_type == RATE_DIALOG ? "Burst (inteiro positivo)"
-                                                  : "URL base (HTTPS)");
+                   ui->dialog_type == RATE_DIALOG ? _("Burst (inteiro positivo)")
+                                                  : _("URL base (HTTPS)"));
         label(ui->dialog, 7, 2, ui->dialog_width - 4, THEME_PANEL_MUTED,
-              ui->dialog_type == RATE_DIALOG ? "Padrão preenche 10/25; Salvar aplica globalmente."
-              : ui->allow_http ? "HTTP permitido somente em localhost, 127.0.0.1 ou [::1]."
-                               : "HTTP local: use --allow-local-http ao iniciar.");
+              ui->dialog_type == RATE_DIALOG
+                  ? _("Padrão preenche 10/25; Salvar aplica globalmente.")
+              : ui->allow_http ? _("HTTP permitido somente em localhost, 127.0.0.1 ou [::1].")
+                               : _("HTTP local: use --allow-local-http ao iniciar."));
     } else {
         const server_profile *profile = profiles_find(ui->config, ui->editing);
         label(ui->dialog, 2, 2, ui->dialog_width - 4, THEME_PROFILE_PANEL,
-              "Remover este perfil salvo?");
+              _("Remover este perfil salvo?"));
         label(ui->dialog, 4, 2, ui->dialog_width - 4, THEME_PROFILE_PANEL,
-              profile ? profile->name : "Perfil indisponível");
+              profile ? profile->name : _("Perfil indisponível"));
         label(ui->dialog, 6, 2, ui->dialog_width - 4, THEME_PANEL_MUTED,
-              "A remoção só acontece após confirmar.");
+              _("A remoção só acontece após confirmar."));
     }
     ui->buttons[0] = (hit){8, 2, 12, 0};
     ui->buttons[1] = (hit){8, 17, 12, 1};
-    ui->buttons[2] = (hit){8, 29, 8, 2};
-    button_draw(ui->dialog, 8, 2, 12, "[Cancelar]",
+    ui->buttons[2] = (hit){8, 29, text_label(NULL, 0, 0, 16, _("[Padrão]")), 2};
+    button_draw(ui->dialog, 8, 2, 12, _("[Cancelar]"),
                 ui->field == 2 && !ui->button ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
-    button_draw(ui->dialog, 8, 17, 12, ui->dialog_type == REMOVE_DIALOG ? "[Remover]" : "[Salvar]",
+    button_draw(ui->dialog, 8, 17, 12,
+                ui->dialog_type == REMOVE_DIALOG ? _("[Remover]") : _("[Salvar]"),
                 ui->field == 2 && ui->button == 1 ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
     if (ui->dialog_type == RATE_DIALOG)
-        button_draw(ui->dialog, 8, 29, 8, "[Padrão]",
+        button_draw(ui->dialog, 8, 29, text_label(NULL, 0, 0, 16, _("[Padrão]")), _("[Padrão]"),
                     ui->field == 2 && ui->button == 2 ? BUTTON_FOCUSED : BUTTON_NORMAL,
                     BUTTON_PANEL);
     label(ui->dialog, 9, 2, ui->dialog_width - 4,
           ui->config->writable ? THEME_PANEL_MUTED : THEME_ERROR, ui->config->message);
     label(ui->dialog, 10, 2, ui->dialog_width - 4, THEME_PANEL_MUTED,
-          clipboard_notice() ? clipboard_notice() : "Tab: foco · Enter: confirmar · Esc: cancelar");
+          clipboard_notice() ? clipboard_notice()
+                             : _("Tab: foco · Enter: confirmar · Esc: cancelar"));
     if (!ui->help.open && (ui->dialog_type == EDIT_DIALOG || ui->dialog_type == RATE_DIALOG) &&
         ui->field < 2) {
         text_buffer *buffer = ui->field ? &ui->url : &ui->name;
@@ -269,7 +282,7 @@ static void draw_discovery(profile_ui *ui, int row, int width)
 {
     const server_profile *profile = selected(ui);
     if (profile && auth_get_state(ui->discovery) == AUTH_IDENTIFIED) {
-        const char *mode = auth_server_public(ui->discovery) ? "Pública · " : "Privada · ";
+        const char *mode = auth_server_public(ui->discovery) ? _("Pública · ") : _("Privada · ");
         int prefix = text_label(NULL, 0, 0, width, mode);
         label(ui->window, row, 2, prefix, ui->chooser ? THEME_PROFILE_PANEL : THEME_PROFILE_TEXT,
               mode);
@@ -277,12 +290,12 @@ static void draw_discovery(profile_ui *ui, int row, int width)
         if (!text_label(ui->window, row, 2 + prefix, width - prefix,
                         auth_server_name(ui->discovery)))
             label(ui->window, row, 2 + prefix, width - prefix,
-                  ui->chooser ? THEME_PROFILE_PANEL : THEME_PROFILE_TEXT, "Nome indisponível");
+                  ui->chooser ? THEME_PROFILE_PANEL : THEME_PROFILE_TEXT, _("Nome indisponível"));
     } else
         label(ui->window, row, 2, width,
               auth_get_state(ui->discovery) == AUTH_ERROR ? THEME_ERROR : THEME_MUTED,
               profile ? auth_message(ui->discovery)
-                      : "HTTPS · Nenhuma senha ou cookie é persistido.");
+                      : _("HTTPS · Nenhuma senha ou cookie é persistido."));
 }
 
 static void draw_chooser(profile_ui *ui)
@@ -290,9 +303,9 @@ static void draw_chooser(profile_ui *ui)
     werase(ui->window);
     wattrset(ui->window, COLOR_PAIR(THEME_BORDER));
     box(ui->window, 0, 0);
-    label(ui->window, 1, 2, ui->width - 4, THEME_PROFILE_PANEL, "Selecione um perfil");
+    label(ui->window, 1, 2, ui->width - 4, THEME_PROFILE_PANEL, _("Selecione um perfil"));
     label(ui->window, 2, 2, ui->width - 4, THEME_PANEL_MUTED,
-          "↑↓: escolher · Enter: abrir · Esc: login manual");
+          _("↑↓: escolher · Enter: abrir · Esc: login manual"));
     wattrset(ui->window, COLOR_PAIR(THEME_BORDER));
     mvwhline(ui->window, 3, 1, ACS_HLINE, ui->width - 2);
     int visible = ui->height - 10;
@@ -320,12 +333,12 @@ static void draw_chooser(profile_ui *ui)
     const server_profile *profile = selected(ui);
     label(ui->window, ui->height - 6, 2, ui->width - 4,
           profile ? THEME_PROFILE_PANEL : THEME_PANEL_MUTED,
-          profile ? profile->url : "Nenhum perfil salvo. Abra Gerenciar.");
+          profile ? profile->url : _("Nenhum perfil salvo. Abra Gerenciar."));
     if (ui->selection_error || !ui->config->writable)
         label(ui->window, ui->height - 5, 2, ui->width - 4, THEME_ERROR, ui->config->message);
     else
         draw_discovery(ui, ui->height - 5, ui->width - 4);
-    const char *buttons[] = {"[Selecionar]", "[Gerenciar]", "[Cancelar]"};
+    const char *buttons[] = {_("[Selecionar]"), _("[Gerenciar]"), _("[Cancelar]")};
     const int actions[] = {SELECT, MANAGE, CANCEL};
     ui->action_count = 0;
     int row = ui->height - 4, column = 2;
@@ -351,7 +364,7 @@ static void draw(profile_ui *ui)
     curs_set(0);
     if (!ui->window) {
         erase();
-        label(stdscr, 0, 0, COLS, THEME_MUTED, "Amplie o terminal para 44 colunas e 14 linhas.");
+        label(stdscr, 0, 0, COLS, THEME_MUTED, _("Amplie o terminal para 44 colunas e 14 linhas."));
         if (LINES > 1)
             label(stdscr, 1, 0, COLS, THEME_MUTED, UI_HELP_HINT);
         refresh();
@@ -364,36 +377,37 @@ static void draw(profile_ui *ui)
     werase(ui->window);
     wattrset(ui->window, COLOR_PAIR(THEME_BORDER));
     box(ui->window, 0, 0);
-    label(ui->window, 1, 2, COLS - 4, THEME_PROFILE_TEXT, "papo · Servidores salvos");
+    label(ui->window, 1, 2, COLS - 4, THEME_PROFILE_TEXT, _("papo · Servidores salvos"));
     draw_tabs(ui);
     wattrset(ui->window, COLOR_PAIR(THEME_BORDER));
     mvwhline(ui->window, 3, 1, ACS_HLINE, COLS - 2);
     draw_profile_list(ui);
     const server_profile *profile = selected(ui);
     if (ui->top_tab == ADD_TAB) {
-        label(ui->window, 4, 2, COLS - 4, THEME_PROFILE_TEXT, "Adicionar uma instância");
-        label(ui->window, 5, 2, COLS - 4, THEME_MUTED, "Enter abre o cadastro de nome e URL.");
+        label(ui->window, 4, 2, COLS - 4, THEME_PROFILE_TEXT, _("Adicionar uma instância"));
+        label(ui->window, 5, 2, COLS - 4, THEME_MUTED, _("Enter abre o cadastro de nome e URL."));
     }
     char summary[192];
-    snprintf(summary, sizeof(summary), "Perfil %d/%zu · %.8g req/s · burst %u",
+    snprintf(summary, sizeof(summary), _("Perfil %d/%zu · %.8g req/s · burst %u"),
              profile ? ui->cursor + 1 : 0, ui->config->count, ui->config->requests_per_second,
              ui->config->request_burst);
     label(ui->window, LINES - 9, 2, COLS - 4, profile ? THEME_PROFILE_TEXT : THEME_MUTED,
-          profile ? profile->url : "HTTPS · Nenhuma senha ou cookie é persistido.");
+          profile ? profile->url : _("HTTPS · Nenhuma senha ou cookie é persistido."));
     if (profile)
         draw_discovery(ui, LINES - 8, COLS - 4);
     label(ui->window, LINES - 7, 2, COLS - 4, THEME_PROFILE_TEXT, summary);
-    static const char *buttons[] = {"[Selecionar]", "[Editar]", "[Remover]", "[Limites]",
-                                    "[Identificar]"};
+    static const char *buttons[] = {N_("[Selecionar]"), N_("[Editar]"), N_("[Remover]"),
+                                    N_("[Limites]"), N_("[Identificar]")};
     int row = LINES - 6, column = 2;
     ui->action_count = 0;
     for (int i = 0; profile && i < ACTION_COUNT; ++i) {
-        int width = (int)strlen(buttons[i]);
+        const char *button = _(buttons[i]);
+        int width = text_label(NULL, 0, 0, COLS, button);
         if (column + width >= COLS - 1) {
             column = 2;
             ++row;
         }
-        button_draw(ui->window, row, column, width, buttons[i],
+        button_draw(ui->window, row, column, width, button,
                     ui->focus == i + SELECT && !ui->dialog_type ? BUTTON_FOCUSED : BUTTON_NORMAL,
                     BUTTON_CANVAS);
         ui->actions[ui->action_count++] = (hit){row, column, width, i + SELECT};
@@ -401,19 +415,21 @@ static void draw(profile_ui *ui)
     }
     if (!profile)
         label(ui->window, row, column, COLS - 4, THEME_MUTED,
-              "Selecione um perfil para habilitar as ações.");
+              _("Selecione um perfil para habilitar as ações."));
     label(ui->window, LINES - 4, 2, COLS - 4, ui->config->writable ? THEME_MUTED : THEME_ERROR,
           ui->config->message);
     label(ui->window, LINES - 2, 2, COLS - 4, THEME_MUTED, UI_HELP_HINT);
     wnoutrefresh(ui->window);
     draw_dialog(ui);
     help_draw(&ui->help);
+    bool caret = !ui->help.open && ui->dialog &&
+                 (ui->dialog_type == EDIT_DIALOG || ui->dialog_type == RATE_DIALOG) &&
+                 ui->field < 2;
+    /* Without a text caret, the screen reader mode shows the focused item. */
+    if (!caret && theme_focus_cursor())
+        caret = true;
     doupdate();
-    curs_set(!ui->help.open && ui->dialog &&
-                     (ui->dialog_type == EDIT_DIALOG || ui->dialog_type == RATE_DIALOG) &&
-                     ui->field < 2
-                 ? 1
-                 : 0);
+    curs_set(caret ? 1 : 0);
 }
 
 static bool open_dialog(profile_ui *ui, int kind)
@@ -448,12 +464,13 @@ static bool open_dialog(profile_ui *ui, int kind)
         text_decode(&ui->url, profile->url);
     }
     ui->dialog_type = kind == REMOVE ? REMOVE_DIALOG : kind == LIMITS ? RATE_DIALOG : EDIT_DIALOG;
+    ui->refused_plus = 0;
     ui->field = kind == REMOVE ? 2 : 0;
     ui->button = 0;
     snprintf(ui->config->message, sizeof(ui->config->message), "%s",
-             kind == REMOVE   ? "Cancelar mantém o perfil."
-             : kind == LIMITS ? "Alterações não recarregam tokens nem limpam Retry-After."
-                              : "Informe somente nome e URL; não inclua credenciais.");
+             kind == REMOVE   ? _("Cancelar mantém o perfil.")
+             : kind == LIMITS ? _("Alterações não recarregam tokens nem limpam Retry-After.")
+                              : _("Informe somente nome e URL; não inclua credenciais."));
     return layout(ui);
 }
 
@@ -479,7 +496,13 @@ static bool confirm(profile_ui *ui)
                                       (unsigned)json_integer_value(burst_value));
         else
             snprintf(ui->config->message, sizeof(ui->config->message),
-                     "Use taxa positiva e finita; burst inteiro entre 1 e 4294967295.");
+                     _("Use taxa positiva e finita; burst inteiro entre 1 e 4294967295."));
+        if (!valid) {
+            /* The cursor goes to the number that was refused: the rate, else the burst. */
+            double rate_number = json_is_number(rate_value) ? json_number_value(rate_value) : 0;
+            ui->field = rate_number > 0 && rate_number < HUGE_VAL ? 1 : 0;
+            ui->refused_plus = ui->field + 1;
+        }
         json_decref(rate_value);
         json_decref(burst_value);
         if (!valid)
@@ -488,8 +511,14 @@ static bool confirm(profile_ui *ui)
         char name[TEXT_UTF8_BYTES], url[TEXT_UTF8_BYTES], id[PROFILE_ID_BYTES];
         if (!text_encode(&ui->name, name) || !text_encode(&ui->url, url))
             return true;
-        if (!profiles_update(ui->config, ui->editing, name, url, ui->allow_http, id))
+        if (!profiles_update(ui->config, ui->editing, name, url, ui->allow_http, id)) {
+            /* The cursor goes to the input that was refused. */
+            if (ui->config->invalid_field) {
+                ui->field = ui->config->invalid_field - 1;
+                ui->refused_plus = ui->config->invalid_field;
+            }
             return true;
+        }
         const server_profile *profile = profiles_find(ui->config, id);
         if (profile)
             ui->cursor = (int)(profile - ui->config->profiles);
@@ -556,7 +585,7 @@ static void restore_rate_fields(profile_ui *ui)
     ui->scroll[0] = ui->scroll[1] = 0;
     ui->field = 0;
     snprintf(ui->config->message, sizeof(ui->config->message),
-             "Padrão preenchido. Salvar aplica 10 req/s e burst 25.");
+             _("Padrão preenchido. Salvar aplica 10 req/s e burst 25."));
 }
 
 static int click_event(profile_ui *ui, server_profile *output, MEVENT mouse)
@@ -659,9 +688,10 @@ static int click(profile_ui *ui, server_profile *output)
     }
     return 0;
 }
-static void edit(text_buffer *buffer, int type, uint32_t key)
+static void edit(profile_ui *ui, text_buffer *buffer, int type, uint32_t key)
 {
-    text_edit(buffer, type, key, TEXT_LIMIT * 2 + 1, false);
+    if (text_edit(buffer, type, key, TEXT_LIMIT * 2 + 1, false))
+        ui->refused_plus = 0;
 }
 
 static int profiles_run(profile_config *config, bool allow_local_http,
@@ -686,6 +716,7 @@ static int profiles_run(profile_config *config, bool allow_local_http,
         ui->focus = LIST_AREA;
     text_input_init();
     int result = layout(ui) ? 0 : -1;
+    bool quit_pending = false;
     bool done = result < 0;
     bool redraw = true;
 
@@ -738,29 +769,47 @@ static int profiles_run(profile_config *config, bool allow_local_http,
             if (!ui->help.open &&
                 (ui->dialog_type == EDIT_DIALOG || ui->dialog_type == RATE_DIALOG) &&
                 ui->field < 2) {
+                ui->refused_plus = 0;
                 if (!text_paste_commit(&ui->paste_data, ui->field ? &ui->url : &ui->name))
                     snprintf(config->message, sizeof(config->message),
-                             "Colagem excede o limite do campo; texto preservado.");
+                             _("Colagem excede o limite do campo; texto preservado."));
             } else
                 text_paste_cancel(&ui->paste_data);
             continue;
         }
-        if (!ui->paste && type == OK && key == 17) {
+        /* Acessibilidade → Confirmar ações que encerram: the quit key again
+         * confirms, any other key only cancels. */
+        bool quit_confirmed = false;
+        if (quit_pending && !ui->paste && text_key_event(type, key)) {
+            quit_pending = false;
+            quit_confirmed = shortcut_is(type, key, KEYMAP_QUIT) || (type == OK && key == 3);
+            if (!quit_confirmed) {
+                ui->config->message[0] = 0;
+                continue;
+            }
+        }
+        if (!ui->paste && shortcut_is(type, key, KEYMAP_QUIT)) {
+            if (!quit_confirmed && accessibility_get().confirm_exit) {
+                quit_pending = true;
+                snprintf(ui->config->message, sizeof(ui->config->message), "%s",
+                         K_("{k1:app.quit} de novo sai"));
+                continue;
+            }
             result = 2;
             break;
         }
         if (!ui->paste && help_key(&ui->help, type, key))
             continue;
         if (!ui->paste &&
-            (shortcut_is(type, key, SHORTCUT_HELP) || shortcut_is(type, key, SHORTCUT_HELP_ALL))) {
+            (shortcut_is(type, key, KEYMAP_HELP) || shortcut_is(type, key, KEYMAP_HELP_ALL))) {
             help_context context =
                 ui->dialog ? HELP_CONFIRM | (ui->field < 2 && ui->dialog_type != REMOVE_DIALOG
                                                  ? HELP_FIELDS | HELP_FIELD_CLEAR
                                                  : 0)
                            : HELP_PROFILES;
             help_open(&ui->help, context,
-                      ui->dialog ? "Formulário de perfil" : "Perfis de servidores",
-                      shortcut_is(type, key, SHORTCUT_HELP_ALL));
+                      ui->dialog ? _("Formulário de perfil") : _("Perfis de servidores"),
+                      shortcut_is(type, key, KEYMAP_HELP_ALL));
             continue;
         }
         if (type == KEY_CODE_YES && key == KEY_MOUSE) {
@@ -776,9 +825,15 @@ static int profiles_run(profile_config *config, bool allow_local_http,
                 clipboard_copy(ui->field ? &ui->url : &ui->name);
             continue;
         }
-        if (type == OK &&
-            (key == 17 ||
-             (key == 3 && !(ui->dialog && ui->dialog_type != REMOVE_DIALOG && ui->field < 2)))) {
+        if (shortcut_is(type, key, KEYMAP_QUIT) ||
+            (type == OK && key == 3 &&
+             !(ui->dialog && ui->dialog_type != REMOVE_DIALOG && ui->field < 2))) {
+            if (!quit_confirmed && accessibility_get().confirm_exit) {
+                quit_pending = true;
+                snprintf(ui->config->message, sizeof(ui->config->message), "%s",
+                         K_("{k1:app.quit} de novo sai"));
+                continue;
+            }
             result = 2;
             break;
         }
@@ -796,7 +851,11 @@ static int profiles_run(profile_config *config, bool allow_local_http,
         int tab = type == OK && key == '\t' ? 1 : type == KEY_CODE_YES && key == KEY_BTAB ? -1 : 0;
         if (ui->chooser) {
             const int areas[] = {TAB_AREA, SELECT, MANAGE, CANCEL};
-            if (type == OK && (key == 16 || key == 14 || key == 5 || key == 4 || key == 12)) {
+            if (shortcut_is(type, key, KEYMAP_PROFILES) ||
+                shortcut_is(type, key, KEYMAP_PROFILE_ADD) ||
+                shortcut_is(type, key, KEYMAP_PROFILE_EDIT) ||
+                shortcut_is(type, key, KEYMAP_PROFILE_REMOVE) ||
+                shortcut_is(type, key, KEYMAP_PROFILE_LIMITS)) {
                 result = 3;
                 break;
             }
@@ -828,11 +887,11 @@ static int profiles_run(profile_config *config, bool allow_local_http,
                 else if (key == KEY_DOWN && ui->cursor + 1 < (int)config->count)
                     ++ui->cursor;
                 ui->selection_error = false;
-            } else if (type == OK && key == 18) {
+            } else if (shortcut_is(type, key, KEYMAP_REFRESH)) {
                 profiles_reload(config);
                 ui->cursor = ui->first_tab = 0;
                 ui->selection_error = false;
-            } else if (shortcut_is(type, key, SHORTCUT_RETRY_SEND)) {
+            } else if (shortcut_is(type, key, KEYMAP_PROFILE_VERIFY)) {
                 const server_profile *profile = selected(ui);
                 if (profile && !start_discovery(ui, profile)) {
                     result = -1;
@@ -874,7 +933,7 @@ static int profiles_run(profile_config *config, bool allow_local_http,
                     break;
                 }
             } else if (ui->dialog_type != REMOVE_DIALOG && ui->field < 2)
-                edit(ui->field ? &ui->url : &ui->name, type, key);
+                edit(ui, ui->field ? &ui->url : &ui->name, type, key);
             continue;
         }
         if (tab)
@@ -919,23 +978,27 @@ static int profiles_run(profile_config *config, bool allow_local_http,
                 ui->cursor = 0;
             if (ui->cursor >= (int)config->count)
                 ui->cursor = (int)config->count - 1;
-        } else if (type == OK && key == 18) {
+        } else if (shortcut_is(type, key, KEYMAP_REFRESH)) {
             profiles_reload(config);
             ui->cursor = ui->first_tab = 0;
             ui->focus = selected(ui) ? LIST_AREA : TAB_AREA;
-        } else if (type == OK && key == 12) {
+        } else if (shortcut_is(type, key, KEYMAP_PROFILE_LIMITS)) {
             if (selected(ui) && !open_dialog(ui, LIMITS)) {
                 result = -1;
                 break;
             }
-        } else if (shortcut_is(type, key, SHORTCUT_RETRY_SEND)) {
+        } else if (shortcut_is(type, key, KEYMAP_PROFILE_VERIFY)) {
             const server_profile *profile = selected(ui);
             if (profile && !start_discovery(ui, profile)) {
                 result = -1;
                 break;
             }
-        } else if (type == OK && (key == 14 || key == 5 || key == 4)) {
-            if (!open_dialog(ui, key == 14 ? ADD : key == 5 ? EDIT : REMOVE)) {
+        } else if (shortcut_is(type, key, KEYMAP_PROFILE_ADD) ||
+                   shortcut_is(type, key, KEYMAP_PROFILE_EDIT) ||
+                   shortcut_is(type, key, KEYMAP_PROFILE_REMOVE)) {
+            if (!open_dialog(ui, shortcut_is(type, key, KEYMAP_PROFILE_ADD)    ? ADD
+                                 : shortcut_is(type, key, KEYMAP_PROFILE_EDIT) ? EDIT
+                                                                               : REMOVE)) {
                 result = -1;
                 break;
             }

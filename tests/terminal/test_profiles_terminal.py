@@ -128,6 +128,52 @@ class ProfileTerminalTests(unittest.TestCase):
         self.wait(terminal, "Nenhum perfil salvo")
         self.assertEqual(self.config()["profiles"], [])
 
+    def refused(self, terminal, before):
+        """Waits for the cursor to move up to the refused input; returns its row and sides."""
+        deadline = time.monotonic() + 4
+        while terminal.screen.cursor.y >= before and time.monotonic() < deadline:
+            terminal.read(0.03)
+        self.assertLess(terminal.screen.cursor.y, before)
+        row = terminal.screen.cursor.y
+        return row, terminal.screen.display[row].count("x")
+
+    def test_refused_dialog_inputs_take_the_cursor_and_turn_red(self):
+        self.seed(["http://127.0.0.1:9/papo"])
+        terminal = self.terminal()
+        self.click(terminal, "[+ Adicionar]")
+        self.wait(terminal, "Adicionar perfil")
+        # A valid URL with no name: the cursor leaves the URL for the name.
+        terminal.send("\thttp://127.0.0.1:9/papo")
+        terminal.read(0.2)
+        before = terminal.screen.cursor.y
+        terminal.send("\n\n")
+        self.wait(terminal, "Informe um nome")
+        row, sides = self.refused(terminal, before)
+        # The border (its sides here) goes away with the first character typed.
+        terminal.send("A")
+        deadline = time.monotonic() + 3
+        while terminal.screen.display[row].count("x") >= sides and time.monotonic() < deadline:
+            terminal.read(0.03)
+        self.assertLess(terminal.screen.display[row].count("x"), sides)
+
+    def test_a_refused_rate_or_burst_takes_the_cursor(self):
+        self.seed(["http://127.0.0.1:9/papo"])
+        terminal = self.terminal()
+        # An invalid burst is flagged on the burst: the cursor stays there, red.
+        terminal.send("\x0c\x152.5\t\x15x")
+        terminal.read(0.2)
+        before = terminal.screen.cursor.y
+        terminal.send("\n\n")
+        self.wait(terminal, "taxa positiva")
+        self.assertEqual(terminal.screen.cursor.y, before)
+        # An invalid rate is flagged on the rate, above the burst.
+        terminal.send("\x1b\x0c\x150\t\x154")
+        terminal.read(0.2)
+        before = terminal.screen.cursor.y
+        terminal.send("\n\n")
+        self.wait(terminal, "taxa positiva")
+        self.refused(terminal, before)
+
     def test_list_scroll_resize_and_clamped_navigation(self):
         self.seed([f"http://127.0.0.1:9/{i}" for i in range(30)])
         terminal = self.terminal()
@@ -199,19 +245,25 @@ class ProfileTerminalTests(unittest.TestCase):
     def test_mouse_actions_and_selected_text_colors(self):
         self.seed(["http://127.0.0.1:9/a", "http://127.0.0.1:9/b"])
         terminal = self.terminal()
+        # The selected profile has the focus: white text on its highlight.
         selected = self.glyph(terminal, "Perfil 00")
-        self.assertNotEqual(selected.fg, self.glyph(terminal, "Perfil 01").fg)
+        self.assertEqual(selected.fg, self.glyph(terminal, "Perfil 01").fg)
         self.assertNotEqual(selected.bg, self.glyph(terminal, "Perfil 01").bg)
         self.click(terminal, "Perfil 01")
         terminal.send(RIGHT)
-        self.assertEqual(
-            self.glyph(terminal, "Perfil 01").fg, self.glyph(terminal, "[Selecionar]").fg
+        # The focus moved to [Selecionar]: the profile stays selected in orange,
+        # and the focused button is white on its highlight.
+        self.assertNotEqual(
+            self.glyph(terminal, "Perfil 01").fg, self.glyph(terminal, "[Editar]").fg
         )
         self.assertNotEqual(
             self.glyph(terminal, "Perfil 01").bg, self.glyph(terminal, "[Selecionar]").bg
         )
-        self.assertNotEqual(
+        self.assertEqual(
             self.glyph(terminal, "[Selecionar]").fg, self.glyph(terminal, "[Editar]").fg
+        )
+        self.assertNotEqual(
+            self.glyph(terminal, "[Selecionar]").bg, self.glyph(terminal, "[Editar]").bg
         )
         self.click(terminal, "[Editar]")
         self.wait(terminal, "Editar perfil")
@@ -226,7 +278,7 @@ class ProfileTerminalTests(unittest.TestCase):
             terminal = self.terminal()
             self.wait(terminal, "não inicializada")
             before = self.path.read_bytes()
-            terminal.send("\x05\t\x15bad\n\n")
+            terminal.send("\x05\t\x15ftp://bad\n\n")
             self.wait(terminal, "URL válida")
             self.assertEqual(self.path.read_bytes(), before)
             terminal.send("\x1b")

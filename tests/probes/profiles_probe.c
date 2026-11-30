@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "config/hardware_acceleration.h"
 #include "config/profiles.h"
 #include "net/auth/client.h"
 #include "net/rate_limit.h"
@@ -132,6 +133,15 @@ int main(int argc, char **argv)
     if (strcmp(mode, "mode") == 0 && argc == 3) {
         app_mode selected;
         ok = app_mode_parse(argv[2], &selected) && profiles_set_mode(config, selected);
+    } else if (strcmp(mode, "language") == 0 && argc == 3) {
+        language_choice selected;
+        ok = language_choice_parse(argv[2], &selected) &&
+             profiles_set_settings(config, config->mode, selected, config->hardware_acceleration,
+                                   &config->audio, NULL, NULL);
+    } else if (strcmp(mode, "hardware") == 0 && argc == 3) {
+        ok = (!strcmp(argv[2], "true") || !strcmp(argv[2], "false")) &&
+             profiles_set_settings(config, config->mode, config->language,
+                                   strcmp(argv[2], "true") == 0, &config->audio, NULL, NULL);
     } else if (strcmp(mode, "member-grouping") == 0 && argc == 3) {
         ok = (!strcmp(argv[2], "role") || !strcmp(argv[2], "status")) &&
              profiles_set_member_grouping(config, !strcmp(argv[2], "status"));
@@ -151,7 +161,31 @@ int main(int argc, char **argv)
     else if (strcmp(mode, "notifications") == 0 && argc == 4)
         ok = profiles_set_notifications(config, strcmp(argv[2], "true") == 0,
                                         strcmp(argv[3], "true") == 0);
-    else if (strcmp(mode, "rate") == 0 && argc == 4) {
+    else if (strcmp(mode, "sounds") == 0 && argc == 3)
+        ok = profiles_set_sounds(config, strcmp(argv[2], "true") == 0);
+    else if (strcmp(mode, "update-check") == 0 && argc == 3)
+        ok = profiles_set_update_check(config, strcmp(argv[2], "true") == 0);
+    else if (strcmp(mode, "screen-share") == 0 && argc == 6)
+        ok = profiles_set_screen_share(config, atoi(argv[2]), atoi(argv[3]),
+                                       strcmp(argv[4], "true") == 0, strcmp(argv[5], "true") == 0);
+    else if (strcmp(mode, "update-prereleases") == 0 && argc == 3)
+        ok = profiles_set_update_prereleases(config, strcmp(argv[2], "true") == 0);
+    else if (strcmp(mode, "accessibility") == 0 && argc == 3) {
+        json_error_t error;
+        json_t *object = json_loads(argv[2], 0, &error);
+        accessibility_config chosen;
+        ok = accessibility_decode(&chosen, object, 13) &&
+             profiles_set_settings(config, config->mode, config->language,
+                                   config->hardware_acceleration, &config->audio, NULL, &chosen);
+        json_decref(object);
+    } else if (strcmp(mode, "shortcuts") == 0 && argc == 3) {
+        json_error_t error;
+        json_t *object = json_loads(argv[2], 0, &error);
+        keymap_overrides shortcuts;
+        ok = keymap_overrides_decode(&shortcuts, object) &&
+             profiles_set_shortcuts(config, &shortcuts);
+        json_decref(object);
+    } else if (strcmp(mode, "rate") == 0 && argc == 4) {
         json_error_t error;
         json_t *rate = json_loads(argv[2], JSON_DECODE_ANY, &error);
         json_t *burst = json_loads(argv[3], JSON_DECODE_ANY, &error);
@@ -208,9 +242,44 @@ int main(int argc, char **argv)
     if (result)
         json_object_set_new(result, "app_mode", json_string(app_mode_name(config->mode)));
     if (result)
+        json_object_set_new(result, "language",
+                            json_string(language_choice_name(config->language)));
+    if (result)
         json_object_set_new(result, "members_by_status", json_boolean(config->members_by_status));
     if (result)
         json_object_set_new(result, "player_volume", json_integer(config->player_volume));
+    if (result)
+        json_object_set_new(result, "notification_sounds",
+                            json_boolean(config->notification_sounds));
+    if (result)
+        json_object_set_new(result, "shortcuts", keymap_overrides_encode(&config->shortcuts));
+    if (result)
+        json_object_set_new(result, "accessibility", accessibility_encode(&config->accessibility));
+    if (result)
+        json_object_set_new(result, "update_check", json_boolean(config->update_check));
+    if (result)
+        json_object_set_new(result, "update_prereleases", json_boolean(config->update_prereleases));
+    /* The setting as saved and as the rest of the program reads it. */
+    if (result)
+        json_object_set_new(result, "hardware_acceleration",
+                            json_pack("{s:b,s:b}", "saved", config->hardware_acceleration,
+                                      "applied", hardware_acceleration_get()));
+    if (result)
+        json_object_set_new(result, "screen_share",
+                            json_pack("{s:i,s:i,s:b,s:b}", "height", config->screen_share.height,
+                                      "framerate", config->screen_share.framerate, "cursor",
+                                      config->screen_share.cursor, "audio",
+                                      config->screen_share.audio));
+    static const char *const states[] = {"ready", "newer", "invalid", "unreadable", "no-directory"};
+    if (result)
+        json_object_set_new(result, "file_state", json_string(states[config->file_state]));
+    if (result)
+        json_object_set_new(result, "file_version", json_integer(config->file_version));
+    char location[4096];
+    if (result)
+        json_object_set_new(
+            result, "path",
+            json_string(profiles_path(config, location, sizeof(location)) ? location : ""));
     json_decref(items);
     profiles_destroy(config);
     int status = emit(result);

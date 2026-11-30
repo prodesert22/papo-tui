@@ -8,7 +8,7 @@ import tempfile
 import threading
 import time
 from channel_preferences import ChannelPreferencesMock
-from history_mock import CHANNEL, OTHER, uuid
+from history_mock import CHANNEL, OTHER, HistoryMock, uuid
 from terminal_history import HistoryTerminal
 from terminal_support import Terminal, wait_for_screen
 from terminal_media import MediaTerminal
@@ -29,7 +29,7 @@ class ChannelPreferences(HistoryTerminal):
                 (
                     (y, line)
                     for y, line in enumerate(t.screen.display)
-                    if y >= 6 and f"# {name}" in line[:25]
+                    if y >= 4 and f"# {name}" in line[:25]
                 ),
                 None,
             )
@@ -40,7 +40,7 @@ class ChannelPreferences(HistoryTerminal):
         if keyboard:
             t.click(row, column)
             # An empty sidebar row focuses the list without toggling the editor.
-            t.click(12, column)
+            t.click(11, column)
             self.wait(t, "Foco: Canais")
             t.send("M")
         else:
@@ -55,6 +55,184 @@ class ChannelPreferences(HistoryTerminal):
             (y, line) for y, line in enumerate(t.screen.display) if "Todas as mensagens" in line
         )
         t.click(row + index, line.index("Todas as mensagens"))
+
+    def voice_menu(self, t):
+        wait_for_screen(
+            t,
+            lambda: any("♪ voz" in line[:25] for line in t.screen.display),
+            "Voice channel row was not rendered",
+        )
+        row, line = next(
+            (y, line) for y, line in enumerate(t.screen.display) if "♪ voz" in line[:25]
+        )
+        column = line.index("♪")
+        t.send(f"\x1b[<2;{column + 1};{row + 1}M\x1b[<2;{column + 1};{row + 1}m")
+        self.wait(t, "Abrir chat")
+        title = next(
+            y for y, line in enumerate(t.screen.display) if "Canal" in line[25:] and "q" in line
+        )
+        self.assertIn("Abrir chat", t.screen.display[title + 1])
+        self.assertIn("Silenciar canal…", t.screen.display[title + 2])
+        self.assertIn("Notificações…", t.screen.display[title + 3])
+        return title
+
+    def test_voice_channel_menu_opens_its_chat_first_without_joining(self):
+        for mouse in (False, True):
+            # HistoryMock serves the voice channel's messages.
+            with self.subTest(mouse=mouse), HistoryMock(count=1) as server:
+                t = self.open(server)
+                try:
+                    title = self.voice_menu(t)
+                    if mouse:
+                        t.click(title + 1, t.screen.display[title + 1].index("Abrir chat"))
+                    else:
+                        t.send("\n")
+                    self.wait(t, "Conversa de voz 0001")
+                    self.assertNotIn("Abrir chat", "\n".join(t.screen.display))
+                    self.assertFalse(
+                        [r for r in server.requests if "/voice" in r[1]], server.requests
+                    )
+                finally:
+                    self.assertTrue(t.close())
+
+    def test_voice_channel_menu_keeps_mute_and_notification_options(self):
+        with ChannelPreferencesMock() as server:
+            t = self.open(server)
+            try:
+                self.voice_menu(t)
+                t.send("\x1bOB\n")
+                self.wait(t, "Até eu reativar")
+                # Back from the submenu, the selection returns to its option.
+                t.send("\x1bOD")
+                self.wait(t, "Abrir chat")
+                t.send("\n")
+                self.wait(t, "Até eu reativar")
+                t.send("\x1bOD\x1bOB\n")
+                self.wait(t, "Todas as mensagens")
+                self.assertNotIn("Conversa de voz 0001", "\n".join(t.screen.display))
+            finally:
+                self.assertTrue(t.close())
+
+    def notifications(self, t):
+        self.menu(t)
+        t.send("\x1bOB\n")
+        self.wait(t, "Sincronizar com o servidor")
+
+    def test_device_only_notifications_never_call_the_server_and_survive_restart(self):
+        with (
+            tempfile.TemporaryDirectory() as first,
+            tempfile.TemporaryDirectory() as second,
+            ChannelPreferencesMock() as server,
+        ):
+            digest = hashlib.sha256(f"{server.url}\n{uuid(1)}".encode()).hexdigest()
+            local = Path("papo-tui/channel-notifications", digest + ".json")
+            t = self.open(server, environment={"XDG_CONFIG_HOME": first})
+            try:
+                self.notifications(t)
+                self.wait(t, "[x] Sincronizar com o servidor")  # Synced by default.
+                # The cursor starts on the mode in effect, Apenas menções.
+                t.send("\x1bOB\x1bOB\n")
+                self.wait(t, "[ ] Sincronizar com o servidor")
+                self.wait(t, "salvas só neste dispositivo")
+                self.wait(t, "[x] Apenas menções")  # The submenu stays open.
+                t.send("\x1bOA\n")
+                self.wait(t, "salvas neste dispositivo")
+                self.assertNotIn("Sincronizar com o servidor", "\n".join(t.screen.display))
+                self.assertEqual(server.setting_calls, [])
+                path = Path(first, local)
+                self.assertEqual(
+                    json.loads(path.read_text()), dict(version=1, channels={OTHER: "off"})
+                )
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            finally:
+                self.assertTrue(t.close())
+
+            # Another start reads the device mode back.
+            restored = Path(second, local)
+            restored.parent.mkdir(parents=True)
+            restored.write_text(path.read_text())
+            restored.chmod(0o600)
+            t = self.open(server, environment={"XDG_CONFIG_HOME": second})
+            try:
+                self.notifications(t)
+                self.wait(t, "[x] Nada")
+                self.wait(t, "[ ] Sincronizar com o servidor")
+                # Syncing again shows the server's mode and never sends the device one.
+                t.send("\x1bOB\n")
+                self.wait(t, "[x] Sincronizar com o servidor")
+                self.wait(t, "[x] Apenas menções")
+                self.wait(t, "sincronizadas com o servidor")
+                self.assertEqual(server.setting_calls, [])
+                self.assertEqual(json.loads(restored.read_text()), dict(version=1, channels={}))
+                t.send("\x1bOA\x1bOA\x1bOA\n")
+                self.wait(t, "Notificações do canal atualizadas")
+                self.assertEqual(server.setting_calls, [(OTHER, "all")])
+            finally:
+                self.assertTrue(t.close())
+
+    def test_opening_notifications_fetches_the_preference_saved_elsewhere(self):
+        with ChannelPreferencesMock() as server:
+            t = self.open(server)
+
+            def listings():
+                return sum(r[0] == "GET" and r[1].endswith("/channels") for r in server.requests)
+
+            try:
+                # Signing in starts a permission refresh that reads the roles, lists the channels
+                # and ends with the server; count from after it, or its listing lands below.
+                wait_for_screen(
+                    t,
+                    lambda: (
+                        sum(r[0] == "GET" and r[1].endswith("/server") for r in server.requests)
+                        >= 2
+                    ),
+                    "The permission refresh after signing in did not finish",
+                )
+                self.menu(t)
+                listed = listings()
+                # Another device saves Nada; the server sends no event for it.
+                next(c for c in server.channels if c["id"] == OTHER)["notification_settings"] = (
+                    "off"
+                )
+                t.send("\x1bOB\n")
+                self.wait(t, "[x] Nada")
+                self.assertIn("[x] Sincronizar com o servidor", "\n".join(t.screen.display))
+                self.assertEqual(listings(), listed + 1)
+                self.assertFalse(any(OTHER + "/messages" in r[1] for r in server.requests))
+                self.assertEqual(server.setting_calls, [])
+                # Leaving the submenu fetches nothing more.
+                t.send("\x1bOD")
+                self.wait(t, "Notificações…")
+                t.read(1)
+                self.assertEqual(listings(), listed + 1)
+            finally:
+                self.assertTrue(t.close())
+
+    def test_device_only_mode_saved_by_another_instance_reaches_the_open_menu(self):
+        with tempfile.TemporaryDirectory() as root, ChannelPreferencesMock() as server:
+            digest = hashlib.sha256(f"{server.url}\n{uuid(1)}".encode()).hexdigest()
+            path = Path(root, "papo-tui/channel-notifications", digest + ".json")
+            t = self.open(server, environment={"XDG_CONFIG_HOME": root})
+            try:
+                self.notifications(t)
+                self.wait(t, "[x] Sincronizar com o servidor")
+                # Another instance replaces the file as the client does.
+                path.parent.mkdir(parents=True, exist_ok=True)
+                staged = path.with_suffix(".tmp")
+                staged.write_text(json.dumps(dict(version=1, channels={OTHER: "off"})))
+                staged.chmod(0o600)
+                staged.replace(path)
+                self.wait(t, "[ ] Sincronizar com o servidor")
+                self.wait(t, "[x] Nada")
+                # A choice here builds on the other instance's file.
+                t.send("\x1bOA\x1bOA\n")
+                self.wait(t, "salvas neste dispositivo")
+                self.assertEqual(
+                    json.loads(path.read_text()), dict(version=1, channels={OTHER: "all"})
+                )
+                self.assertEqual(server.setting_calls, [])
+            finally:
+                self.assertTrue(t.close())
 
     def test_menu_changes_inactive_channel_without_reading_its_history(self):
         with ChannelPreferencesMock() as server:
@@ -221,7 +399,7 @@ class ChannelPreferences(HistoryTerminal):
                 self.menu(t)
                 self.settings(t, 0)
                 wait_for_screen(t, server.setting_started.is_set, "Setting was not transmitted")
-                t.click(8, 4)
+                t.click(5, 4)
                 server.setting_hold.set()
                 self.wait(t, "Notificações do canal atualizadas")
                 self.wait(t, "Conteúdo do outro canal")
@@ -255,30 +433,30 @@ class ChannelPreferences(HistoryTerminal):
                 self.wait(t, "Mensagem 0003")
                 wait_for_screen(
                     t,
-                    lambda: "[Comunidade]" in t.screen.display[1],
+                    lambda: "[Comunidade]" in t.screen.display[0],
                     "Read channel kept a server activity badge",
                 )
                 self.assertEqual(server.marked, [])
                 self.assertFalse(server.notifications[0]["read"])
-                t.click(8, 4)
+                t.click(5, 4)
                 fresh = server.message(4)
                 server.messages.append(fresh)
                 server.emit(dict(fresh, type="message"))
                 wait_for_screen(
                     t,
-                    lambda: "[Comunidade 0]" in t.screen.display[1],
+                    lambda: "[Comunidade 0]" in t.screen.display[0],
                     "Fresh message did not light server badge",
                 )
-                t.click(7, 4)
+                t.click(4, 4)
                 self.wait(t, "Mensagem 0004")
                 wait_for_screen(
                     t,
-                    lambda: "[Comunidade]" in t.screen.display[1],
+                    lambda: "[Comunidade]" in t.screen.display[0],
                     "Read cursor did not clear server badge",
                 )
                 server.emit(dict(server.message(2), type="message"))
                 t.read(0.3)
-                self.assertIn("[Comunidade]", t.screen.display[1])
+                self.assertIn("[Comunidade]", t.screen.display[0])
             finally:
                 self.assertTrue(t.close())
 
@@ -315,14 +493,30 @@ class ChannelMenuMedia(MediaTerminal):
             lambda: len({c[1:] for c in image_cells().values()}) > 8,
             "Chafa image cells were not rendered outside the menu",
         )
+        # The image is drawn again at a new size, or once its full version arrives, and
+        # its first cells show before the rest: compare against it once it holds still.
+        deadline, cells = time.monotonic() + 5, image_cells()
+        while time.monotonic() < deadline:
+            t.read(0.3)
+            latest = image_cells()
+            if latest == cells:
+                break
+            cells = latest
         # Compare visible image colors; blank padding and invisible foregrounds
         # may change when ncurses repaints the surrounding windows.
-        return image_cells()
+        return cells
 
     def assert_fallback(self, t, expected):
-        actual = self.fallback_cells(t)
-        changed = [(p, c, actual.get(p)) for p, c in expected.items() if actual.get(p) != c]
-        self.assertFalse(changed[:5], "Uncovered Chafa image cells changed")
+        # Opening or closing a menu draws the windows, then the image over them in a write of
+        # its own: on a busy machine the menu's text can be seen before the image's cells.
+        def changed():
+            actual = self.fallback_cells(t)
+            return [(p, c, actual.get(p)) for p, c in expected.items() if actual.get(p) != c]
+
+        deadline = time.monotonic() + 3
+        while changed() and time.monotonic() < deadline:
+            t.read(0.05)
+        self.assertFalse(changed()[:5], "Uncovered Chafa image cells changed")
 
     def background_parts(self, t, protocol, frame_start, placement_start, original):
         if protocol == "kitty":
@@ -361,6 +555,17 @@ class ChannelMenuMedia(MediaTerminal):
             return self.background_parts(t, protocol, *checkpoint, original)
 
         wait_for_screen(t, lambda: bool(parts()), "Uncovered image fragments disappeared")
+
+        # Large fragments of one state can span several output frames; take
+        # them all, so the next checkpoint starts after this state.
+        def frames():
+            return len(t.stream.frames) + len(t.stream.placements)
+
+        deadline, count, quiet = time.monotonic() + 3, frames(), time.monotonic()
+        while time.monotonic() < deadline and time.monotonic() - quiet < 0.4:
+            t.read(0.05)
+            if frames() != count:
+                count, quiet = frames(), time.monotonic()
         for (w, h), (y, x) in parts():
             self.assertTrue(
                 y + (h + 15) // 16 <= top or y >= bottom or x + (w + 7) // 8 <= left or x >= right,
@@ -410,7 +615,7 @@ class ChannelMenuMedia(MediaTerminal):
                             checkpoint = (before, len(t.stream.placements))
                         elif protocol in ("chafa", "light"):
                             fallback = self.wait_fallback(t)
-                        t.send("\x1b[<2;5;8M\x1b[<2;5;8m")
+                        t.send("\x1b[<2;5;6M\x1b[<2;5;6m")
                         self.wait(t, "Silenciar canal…")
                         if protocol in ("chafa", "light"):
                             self.assert_fallback(t, fallback)
