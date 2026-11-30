@@ -377,23 +377,31 @@ bool history_mark_read(history *h, const char *id)
     }
     return marked;
 }
-/* One queued read at a time, through the same REST queue and request budget. */
+/* One queued read at a time, through the same REST queue and request budget.
+ * A read leaves the line only once its request starts: while the client is
+ * still finishing another one it waits, as it was never sent. */
 bool history_internal_mark_dispatch(history *h)
 {
     while (json_array_size(h->mark_reads)) {
         char id[37];
         snprintf(id, sizeof(id), "%s", json_string_value(json_array_get(h->mark_reads, 0)));
-        json_array_remove(h->mark_reads, 0);
         json_t *c = read_channel(h, id);
-        if (!c || !mark_needed(h, c))
+        if (!c || !mark_needed(h, c)) {
+            json_array_remove(h->mark_reads, 0);
             continue;
-        json_t *latest = json_object_get(c, "last_message");
-        if (history_internal_read_send(h, id, history_internal_str(latest, "id"),
-                                       history_internal_str(latest, "created_at"))) {
-            h->read_manual = true;
-            return true;
         }
-        ++h->mark_failed;
+        json_t *latest = json_object_get(c, "last_message");
+        const char *time = history_internal_str(latest, "created_at");
+        if (time && strlen(time) >= sizeof(h->read_time)) {
+            json_array_remove(h->mark_reads, 0);
+            ++h->mark_failed;
+            continue;
+        }
+        if (!history_internal_read_send(h, id, history_internal_str(latest, "id"), time))
+            return false;
+        json_array_remove(h->mark_reads, 0);
+        h->read_manual = true;
+        return true;
     }
     mark_report(h);
     return false;

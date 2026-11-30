@@ -212,6 +212,11 @@ static void user_mark_read(auth_client *auth)
     assert(history_conversation_unread(h, channel_id));
     assert(history_mark_read(h, channel_id));
     assert(json_array_size(h->mark_reads) == 1);
+    /* A client that cannot start the request now, as this fixture's, keeps the
+     * read waiting in line: it was never sent, so nothing failed. */
+    assert(!history_internal_mark_dispatch(h));
+    assert(json_array_size(h->mark_reads) == 1 && !h->mark_failed && !h->read_manual);
+    assert(!*history_notice(h, HISTORY_NOTICE_MUTATION, NULL));
     /* The live notification is viewed at once; the read waits for the server. */
     assert(!inbox_channel_activity(history_inbox(h), channel_id));
     assert(history_channel_unread(h, history_channel(h, 0)));

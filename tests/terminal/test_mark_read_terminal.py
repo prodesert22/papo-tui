@@ -178,7 +178,7 @@ class MarkRead(unittest.TestCase):
             wait_for_screen(
                 terminal,
                 lambda: {(OTHER, first["id"]), (DM, mention["id"])} <= set(server.channel_reads),
-                "Not every conversation was marked read",
+                f"Not every conversation was marked read: {server.channel_reads}",
             )
             wait_for_screen(terminal, lambda: row["read"], "The mention notification stayed unread")
             self.title(terminal, "geral | Comunidade")
