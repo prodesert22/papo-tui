@@ -1044,7 +1044,8 @@ and tests in its pinned toolchain, as in CI, then runs
 `dist/windows/package-release.sh`, with the runner's WSL launcher removed so
 that the native Python finds the toolchain's `bash`. Both check that the tag
 names the checked-out version. The tooling that runs on the runner itself,
-`dist/release.py`, `dist/assemble.py` and `dist/arch/verify.sh`, comes from the
+`dist/release.py`, `dist/assemble.py`, `dist/arch/verify.sh` and
+`dist/windows/verify.py`, comes from the
 workflow's revision, so its fixes also apply to older tags; the program and its
 packages come from the tag alone. The packages come back as the
 `packages-<system>-<arch>` artifacts, unsigned; the workflow publishes nothing.

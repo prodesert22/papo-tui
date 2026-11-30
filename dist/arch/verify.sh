@@ -15,6 +15,8 @@ sudo cp "$package" "$root/tmp/papo.pkg.tar.zst"
 sudo mount --bind /dev "$root/dev"
 sudo mount -t proc proc "$root/proc"
 trap 'sudo umount "$root/proc"; sudo umount "$root/dev"' EXIT HUP INT TERM
+# pacman cannot find the mount points of a chroot to check the free space.
+sudo sed -i 's/^CheckSpace/#CheckSpace/' "$root/etc/pacman.conf"
 sudo chroot "$root" pacman-key --init
 sudo chroot "$root" pacman-key --populate archlinuxarm
 sudo chroot "$root" pacman -Syu --noconfirm

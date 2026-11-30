@@ -207,7 +207,8 @@ jobs:
           }
       # The release tooling that runs on the runner, outside the distributions' clones, comes from
       # this workflow's revision, so its fixes reach older tags: dist/release.py checks the
-      # tag without the braces that the MSYS2 git of the toolchain expands as a glob.
+      # tag without the braces that the MSYS2 git of the toolchain expands as a glob, and
+      # dist/windows/verify.py waits for the uninstaller to end.
       # The program and its packages still come from the tag alone.
       - uses: actions/checkout@v4
         with:
@@ -215,11 +216,12 @@ jobs:
           path: .release-tooling
           sparse-checkout: |
             dist/release.py
+            dist/windows/verify.py
           sparse-checkout-cone-mode: false
       - name: Use this revision's release tooling
         shell: bash
         run: |
-          for file in dist/release.py; do
+          for file in dist/release.py dist/windows/verify.py; do
             cp ".release-tooling/$file" "$file"
           done
       - name: ZIP, installer and installation lifecycle

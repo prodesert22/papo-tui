@@ -149,7 +149,12 @@ class WorkflowParity(unittest.TestCase):
             "Use this revision's release tooling",
             "Package without running the suite again",
         }
-        tooling = {"dist/release.py", "dist/assemble.py", "dist/arch/verify.sh"}
+        tooling = {
+            "dist/release.py",
+            "dist/assemble.py",
+            "dist/arch/verify.sh",
+            "dist/windows/verify.py",
+        }
         for name in ("linux", "windows"):
             # Only host-side release tooling comes from the workflow's revision, never sources.
             checkout = next(

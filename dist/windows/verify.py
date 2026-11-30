@@ -5,6 +5,7 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import time
 import sys
 import tempfile
 import zipfile
@@ -66,11 +67,19 @@ def main():
                 timeout=120,
             )
             version(destination / "papo-tui.exe", args.version, root)
+        uninstaller = destination / "unins000.exe"
         subprocess.run(
-            [str(destination / "unins000.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+            [str(uninstaller), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
             check=True,
             timeout=120,
         )
+        # unins000.exe hands the work to a copy of itself and returns at once; the copy removes
+        # the files and unins000.exe last, so the uninstall has ended once it is gone.
+        deadline = time.monotonic() + 120
+        while uninstaller.exists() and time.monotonic() < deadline:
+            time.sleep(0.5)
+        if uninstaller.exists():
+            raise RuntimeError("Uninstall did not finish")
         if (destination / "papo-tui.exe").exists():
             raise RuntimeError("Uninstall left the executable")
 
