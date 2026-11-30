@@ -466,6 +466,14 @@ bool conversation_members_key(view *ui, int type, uint32_t key)
         (type == KEY_CODE_YES && key == KEY_MOUSE))
         return false;
     struct member_drawer *d = ui->members;
+    /* Keys of the whole conversation, not of the list: Alt+arrows move the
+     * focus away, and the call, player and reconnection keys work from here
+     * as from the other areas. */
+    if (d->panel == MEMBER_NO_MODAL &&
+        ((type == KEY_CODE_YES && key >= TEXT_ALT_LEFT && key <= TEXT_ALT_DOWN) ||
+         shortcut_is(type, key, KEYMAP_CALL_VIEW) || shortcut_is(type, key, KEYMAP_PLAYER) ||
+         shortcut_is(type, key, KEYMAP_RECONNECT)))
+        return false;
     if (shortcut_is(type, key, KEYMAP_MENU)) {
         if (d->panel == MEMBER_MENU || (d->panel == MEMBER_NO_MODAL && d->focus == 2)) {
             type = KEY_CODE_YES;

@@ -54,6 +54,16 @@ class Members(unittest.TestCase):
         self.wait(terminal, "Membros (")
         self.wait(terminal, "Equipe")
 
+    def test_alt_arrows_leave_the_member_list(self):
+        with MemberMock() as server:
+            terminal = self.open(server)
+            self.drawer(terminal)
+            self.wait(terminal, "Foco: Membros")
+            # The list keeps its keys, but Alt+← moves the focus back to the history.
+            terminal.send("\x1b[1;3D")
+            self.settled(terminal, lambda: "Foco: Membros" not in self.screen(terminal))
+            self.assertIn("Membros (", self.screen(terminal))
+
     def search(self, terminal, text):
         terminal.send("/" + text + "\n")
         self.settled(terminal, lambda: "Membros (1)" in self.screen(terminal))
