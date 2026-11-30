@@ -93,6 +93,8 @@ static const help_row rows[] = {
      N_("Compartilhar a sua tela na chamada, ou parar de compartilhar")},
     {HELP_CALL | HELP_VOICE, N_("{k:call.screen_audio}"),
      N_("Ouvir ou silenciar o áudio da tela ao vivo, quando ela tem som")},
+    {HELP_CALL | HELP_VOICE, N_("{k:call.refresh}"),
+     N_("Capturar de novo as miniaturas das telas compartilhadas")},
     {HELP_CONVERSATION | HELP_VOICE, N_("Tecla configurada / segurar botão"),
      N_("Transmitir com pressionar para falar; a combinação ou o botão 4/5 do mouse é "
         "escolhido em Configurações > Áudio")},
@@ -197,6 +199,7 @@ static const help_row rows[] = {
     {HELP_MEMBER_PROFILE | HELP_CONFIRM, N_("Tab / ←→ / Enter"),
      N_("Escolher um botão e confirmar; ações destrutivas não são automáticas")},
     {HELP_MEMBER_PROFILE | HELP_CONFIRM, N_("Esc"), N_("Cancelar e voltar sem executar a ação")},
+    {HELP_MEMBER_PROFILE, N_("{k:members.copy_link}"), N_("Copiar o link de redefinição de senha")},
     {HELP_EMOJIS, N_("Tab / Shift+Tab"), N_("Percorrer busca, fontes e emojis")},
     {HELP_EMOJIS, N_("↑↓←→ / Enter"), N_("Escolher e inserir um emoji ou reação")},
     {HELP_EMOJIS, N_("{k:app.refresh}"), N_("Atualizar os emojis do servidor")},
@@ -276,6 +279,8 @@ static const help_row rows[] = {
     {HELP_SERVER_SETTINGS, N_("↑↓ / Enter / Espaço no formulário"),
      N_("Editar campos, marcar caixas e acionar botões; Enter num campo salva")},
     {HELP_SERVER_SETTINGS, N_("← / → numa opção"), N_("Trocar o valor da opção")},
+    {HELP_SERVER_SETTINGS, N_("{k:server_settings.save}"),
+     N_("Salvar o formulário aberto nas configurações do servidor")},
     {HELP_SERVER_SETTINGS, N_("Botões de exclusão"), N_("Pressione duas vezes para confirmar")},
     {HELP_SERVER_SETTINGS, N_("Esc / [Fechar]"),
      N_("Fechar as configurações do servidor; com alterações não salvas, repita para fechar sem "

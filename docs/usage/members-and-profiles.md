@@ -61,8 +61,8 @@ Enter, or click an option:
 - **Bloquear / Desbloquear** (Block / Unblock) shows only the applicable action.
   Blocking prevents DMs in both directions and does not hide public-channel
   messages. Unblocking does not automatically reopen a closed DM.
-- **Banir / Desbanir** (Ban / Unban) requires the instance owner or
-  `manage_server` permission and asks for confirmation. A ban applies to the
+- **Banir / Desbanir** (Ban / Unban) requires being the instance owner or
+  having the permission to manage the server, and asks for confirmation. A ban applies to the
   entire instance and revokes the target's sessions. Unbanning requires them
   to sign in again.
 - **Gerar link de reset de senha** (Generate password-reset link) has the same

@@ -34,6 +34,11 @@
   folder) uses it, or when someone else has it. You stay signed in. If it was
   not you, change the password in **Ctrl+S → Conta** (Account); the warning
   disappears after the change, when you sign in with the new password.
+- **Estado de sessão inválido. Recuperação desativada.** (Invalid session state.
+  Recovery disabled.) after starting an older version: this version saves the
+  sessions of several accounts per server in a format earlier versions do not
+  read. The older version asks for the password on every start; this one still
+  restores the saved sessions.
 - **Session is not remembered:** unlock the system credential store. Without an
   available store, you must sign in at the next start; cookies are not saved as
   plain text. A second window of the application does not restore or save
@@ -57,6 +62,13 @@
   or Alt+← to return to the console the application runs on.
 - **Linux terminal settings were disrupted:** run `reset`, even if the
   characters do not appear as you type.
+- **Symbols show as boxes on the Linux console:** the console font lacks them.
+  A font with more symbols, such as `setfont Lat2-Terminus16`, shows the
+  triangles, dots and dashes the interface uses there.
+- **A conversation you are reading stays unread in tmux or GNU screen:** without
+  focus reports, a message counts as seen only shortly after a key press or a
+  click. In tmux, add `set -g focus-events on` to `~/.tmux.conf` so the
+  application knows when its window has the focus.
 - **The on-screen keyboard does not open on Android:** in Termux, a tap only
   opens the soft keyboard while the terminal is not reporting mouse events.
   The application pauses the mouse reports as soon as the tap that focuses a

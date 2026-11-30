@@ -6,9 +6,10 @@ In a read-only channel, you can keep a draft, edit or delete your own messages,
 view reactions and remove your own reaction. Sending, replying and adding a
 reaction require permission to send messages. Administrative roles do not let
 you edit another person's messages. Deleting another person's message requires
-`delete_messages` in that channel; this does not apply to other people's DMs.
+the permission to delete messages in that channel; this does not apply to other
+people's DMs.
 
-Assigned or removed roles take effect as soon as their WebSocket event arrives,
+Assigned or removed roles take effect as soon as the server announces them,
 including while a menu or confirmation is open. Other permission changes are
 checked every 30 seconds in the active server tab. Ctrl+R also refreshes
 permissions. These checks can take longer while the connection is unavailable

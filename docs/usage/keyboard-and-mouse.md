@@ -2,8 +2,9 @@
 
 ## Help dialogs
 
-The footer shows only **Ctrl+G: ajuda** (Open contextual help), alongside
-connection, delivery and other operational notices. Click that hint or press
+The footer shows **Ctrl+G: ajuda** (Open contextual help), with the focused
+area and, when there is room, where each Alt+arrow leads, alongside connection,
+delivery and other operational notices. Click that hint or press
 **Ctrl+G** to open **Ajuda do contexto** (Contextual help). The table has
 **Combinação de teclas** (Key combination) and **Função** (Action) columns.
 Borders and horizontal dividers separate the header, columns and entries.
@@ -35,8 +36,8 @@ Shift+Tab select its buttons; Enter activates the selected button. Esc or
 preserved. Help consumes typing, pasted text and unrelated shortcuts so they
 cannot trigger actions underneath it. Ctrl+Q still quits.
 
-Application commands use Ctrl combinations. F2–F10 no longer activate the old
-commands. Ctrl+H is reserved for Backspace; Ctrl+I and Ctrl+M remain Tab and
+Application commands use Ctrl combinations; F5 reconnects and F6 shows a voice
+channel's call. Ctrl+H is reserved for Backspace; Ctrl+I and Ctrl+M remain Tab and
 Enter. Ctrl+N still inserts a new line in the conversation editor. Terminals
 that do not report Ctrl+/ can reach global help through contextual help's
 **Todos os atalhos** button.

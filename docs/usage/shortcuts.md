@@ -2,7 +2,7 @@
 
 Press **Ctrl+S** and go to **Atalhos** (Shortcuts) for every key of the
 application. Commands are grouped by area: **Aplicativo** (Application),
-**Conversas** (Conversations), **Listas e seleção** (Lists and selection),
+**Conversas** (Conversations), **Chamada** (Call), **Listas e seleção** (Lists and selection),
 **Membros** (Members), **Mídia e player** (Media and player), **Arquivos**
 (Files), **Login e perfis** (Sign-in and profiles) and **Configurações do
 servidor** (Server settings). Below them come

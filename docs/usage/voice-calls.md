@@ -253,9 +253,9 @@ application has focus.
 
 If negotiation fails, check audio permissions, device availability and your
 server's STUN/TURN configuration. **Fluxos desta instância** is an advanced
-setting: ask the administrator for `VOICE_AUDIO_SLOTS` (default 8). It applies
-when next joining that server. The backend currently does not advertise this
-value automatically. For a source build, see [BUILD.md](../../BUILD.md) for required
+setting: ask the administrator how many audio streams the server allows in a
+call (8 by default). It applies when next joining that server, and the server
+does not tell the application this number on its own. For a source build, see [BUILD.md](../../BUILD.md) for required
 GStreamer components.
 
 ## Builds without voice

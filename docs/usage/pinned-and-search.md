@@ -24,7 +24,7 @@ search messages on the current instance. Type message content and press
 **Enter**, or click **Buscar**, to query the server. Typing alone does not
 send requests. The initial scope is the whole server, with newest results
 first. Results and text matching follow the server's search behavior.
-The whole-server endpoint may omit DMs; select a specific DM to search it.
+A search of the whole server may leave out DMs; select a specific DM to search it.
 
 From the search text field, press Down to reach **Buscar** and **Filtros**.
 Left/Right selects between these buttons; Enter activates the selected button.

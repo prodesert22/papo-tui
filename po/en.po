@@ -1657,7 +1657,7 @@ msgstr "Cancel the newest send in progress or remove it from the queue"
 msgid "Cancelar uma conexão ou voltar à sessão anterior"
 msgstr "Cancel a connection or return to the previous session"
 
-#: src/config/keymap.c
+#: src/config/keymap.c src/ui/components/help.c
 msgid "Capturar de novo as miniaturas das telas compartilhadas"
 msgstr "Capture the shared screen thumbnails again"
 
@@ -2281,7 +2281,7 @@ msgstr "Copy command"
 msgid "Copiar link"
 msgstr "Copy link"
 
-#: src/config/keymap.c
+#: src/config/keymap.c src/ui/components/help.c
 msgid "Copiar o link de redefinição de senha"
 msgstr "Copy the password reset link"
 
@@ -6551,7 +6551,7 @@ msgstr "Save and apply"
 msgid "Salvar em (pasta e nome do arquivo):"
 msgstr "Save to (folder and file name):"
 
-#: src/config/keymap.c
+#: src/config/keymap.c src/ui/components/help.c
 msgid "Salvar o formulário aberto nas configurações do servidor"
 msgstr "Save the form open in the server settings"
 
@@ -8152,6 +8152,10 @@ msgid "{k:call.microphone} / {k:call.output}"
 msgstr "{k:call.microphone} / {k:call.output}"
 
 #: src/ui/components/help.c
+msgid "{k:call.refresh}"
+msgstr "{k:call.refresh}"
+
+#: src/ui/components/help.c
 msgid "{k:call.screen_audio}"
 msgstr "{k:call.screen_audio}"
 
@@ -8280,6 +8284,10 @@ msgid "{k:media.info} / [Info]"
 msgstr "{k:media.info} / [Info]"
 
 #: src/ui/components/help.c
+msgid "{k:members.copy_link}"
+msgstr "{k:members.copy_link}"
+
+#: src/ui/components/help.c
 msgid "{k:members.search} / Buscar"
 msgstr "{k:members.search} / Search"
 
@@ -8314,6 +8322,10 @@ msgstr "{k:profiles.verify} / [Verify]"
 #: src/ui/components/help.c
 msgid "{k:selection.reply} / {k:selection.react} / {k:selection.reactors}"
 msgstr "{k:selection.reply} / {k:selection.react} / {k:selection.reactors}"
+
+#: src/ui/components/help.c
+msgid "{k:server_settings.save}"
+msgstr "{k:server_settings.save}"
 
 #: src/app/instances.c src/ui/components/help.c src/ui/components/settings.c src/ui/media/media.c src/ui/media/message_blocks.c src/ui/screens/conversation/call.c src/ui/screens/conversation/drawing.c
 msgid "Áudio"

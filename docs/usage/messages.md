@@ -91,8 +91,8 @@ If the server rejects the edit, or does not confirm it, the message shows the
 server's text again and **Edição não salva** (Edit not saved) appears in the
 status bar with the reason. When the send editor is empty, your text returns to
 the editor in editing mode, so Enter tries again; otherwise, edit the message
-again to get it back. Edits are never retried automatically, including after a
-429 response. If confirmation is uncertain, check the refreshed history before
+again to get it back. Edits are never retried automatically, including after the server
+reports too many requests. If confirmation is uncertain, check the refreshed history before
 retrying. An edit submitted before changing conversation still finishes, and its
 result appears in the status bar. Changing conversation or server closes an open
 edit; the send draft stays with its conversation. Changing account or session
