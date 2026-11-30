@@ -127,6 +127,21 @@ class ProfileEdit(unittest.TestCase):
             t.read(0.5)
             self.assertEqual(len(server.profile_puts), 2)
 
+    def test_typing_a_colon_in_the_typing_phrase_offers_emoji(self):
+        with ProfileMock() as server:
+            t = self.open(server)
+            self.perfil(t)
+            self.wait(t, "Frase de digitação")
+            # The fourth field, below the description, whose single empty line ↓ leaves.
+            t.send(DOWN * 4 + "\x15Cozinhando :")
+            self.wait(t, "Emojis · mais usados")
+            t.send("rocket")
+            self.wait(t, "rocket")
+            t.send("\n")
+            self.settled(t, lambda: "Emojis ·" not in self.screen(t))
+            self.wait(t, "Cozinhando 🚀")
+            self.assertEqual(server.profile_puts, [])
+
     def test_alt_arrows_change_the_section_from_a_field_and_keep_its_text(self):
         with ProfileMock() as server:
             t = self.open(server)

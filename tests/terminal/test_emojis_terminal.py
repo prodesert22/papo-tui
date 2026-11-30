@@ -446,6 +446,43 @@ class EmojiTerminal(support.EmojiTerminal):
                 finally:
                     self.assertTrue(t.close())
 
+    def test_a_reply_shows_the_emoji_of_its_original_as_pictures(self):
+        with self.server(count=2) as s:
+            original, reply = s.messages[0], s.messages[1]
+            original["content"] = "Original :gato 界: fim"
+            reply.update(content="Resposta", reply_to=original["id"])
+            t = self.open(s, protocol="kitty", size=(32, 100))
+            try:
+                self.wait(t, "Resposta")
+
+                def pictures(row):
+                    return {
+                        (int(p[b"i"]), int(p[b"p"]))
+                        for p, point in zip(t.stream.placements, t.stream.placement_positions)
+                        if point[0] == row
+                    } & t.stream.live_placements
+
+                def row_of(text):
+                    return next(
+                        (i for i, line in enumerate(t.screen.display) if text in line), None
+                    )
+
+                # The quote above the reply: the emoji is a picture there too.
+                self.until(t, lambda: row_of("↰") is not None and pictures(row_of("↰")))
+                self.assertNotIn(":gato 界:", t.screen.display[row_of("↰")])
+                # Replying to the original shows it above the message box the same way:
+                # Ctrl+J selects the newest message, ↑ the original and r replies.
+                t.send("\ue00a")
+                t.read(0.3)
+                t.send("\x1bOA")
+                t.read(0.3)
+                t.send("r")
+                self.wait(t, "Respondendo a")
+                self.until(t, lambda: pictures(row_of("Respondendo a")))
+                self.assertNotIn(":gato 界:", t.screen.display[row_of("Respondendo a")])
+            finally:
+                self.assertTrue(t.close())
+
     def test_custom_and_avatar_gifs_animate_only_while_visible(self):
         with self.server(content="Emoji :gato 界:", animated=True) as s:
             t = self.open(s, protocol="kitty")

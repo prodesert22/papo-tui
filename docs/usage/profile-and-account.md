@@ -16,7 +16,8 @@ and the server name, then:
   [emoji suggestions](mentions-and-emoji.md#emoji-suggestions); in the profile
   others see, the emoji of both are shown as pictures.
 - **Frase de digitação** (Typing phrase), up to 64 characters, shown to others
-  while you type.
+  while you type, below their message box, with its emoji as pictures. Typing
+  `:` here opens the emoji suggestions too.
 - **Status**: ←/→ or Enter chooses **Online**, **Ausente** (Away) or
   **Ocupado** (Busy).
 - **Avatar** and **Banner**: **Alterar…** (Change…) opens the file choice;

@@ -301,7 +301,8 @@ static bool column_styled(message_blocks *b, size_t start, const char *key, cons
             style_base += buffer.length;
         }
         trim_line_ends(&buffer, marks, opens);
-        if (b->icon_resolver && (card || !strcmp(key, "content") || !strncmp(key, "reaction:", 9)))
+        if (b->icon_resolver && (card || !strcmp(key, "content") || !strcmp(key, _("reply")) ||
+                                 !strncmp(key, "reaction:", 9)))
             text_icons(&buffer, b->icon_resolver, b->icon_painter, b->icon_context);
         text_buffer visible;
         text_project(&buffer, &visible);

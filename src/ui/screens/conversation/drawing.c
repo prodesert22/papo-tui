@@ -587,23 +587,31 @@ static void composer_button(view *ui, int focus, const char *label, click_range 
     wattrset(ui->body, previous);
 }
 
-/* One row of a channel's topic, with its emoji as pictures where the terminal
- * shows them. The topic may hold line breaks, which a single row shows as
- * spaces. Drawn with the history, whose pictures it shares the layer of. */
-static void draw_topic(view *ui, int y, int x, int width, const char *topic, const char *channel)
+/* One row of text people wrote, in the window's current colors, with its emoji
+ * as pictures where the terminal shows them, placed under scope; line breaks
+ * show as spaces. Rows redrawn with the editor alone take an "editor:" scope,
+ * whose pictures those frames replace. */
+static void draw_pictured(view *ui, WINDOW *w, int y, int x, int width, const char *text,
+                          const char *scope)
 {
     text_buffer line;
-    if (width < 1 || !text_decode(&line, topic))
+    if (width < 1 || !text_decode(&line, text))
         return;
     for (size_t i = 0; i < line.length; ++i)
         if (line.data[i] == '\n')
             line.data[i] = ' ';
     text_icons(&line, icons_resolve, icons_paint, ui->icons);
-    text_measure(&line, width, &ui->measured);
+    /* As text_label: no cell is kept for a cursor at the end of the row. */
+    text_measure(&line, width + 1, &ui->measured);
+    icons_scope(ui->icons, scope, 0);
+    text_draw(w, &line, &ui->measured, 0, 1, y, x);
+}
+/* A channel's topic, drawn with the history, whose pictures it shares the layer of. */
+static void draw_topic(view *ui, int y, int x, int width, const char *topic, const char *channel)
+{
     char scope[64];
     snprintf(scope, sizeof(scope), "topic:%s", channel);
-    icons_scope(ui->icons, scope, 0);
-    text_draw(ui->body, &line, &ui->measured, 0, 1, y, x);
+    draw_pictured(ui, ui->body, y, x, width, topic, scope);
 }
 
 void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
@@ -1024,7 +1032,8 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
                                      reply, sizeof(reply));
             snprintf(label, sizeof(label), _("↰ Respondendo a %s"), reply);
             wattrset(ui->body, COLOR_PAIR(THEME_PANEL_MUTED));
-            text_label(ui->body, ui->editor_border, 2, getmaxx(ui->body) - 8, label);
+            draw_pictured(ui, ui->body, ui->editor_border, 2, getmaxx(ui->body) - 8, label,
+                          "editor:reply");
             text_label(ui->body, ui->editor_border, getmaxx(ui->body) - 5, 3, "[x]");
         }
         if (editor) {
@@ -1097,7 +1106,8 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
         if (*typing && conversation_input_top(ui) + ui->editor_rows + ui->editor_padding <
                            getmaxy(ui->body) - 1) {
             wattrset(ui->body, COLOR_PAIR(THEME_PANEL_ACCENT));
-            text_label(ui->body, getmaxy(ui->body) - 1, 3, conversation_input_width(ui), typing);
+            draw_pictured(ui, ui->body, getmaxy(ui->body) - 1, 3, conversation_input_width(ui),
+                          typing, "editor:typing");
         }
         if (editing && editor) {
             text_layout *measured = &ui->measured;

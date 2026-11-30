@@ -20,11 +20,11 @@ picker as soon as it is created, without reloading. One that is removed
 disappears at the next full reading of the server's emojis, within five
 minutes, or at once with Ctrl+R in the picker.
 
-The same suggestions open when you type `:` in the three other places where
+The same suggestions open when you type `:` in the four other places where
 emoji are shown: a channel's **Tópico** (Topic) in
 [the server settings](server-settings.md), and your **Frase de status** (Status
-phrase) and **Descrição** (Description) in
-[Ctrl+S → Perfil](profile-and-account.md). There, Enter takes the suggestion
+phrase), **Descrição** (Description) and **Frase de digitação** (Typing phrase)
+in [Ctrl+S → Perfil](profile-and-account.md). There, Enter takes the suggestion
 instead of saving the form, and Esc closes the suggestions and leaves the
 window open.
 Counts are saved per account and instance in the user configuration directory,

@@ -1579,7 +1579,8 @@ text_buffer *settings_emoji_field(app_settings *s)
 {
     if (!s->open || s->section != SETTINGS_PROFILE || s->focus != 1 ||
         !history_profile(s->profile) ||
-        (s->profile_item != PROFILE_FIELD_STATUS && s->profile_item != PROFILE_FIELD_DESCRIPTION))
+        (s->profile_item != PROFILE_FIELD_STATUS && s->profile_item != PROFILE_FIELD_DESCRIPTION &&
+         s->profile_item != PROFILE_FIELD_TYPING))
         return NULL;
     return &s->fields[s->profile_item];
 }
