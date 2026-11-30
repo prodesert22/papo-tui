@@ -1033,6 +1033,8 @@ gh workflow run release-packages.yml -f tag=v1.0.0
 gh run download <run-id> --pattern 'packages-*'
 ```
 
+`-f systems=linux` or `-f systems=windows` packages only that system.
+
 Linux runs the same steps as a release in CI, `dist/ci_linux.py` included.
 Each Windows architecture builds and tests in its pinned toolchain, as in CI,
 then runs `dist/windows/package-release.sh`. Both check that the tag names the

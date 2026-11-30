@@ -10,6 +10,11 @@ on:
         description: Existing release tag to package, such as v1.0.0
         required: true
         type: string
+      systems:
+        description: Systems to package
+        type: choice
+        options: [all, linux, windows]
+        default: all
 permissions:
   contents: read
   packages: read
@@ -22,6 +27,7 @@ jobs:
   # The same steps as the package job of ci.yml: each distribution builds, tests and packages
   # in its own container, started from the host.
   linux:
+    if: inputs.systems != 'windows'
     name: Package (linux, ${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -114,6 +120,7 @@ jobs:
             build/release-tasks/logs/*
 
   windows:
+    if: inputs.systems != 'linux'
     name: Package (windows, ${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -152,7 +159,11 @@ jobs:
         run: python tools/ci.py run windows-release --stage build
       - name: Test Windows
         run: python tools/ci.py run windows-release --stage test
+      # MSYS2 programs expand globs and braces in the arguments native programs give them, so
+      # its git would read the v1.0.0^{commit} of release.py up to 1.0.0 as v1.0.0^commit.
       - name: ZIP, installer and installation lifecycle
+        env:
+          MSYS: noglob
         run: python tools/ci.py exec dist/windows/package-release.sh
       - uses: actions/upload-artifact@v4
         with:

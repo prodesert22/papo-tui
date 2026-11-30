@@ -125,7 +125,7 @@ def ensure_tag(tag):
         )
     elif exists.returncode != 0:
         exists.check_returncode()
-    if git("rev-parse", ref + "^{commit}") != head:
+    if git("rev-parse", ref + "^0") != head:
         raise ValueError("Release tag already points to a different commit")
     # An explicit tag ref cannot update main. A conflicting remote tag is rejected.
     subprocess.run(["git", "push", "origin", ref + ":" + ref], cwd=ROOT, check=True)
@@ -190,7 +190,9 @@ def main():
         ensure_tag(args.tag)
     if args.require_head:
         head = git("rev-parse", "HEAD")
-        target = git("rev-parse", "refs/tags/" + args.tag + "^{commit}")
+        # ^0 names the tag's commit like ^{commit}, without the braces that the MSYS2 git of
+        # the Windows toolchain expands as a glob before reading them.
+        target = git("rev-parse", "refs/tags/" + args.tag + "^0")
         if head != target:
             raise ValueError("Checkout differs from the requested tag")
     if args.assets:
