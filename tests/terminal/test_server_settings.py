@@ -478,6 +478,56 @@ class ServerSettings(unittest.TestCase):
             self.assertEqual(len(sent(move)), 1, server.admin_calls)
             self.assertEqual(len(sent(rename)), 1)
 
+    def test_alt_arrows_change_tabs_and_areas_and_keep_unsaved_forms(self):
+        alt_left, alt_right, alt_up = "\x1b[1;3D", "\x1b[1;3C", "\x1b[1;3A"
+        notice = "Alterações não salvas. Troque de aba de novo para descartá-las."
+        with ServerAdminMock() as server:
+            t = self.open(server)
+            self.tab(t, "Canais")
+            self.click(t, "# outro")
+            self.wait(t, "Editar canal")
+            # From a text field with nothing changed, Alt+→ goes to the next tab.
+            self.click(t, "Nome:")
+            t.send(alt_right)
+            self.wait(t, "< Emojis >")
+            t.send(alt_left)
+            self.wait(t, "< Canais >")
+            self.loaded(t)
+            self.click(t, "# outro")
+            self.wait(t, "Editar canal")
+            # Typed text is not lost on the way: the first Alt+→ only warns.
+            self.type_in(t, "Nome", "avisos")
+            t.send(alt_right)
+            self.wait(t, notice)
+            self.assertIn("< Canais >", self.screen(t))
+            self.assertIn("avisos", self.screen(t))
+            t.send(alt_right)
+            self.wait(t, "< Emojis >")
+            # Alt+↑ steps from the form to the list and to the tabs, where ← changes the tab.
+            self.tab(t, "Canais")
+            self.click(t, "# outro")
+            self.wait(t, "Editar canal")
+            self.click(t, "Nome:")
+            t.send(alt_up + alt_up)
+            t.read(0.3)
+            t.send("\x1bOD")
+            self.wait(t, "< Cargos >")
+            self.assertEqual([c for c in server.admin_calls if c[0] == "PUT"], [])
+
+    def test_esc_asks_again_before_closing_a_form_with_changes(self):
+        with ServerAdminMock() as server:
+            t = self.open(server)
+            self.tab(t, "Canais")
+            self.click(t, "# outro")
+            self.wait(t, "Editar canal")
+            self.type_in(t, "Nome", "avisos")
+            t.send("\x1b")
+            self.wait(t, "Alterações não salvas. Esc de novo fecha sem salvar.")
+            self.assertIn("Configurações do servidor", self.screen(t))
+            t.send("\x1b")
+            self.settled(t, lambda: "Configurações do servidor ·" not in self.screen(t))
+            self.assertEqual([c for c in server.admin_calls if c[0] == "PUT"], [])
+
     def test_a_topic_keeps_its_lines_and_is_sent_only_when_edited(self):
         path = f"/channels/{OTHER}"
 
@@ -720,9 +770,22 @@ class ServerSettings(unittest.TestCase):
                 ("Emojis", "+ Adicionar emoji", "Escolher imagem e enviar", "Nome"),
                 ("Webhooks", "+ Novo webhook", "Criar webhook", "Nome"),
             )
+            left = None
+
+            def leave(tab):
+                """A form with text typed in it asks for the same tab again."""
+                self.click(t, tab)
+                self.wait(t, "Alterações não salvas. Troque de aba de novo para descartá-las.")
+                self.assertNotIn(f"< {tab} >", self.screen(t))
+                self.tab(t, tab)
+
             for tab, new, button, label in cases:
                 with self.subTest(tab=tab):
-                    self.tab(t, tab)
+                    if left in ("Cargos", "Canais"):
+                        leave(tab)
+                    else:
+                        self.tab(t, tab)
+                    left = tab
                     if new:
                         self.click(t, new)
                     self.click(t, button)
@@ -751,7 +814,7 @@ class ServerSettings(unittest.TestCase):
             self.click(t, "Criar cargo")
             self.wait(t, "Use uma cor no formato #RRGGBB")
             self.refused_field(t, "Cor")
-            self.tab(t, "Visão geral")
+            leave("Visão geral")
             self.click(t, "Nome:")
             t.send("\x03   ")
             self.click(t, "Salvar alterações")

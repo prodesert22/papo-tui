@@ -869,9 +869,17 @@ msgstr "Visual alert: < %s >"
 msgid "Alt+"
 msgstr "Alt+"
 
+#: src/ui/components/help.c
+msgid "Alt+← / →"
+msgstr "Alt+← / →"
+
 #: src/config/keymap.c src/ui/components/help.c
 msgid "Alt+← / → / ↑ / ↓"
 msgstr "Alt+← / → / ↑ / ↓"
+
+#: src/ui/components/help.c
+msgid "Alt+↑ / ↓"
+msgstr "Alt+↑ / ↓"
 
 #: src/ui/screens/conversation/profile.c
 msgid "Alterando a descrição…"
@@ -932,6 +940,18 @@ msgstr "Change not confirmed. Check the history before trying again."
 #: src/ui/screens/profiles.c
 msgid "Alterações não recarregam tokens nem limpam Retry-After."
 msgstr "Changes neither refill tokens nor clear Retry-After."
+
+#: src/ui/components/server_settings/server_settings.c
+msgid "Alterações não salvas. Enter de novo fecha sem salvar."
+msgstr "Unsaved changes. Enter again closes without saving."
+
+#: src/ui/components/server_settings/server_settings.c
+msgid "Alterações não salvas. Esc de novo fecha sem salvar."
+msgstr "Unsaved changes. Esc again closes without saving."
+
+#: src/ui/components/server_settings/server_settings.c
+msgid "Alterações não salvas. Troque de aba de novo para descartá-las."
+msgstr "Unsaved changes. Change the tab again to discard them."
 
 #: src/config/keymap.c src/ui/components/help.c
 msgid "Alternar Login/Cadastro quando desconectado"
@@ -3418,8 +3438,8 @@ msgid "Fechar as configurações"
 msgstr "Close the settings"
 
 #: src/ui/components/help.c
-msgid "Fechar as configurações do servidor"
-msgstr "Close the server settings"
+msgid "Fechar as configurações do servidor; com alterações não salvas, repita para fechar sem salvar"
+msgstr "Close the server settings; with unsaved changes, repeat to close without saving"
 
 #: src/ui/components/help.c
 msgid "Fechar o menu"
@@ -3893,9 +3913,25 @@ msgstr "Go to a channel or DM of any server by name"
 msgid "Ir para um canal ou DM de qualquer servidor pelo nome; mostra primeiro menções e não lidas"
 msgstr "Go to a channel or DM of any server by name; mentions and unread ones come first"
 
+#: src/ui/components/help.c
+msgid "Ir à aba anterior ou à próxima de qualquer lugar"
+msgstr "Go to the previous or next tab from anywhere"
+
+#: src/ui/components/help.c
+msgid "Ir à aba anterior ou à próxima de qualquer lugar; com alterações não salvas, repita para descartá-las"
+msgstr "Go to the previous or next tab from anywhere; with unsaved changes, repeat to discard them"
+
 #: src/config/keymap.c src/ui/components/help.c
 msgid "Ir à área ou ao botão naquela direção"
 msgstr "Go to the area or button in that direction"
+
+#: src/ui/components/help.c
+msgid "Ir às abas, à lista, ao formulário ou a Fechar"
+msgstr "Go to the tabs, the list, the form or Close"
+
+#: src/ui/components/help.c
+msgid "Ir às abas, à seção ou aos botões, acima ou abaixo"
+msgstr "Go to the tabs, the section or the buttons, above or below"
 
 #: src/model/conversation/server_admin.c
 msgid "Item não encontrado; a lista foi atualizada"
@@ -7176,12 +7212,12 @@ msgid "Trocar a senha encerra todas as sessões desta conta, inclusive esta: dep
 msgstr "Changing the password ends all of this account's sessions, this one included: afterwards, sign in again with the new password."
 
 #: src/ui/components/help.c
-msgid "Trocar entre Perfil, Aparência, Áudio, Acessibilidade, Atalhos, Atualizações, Conta e Sobre"
-msgstr "Switch between Profile, Appearance, Audio, Accessibility, Shortcuts, Updates, Account and About"
+msgid "Trocar entre Perfil, Aparência, Notificações, Áudio, Acessibilidade, Atalhos, Atualizações, Sistema, Conta e Sobre"
+msgstr "Switch between Profile, Appearance, Notifications, Audio, Accessibility, Shortcuts, Updates, System, Account and About"
 
 #: src/ui/components/help.c
-msgid "Trocar entre Visão geral, Cargos, Canais, Emojis, Membros e Auditoria; só aparecem as abas que suas permissões permitem"
-msgstr "Switch between Overview, Roles, Channels, Emojis, Members and Audit log; only the tabs your permissions allow appear"
+msgid "Trocar entre Visão geral, Cargos, Canais, Emojis, Webhooks, Membros e Auditoria; só aparecem as abas que suas permissões permitem"
+msgstr "Switch between Overview, Roles, Channels, Emojis, Webhooks, Members and Audit log; only the tabs your permissions allow appear"
 
 #: src/ui/components/help.c
 msgid "Trocar o valor da opção"

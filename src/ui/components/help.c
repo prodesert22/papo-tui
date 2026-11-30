@@ -12,6 +12,9 @@
 enum { FOCUS_SWITCH, FOCUS_CLOSE, FOCUS_SEARCH, FOCUS_TABLE };
 
 #define ALT_ARROWS N_("Alt+← / → / ↑ / ↓")
+/* In the settings windows: the tabs and the areas. */
+#define ALT_TABS N_("Alt+← / →")
+#define ALT_AREAS N_("Alt+↑ / ↓")
 typedef struct {
     help_context contexts;
     const char *keys, *function;
@@ -230,8 +233,10 @@ static const help_row rows[] = {
     {HELP_SETTINGS, N_("Tab / ↑↓"),
      N_("Percorrer as configurações e os modos Normal, Light e Ultralight")},
     {HELP_SETTINGS, N_("←→ / clique nas abas"),
-     N_("Trocar entre Perfil, Aparência, Áudio, Acessibilidade, Atalhos, Atualizações, Conta e "
-        "Sobre")},
+     N_("Trocar entre Perfil, Aparência, Notificações, Áudio, Acessibilidade, Atalhos, "
+        "Atualizações, Sistema, Conta e Sobre")},
+    {HELP_SETTINGS, ALT_TABS, N_("Ir à aba anterior ou à próxima de qualquer lugar")},
+    {HELP_SETTINGS, ALT_AREAS, N_("Ir às abas, à seção ou aos botões, acima ou abaixo")},
     {HELP_SETTINGS, N_("Enter / clique"), N_("Aplicar ou cancelar as configurações")},
     {HELP_SETTINGS, N_("Áudio: ↑↓ / ←→ / Enter"),
      N_("Escolher dispositivos, ajustar volumes, testar o microfone e configurar pressionar para "
@@ -256,9 +261,13 @@ static const help_row rows[] = {
     {HELP_SETTINGS, N_("Sobre: Enter / clique"), N_("Copiar o link do código-fonte")},
     {HELP_SETTINGS, N_("Esc / {k:conversation.settings}"), N_("Fechar as configurações")},
     {HELP_SERVER_SETTINGS, N_("←→ nas abas / clique"),
-     N_("Trocar entre Visão geral, Cargos, Canais, Emojis, Membros e Auditoria; só aparecem as "
-        "abas que suas permissões permitem")},
+     N_("Trocar entre Visão geral, Cargos, Canais, Emojis, Webhooks, Membros e Auditoria; só "
+        "aparecem as abas que suas permissões permitem")},
+    {HELP_SERVER_SETTINGS, ALT_TABS,
+     N_("Ir à aba anterior ou à próxima de qualquer lugar; com alterações não salvas, repita "
+        "para descartá-las")},
     {HELP_SERVER_SETTINGS, N_("Tab / Shift+Tab"), N_("Percorrer abas, lista, formulário e Fechar")},
+    {HELP_SERVER_SETTINGS, ALT_AREAS, N_("Ir às abas, à lista, ao formulário ou a Fechar")},
     {HELP_SERVER_SETTINGS, N_("↑↓ / PgUp / PgDn na lista"),
      N_("Escolher um item; Enter abre o formulário, Carregar mais busca a próxima página")},
     {HELP_SERVER_SETTINGS, N_("Membros: digitar na lista"), N_("Filtrar membros pelo nome")},
@@ -268,7 +277,9 @@ static const help_row rows[] = {
      N_("Editar campos, marcar caixas e acionar botões; Enter num campo salva")},
     {HELP_SERVER_SETTINGS, N_("← / → numa opção"), N_("Trocar o valor da opção")},
     {HELP_SERVER_SETTINGS, N_("Botões de exclusão"), N_("Pressione duas vezes para confirmar")},
-    {HELP_SERVER_SETTINGS, N_("Esc / [Fechar]"), N_("Fechar as configurações do servidor")},
+    {HELP_SERVER_SETTINGS, N_("Esc / [Fechar]"),
+     N_("Fechar as configurações do servidor; com alterações não salvas, repita para fechar sem "
+        "salvar")},
     {HELP_IMAGE, N_("← / →"), N_("Trocar a imagem na galeria")},
     {HELP_MEDIA, N_("{k:media.info} / [Info]"), N_("Mostrar ou ocultar as propriedades da mídia")},
     {HELP_MEDIA, N_("PgUp / PgDn / roda"), N_("Rolar as propriedades quando abertas")},
@@ -346,7 +357,9 @@ static const char *row_keys(const help_row *row)
 static bool row_available(const help_row *row)
 {
     return (!(row->contexts & HELP_VOICE) || voice_available()) &&
-           !(theme_linux_console() && !strcmp(row->keys, ALT_ARROWS));
+           !(theme_linux_console() &&
+             (!strcmp(row->keys, ALT_ARROWS) || !strcmp(row->keys, ALT_TABS) ||
+              !strcmp(row->keys, ALT_AREAS)));
 }
 
 static const char *row_scope(help_context context)

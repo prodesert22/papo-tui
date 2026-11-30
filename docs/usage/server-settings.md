@@ -24,9 +24,12 @@ removed; the tab was closed) appears.
 
 ## Move around the panel
 
-Use ←/→ on the tab row, or click a tab, to switch categories. Tab and
-Shift+Tab move between the tabs, the list on the left, the form on the right
-and **Fechar** (Close). In the list, ↑/↓, PageUp/PageDown and Home/End choose an
+Use ←/→ on the tab row, or click a tab, to switch categories; **Alt+←** and
+**Alt+→** do the same from anywhere in the panel, even while typing in a field.
+Tab and Shift+Tab move between the tabs, the list on the left, the form on the
+right and **Fechar** (Close), and **Alt+↑** and **Alt+↓** step through them
+upwards or downwards. On the Linux console, where Alt+← and Alt+→ switch
+virtual consoles, use Tab and Shift+Tab. In the list, ↑/↓, PageUp/PageDown and Home/End choose an
 item and Enter opens it in the form. In the form, ↑/↓ move between fields,
 Enter in a text field saves, Space or Enter toggles a box or presses a button,
 and ←/→ change an option shown as **< … >**. In **Visão geral**, **Cargos** and
@@ -35,7 +38,15 @@ panel shows, and the save button is highlighted and marked with **\*** while the
 form has changes that were not saved; you can
 [change this key](shortcuts.md). Buttons that delete, revoke, remove an avatar or ban ask
 for a second press: the first one changes the label to **Confirmar: …**
-(Confirm). Esc closes the panel without saving the open form.
+(Confirm).
+
+Changing the tab or closing the panel does not lose a form you have changed in
+**Visão geral**, **Cargos** or **Canais** by accident: the first try shows
+**Alterações não salvas. Troque de aba de novo para descartá-las.** (Unsaved
+changes. Change the tab again to discard them.) or, for Esc,
+**Alterações não salvas. Esc de novo fecha sem salvar.** (Unsaved changes. Esc
+again closes without saving.), and the same gesture again leaves without
+saving.
 
 ## Tabs
 

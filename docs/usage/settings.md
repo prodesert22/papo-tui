@@ -5,7 +5,11 @@
 Press **Ctrl+S**, or click the gear below your name in the box at the bottom of
 the channel list, to open **Configurações** (Settings). Settings opens only
 from a server you are signed in to. Use ←/→ on the section selector to browse
-its sections:
+its sections, or **Alt+←** and **Alt+→** from anywhere in the window, also
+while typing in a field, which keeps its text. **Alt+↑** and **Alt+↓** move
+between the section selector, the section and the buttons at the bottom. On the
+Linux console, where Alt+← and Alt+→ switch virtual consoles, use Tab and
+Shift+Tab to reach the section selector.
 
 | Section | What it holds |
 | --- | --- |

@@ -937,13 +937,26 @@ static void select_row(server_settings *s, GArray *rows, int index)
     s->list_selected = index;
     snprintf(s->selected, sizeof(s->selected), "%s", g_array_index(rows, admin_row, index).id);
 }
-static void switch_tab(server_settings *s, int index)
+/* A form whose changes would be lost by leaving it. */
+static bool unsaved(const server_settings *s)
+{
+    return ops_of(s->tab)->saves && (s->dirty || s->move_to);
+}
+/* leaving: the tab a previous gesture asked for, plus one. */
+static void switch_tab(server_settings *s, int index, int leaving)
 {
     if (!s->tab_count)
         return;
     index = (index % s->tab_count + s->tab_count) % s->tab_count;
-    if (s->tabs[index] != s->tab)
-        enter_tab(s, s->tabs[index]);
+    if (s->tabs[index] == s->tab)
+        return;
+    if (unsaved(s) && leaving != index + 1) {
+        s->leave_to = index + 1;
+        snprintf(s->error, sizeof(s->error), "%s",
+                 _("Alterações não salvas. Troque de aba de novo para descartá-las."));
+        return;
+    }
+    enter_tab(s, s->tabs[index]);
     s->feedback[0] = 0;
 }
 static void activate(server_settings *s, const admin_field *f, int direction)
@@ -984,9 +997,14 @@ static void mouse(server_settings *s, GArray *rows, GArray *fields)
         return;
     }
     if (y == 3) {
+        /* Only a press counts, so its release does not confirm leaving. */
+        if (!(e.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)))
+            return;
+        int leaving = s->leave_to;
+        s->leave_to = 0;
         int chosen = tab_strip_hit(&s->strip, s->tab_count, tab_index(s), x, getmaxx(s->window));
         if (chosen >= 0)
-            switch_tab(s, chosen);
+            switch_tab(s, chosen, leaving);
         s->focus = 0;
         return;
     }
@@ -1198,8 +1216,17 @@ void server_settings_key(server_settings *s, int type, uint32_t key)
         mouse(s, rows, fields);
         goto done;
     }
+    int leaving = s->leave_to;
+    bool closing = s->close_asked;
+    s->leave_to = 0;
+    s->close_asked = false;
     if (type == OK && key == 27) {
-        server_settings_close(s);
+        if (unsaved(s) && !closing) {
+            s->close_asked = true;
+            snprintf(s->error, sizeof(s->error), "%s",
+                     _("Alterações não salvas. Esc de novo fecha sem salvar."));
+        } else
+            server_settings_close(s);
         goto done;
     }
     if (shortcut_is(type, key, KEYMAP_SERVER_SAVE)) {
@@ -1208,6 +1235,22 @@ void server_settings_key(server_settings *s, int type, uint32_t key)
         goto done;
     }
     bool has_list = ops->list, has_form = any_focusable(fields);
+    /* Alt+←/→ change the tab from anywhere, Alt+↑/↓ step through the tabs,
+     * the list, the form and Fechar, in the order Tab follows. */
+    if (type == KEY_CODE_YES && (key == TEXT_ALT_LEFT || key == TEXT_ALT_RIGHT)) {
+        switch_tab(s, tab_index(s) + (key == TEXT_ALT_LEFT ? -1 : 1), leaving);
+        goto done;
+    }
+    if (type == KEY_CODE_YES && (key == TEXT_ALT_UP || key == TEXT_ALT_DOWN)) {
+        int step = key == TEXT_ALT_UP ? -1 : 1;
+        for (int next = s->focus + step; next >= 0 && next <= 3; next += step)
+            if (!(next == 1 && !has_list) && !(next == 2 && !has_form)) {
+                s->focus = next;
+                s->confirm = -1;
+                break;
+            }
+        goto done;
+    }
     if ((type == OK && key == '\t') || (type == KEY_CODE_YES && key == KEY_BTAB)) {
         int step = type == OK ? 1 : 3;
         for (int i = 0; i < 4; ++i) {
@@ -1222,7 +1265,7 @@ void server_settings_key(server_settings *s, int type, uint32_t key)
     switch (s->focus) {
     case 0:
         if (type == KEY_CODE_YES && (key == KEY_LEFT || key == KEY_RIGHT))
-            switch_tab(s, tab_index(s) + (key == KEY_LEFT ? -1 : 1));
+            switch_tab(s, tab_index(s) + (key == KEY_LEFT ? -1 : 1), leaving);
         else if (enter || (type == KEY_CODE_YES && key == KEY_DOWN))
             s->focus = has_list ? 1 : has_form ? 2 : 3;
         break;
@@ -1242,7 +1285,11 @@ void server_settings_key(server_settings *s, int type, uint32_t key)
     default:
         if (type == KEY_CODE_YES && key == KEY_UP)
             s->focus = has_form ? 2 : has_list ? 1 : 0;
-        else if (enter)
+        else if (enter && unsaved(s) && !closing) {
+            s->close_asked = true;
+            snprintf(s->error, sizeof(s->error), "%s",
+                     _("Alterações não salvas. Enter de novo fecha sem salvar."));
+        } else if (enter)
             server_settings_close(s);
         break;
     }

@@ -127,6 +127,22 @@ class ProfileEdit(unittest.TestCase):
             t.read(0.5)
             self.assertEqual(len(server.profile_puts), 2)
 
+    def test_alt_arrows_change_the_section_from_a_field_and_keep_its_text(self):
+        with ProfileMock() as server:
+            t = self.open(server)
+            self.perfil(t)
+            self.wait(t, "Frase de status")
+            t.send(DOWN * 2 + "\x15Rascunho guardado")
+            self.wait(t, "Rascunho guardado")
+            # Alt+→ and Alt+← change the section from the field, and what was
+            # typed there is still in it on the way back.
+            t.send("\x1b[1;3C")
+            self.wait(t, "< Aparência >")
+            t.send("\x1b[1;3D")
+            self.wait(t, "< Perfil >")
+            self.wait(t, "Rascunho guardado")
+            self.assertEqual(server.profile_puts, [])
+
     def test_typing_a_colon_in_the_status_phrase_and_description_offers_emoji(self):
         def suggesting():
             return "Emojis ·" in self.screen(t)

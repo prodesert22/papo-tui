@@ -2215,6 +2215,15 @@ static bool ptt_allowed(app_settings *s, const key_binding *key)
     }
     return true;
 }
+/* Leaving a section stops its audio test and its "copied" notices; every
+ * section keeps what was typed in it. */
+static void show_section(app_settings *s, int section)
+{
+    voice_test(s->voice, false);
+    s->path_copied = false;
+    s->section = (section % SETTINGS_SECTIONS + SETTINGS_SECTIONS) % SETTINGS_SECTIONS;
+    s->about_copied = s->updates_copied = false;
+}
 void settings_key(app_settings *s, profile_config *config, int type, uint32_t key)
 {
     if (!s->open)
@@ -2282,6 +2291,22 @@ void settings_key(app_settings *s, profile_config *config, int type, uint32_t ke
             s->focus = type == OK ? 2 : 0;
         return;
     }
+    /* Alt+←/→ change the section from anywhere, Alt+↑/↓ step through the
+     * tabs, the section and the buttons, in the order Tab follows. */
+    if (type == KEY_CODE_YES && (key == TEXT_ALT_LEFT || key == TEXT_ALT_RIGHT)) {
+        show_section(s, s->section + (key == TEXT_ALT_LEFT ? -1 : 1));
+        if (s->focus == 1 && !has_content(s->section))
+            s->focus = 0;
+        return;
+    }
+    if (type == KEY_CODE_YES && (key == TEXT_ALT_UP || key == TEXT_ALT_DOWN)) {
+        int step = key == TEXT_ALT_UP ? -1 : 1, next = s->focus + step;
+        if (next == 1 && !has_content(s->section))
+            next += step;
+        if (next >= 0 && next <= 3)
+            s->focus = next;
+        return;
+    }
     if (type == KEY_CODE_YES && key == KEY_MOUSE && s->window) {
         MEVENT e;
         if (ui_mouse_get(&e) != OK || !(e.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)))
@@ -2290,12 +2315,9 @@ void settings_key(app_settings *s, profile_config *config, int type, uint32_t ke
         if (!wmouse_trafo(s->window, &y, &x, false))
             return;
         if (y == 3) {
-            voice_test(s->voice, false);
-            s->path_copied = false;
-            s->section =
-                tab_strip_hit(&s->tabs, SETTINGS_SECTIONS, s->section, x, getmaxx(s->window));
+            show_section(
+                s, tab_strip_hit(&s->tabs, SETTINGS_SECTIONS, s->section, x, getmaxx(s->window)));
             s->focus = 0;
-            s->about_copied = s->updates_copied = false;
         } else if (s->section == SETTINGS_ACCESSIBILITY && y >= 5 && y < getmaxy(s->window) - 4) {
             access_click(s, y, x);
         } else if (s->section == SETTINGS_SHORTCUTS && y >= 5 && y < getmaxy(s->window) - 3) {
@@ -2345,13 +2367,9 @@ void settings_key(app_settings *s, profile_config *config, int type, uint32_t ke
         return;
     }
     if (s->focus == 0) {
-        if (type == KEY_CODE_YES && (key == KEY_LEFT || key == KEY_RIGHT)) {
-            voice_test(s->voice, false);
-            s->path_copied = false;
-            s->section =
-                (s->section + (key == KEY_LEFT ? SETTINGS_SECTIONS - 1 : 1)) % SETTINGS_SECTIONS;
-            s->about_copied = s->updates_copied = false;
-        } else if (enter || (type == KEY_CODE_YES && key == KEY_DOWN))
+        if (type == KEY_CODE_YES && (key == KEY_LEFT || key == KEY_RIGHT))
+            show_section(s, s->section + (key == KEY_LEFT ? -1 : 1));
+        else if (enter || (type == KEY_CODE_YES && key == KEY_DOWN))
             s->focus = has_content(s->section) ? 1 : 2;
     } else if (s->focus == 1) {
         if (s->section == SETTINGS_PROFILE) {

@@ -49,6 +49,10 @@ typedef struct {
     char move_parent[40];
     bool move_category, move_after;
     bool dirty, awaiting; /* awaiting: a draft was sent; keep it until confirmed. */
+    /* Leaving a form with unsaved changes asks for the same gesture again:
+     * leave_to is the tab asked for, plus one; closing the same with Esc. */
+    int leave_to;
+    bool close_asked;
     char draft_for[40];
     admin_tab draft_tab;
     char query[129];
