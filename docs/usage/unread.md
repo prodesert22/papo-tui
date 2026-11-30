@@ -19,8 +19,10 @@ you read the conversation, and a dot appears while the count is not known.
 ## Server tabs
 
 Red dots beside server names indicate unread messages in the channels and DMs
-listed for that server, or unread notifications, and the count shows
-known unread mentions of you or `@everyone`. In graphics terminals, the
+listed for that server, or unread notifications of those conversations, and the
+count shows known unread mentions of you or `@everyone`. Notifications of a
+channel you can no longer see, or of a DM no longer in your list, stay in the
+notification center (Ctrl+D) but do not light the dot. In graphics terminals, the
 badge is centered vertically in the row, with a white count inside the red
 circle; larger counts use a wider rounded badge. The number is centered inside
 the badge. Text channel indicators use circled digits or parentheses.
@@ -45,6 +47,10 @@ conversation, in this client or another one, are marked read with it and leave
 the notification count. Delayed copies of already-read messages do not restore the dot.
 The unread-message dot remains until the conversation is read. Your own messages
 never light it, and deleting the last message you read does not light it again.
+When the newest message of a conversation is deleted, the list is read again at
+once, so the dot goes away if you had read everything before that message. A
+mention or notification of a deleted message no longer counts in the badges or in
+the footer, and its system notification is not shown if it had not been yet.
 
 ## Mark as read
 

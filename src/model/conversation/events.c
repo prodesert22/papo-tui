@@ -442,6 +442,14 @@ bool history_event(history *h, const json_t *event, uint64_t generation)
                 goto allocation;
         }
     }
+    if (del && !h->replaying) {
+        /* A deleted newest message can never be seen, so it would keep the
+         * conversation unread: read the list again for the newest one now. */
+        json_t *c = json_array_get(h->channels, history_internal_find(h->channels, channel));
+        const char *last = history_internal_str(json_object_get(c, "last_message"), "id");
+        if (last && !strcasecmp(last, id))
+            h->want_channels = true;
+    }
     if (!active)
         return true;
     history_internal_reference_event(h, event);

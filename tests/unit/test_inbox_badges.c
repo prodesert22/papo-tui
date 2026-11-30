@@ -236,6 +236,39 @@ static void user_mark_read(auth_client *auth)
     history_destroy(h);
     json_decref(channel);
 }
+/* The server tab follows the lists: a notification of a channel missing from
+ * them lights nothing, one of a listed channel does, and so does one not tied
+ * to any conversation yet. A deleted message's notification counts for nothing. */
+static void listed_notifications(auth_client *auth)
+{
+    json_t *channel = conversation(latest_id);
+    history *h = model(auth, channel);
+    assert(!history_instance_unread(h));
+    const char *gone = "00000000-0000-4000-8000-000000000099";
+    json_t *elsewhere = message("00000000-0000-4000-8000-000000000201");
+    json_object_set_new(elsewhere, "channel_id", json_string(gone));
+    inbox_observe_message(history_inbox(h), elsewhere);
+    json_decref(elsewhere);
+    json_t *event = json_pack("{s:s,s:s,s:s,s:s,s:s}", "type", "new_notification", "id",
+                              "00000000-0000-4000-8000-000000004201", "message_id",
+                              "00000000-0000-4000-8000-000000000201", "user_id", author_id,
+                              "message_content", "Elsewhere");
+    assert(event && inbox_event(history_inbox(h), event));
+    assert(inbox_has_activity(history_inbox(h)) && !history_instance_unread(h));
+    json_object_set_new(event, "id", json_string("00000000-0000-4000-8000-000000004202"));
+    json_object_set_new(event, "message_id", json_string("00000000-0000-4000-8000-000000000202"));
+    assert(inbox_event(history_inbox(h), event));
+    assert(history_instance_unread(h)); /* No conversation known for it yet. */
+    json_decref(event);
+    event = json_pack("{s:s,s:s,s:s}", "type", "message_delete", "id",
+                      "00000000-0000-4000-8000-000000000202", "channel_id", channel_id);
+    assert(event && inbox_event(history_inbox(h), event));
+    json_decref(event);
+    assert(inbox_message_deleted(history_inbox(h), "00000000-0000-4000-8000-000000000202"));
+    assert(!history_instance_unread(h) && !inbox_unread_mentions(history_inbox(h), NULL));
+    history_destroy(h);
+    json_decref(channel);
+}
 /* Your own latest message is not unread, and a known read message time wins
  * over last_read_at, which only bounds it. */
 static void own_and_known_reads(auth_client *auth, json_t *channel)
@@ -486,6 +519,7 @@ int main(void)
     json_decref(dm);
     persisted_read(auth);
     user_mark_read(auth);
+    listed_notifications(auth);
     member_roles(auth);
     auth_destroy(auth);
     curl_global_cleanup();

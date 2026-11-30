@@ -158,13 +158,27 @@ void history_internal_notification_reads(history *h)
             inbox_read_through(h->inbox, id, latest);
     }
 }
+/* The conversation is in the channel or DM list, as the list shows it. A
+ * record not tied to a conversation yet may still be news, so it counts. */
+static bool listed(const void *context, const char *id)
+{
+    const history *h = context;
+    if (!id || !*id)
+        return true;
+    for (size_t i = 0; i < history_channel_count(h); ++i)
+        if (!strcmp(history_internal_str(history_channel(h, i), "id"), id))
+            return history_channel_visible(h, i);
+    return false;
+}
 bool history_instance_unread(const history *h)
 {
     if (!h)
         return false;
-    /* Only what the lists show: unseen marks also name channels missing from
-     * the list, which nothing on screen could ever clear. */
-    if (inbox_has_activity(h->inbox))
+    /* Only what the lists show: unseen marks and notifications also name
+     * conversations missing from them (deleted, unreadable or closed), which
+     * nothing on screen could ever clear. A notification not tied to any
+     * conversation yet still counts. */
+    if (inbox_activity_where(h->inbox, listed, h))
         return true;
     for (size_t i = 0; i < history_channel_count(h); ++i) {
         json_t *c = history_channel(h, i);
