@@ -574,10 +574,11 @@ bool help_key(help_modal *h, int type, uint32_t key)
         *scroll = last;
     return true; /* Never route help input to an underlying editor or action. */
 }
-static void table_rule(WINDOW *w, int y, int column, chtype left, chtype middle, chtype right)
+static void table_rule(WINDOW *w, int pair, int y, int column, chtype left, chtype middle,
+                       chtype right)
 {
     int width = getmaxx(w);
-    wattrset(w, COLOR_PAIR(THEME_BORDER));
+    wattrset(w, COLOR_PAIR(pair));
     mvwhline(w, y, 2, ACS_HLINE, width - 4);
     mvwaddch(w, y, 1, left);
     mvwaddch(w, y, column - 1, middle);
@@ -660,7 +661,9 @@ WINDOW *help_draw(help_modal *h)
     if (h->scroll[h->global] > last)
         h->scroll[h->global] = last;
     int scroll = h->scroll[h->global];
-    wattrset(w, COLOR_PAIR(THEME_BORDER));
+    /* The table's rules take the accent while it has the focus. */
+    int border = h->focus == FOCUS_TABLE ? THEME_PANEL_ACCENT : THEME_BORDER;
+    wattrset(w, COLOR_PAIR(border));
     mvwvline(w, table + 1, 1, ACS_VLINE, height - table - 5);
     mvwvline(w, table + 1, column - 1, ACS_VLINE, height - table - 5);
     mvwvline(w, table + 1, width - 2, ACS_VLINE, height - table - 5);
@@ -684,7 +687,7 @@ WINDOW *help_draw(help_modal *h)
         }
         int separator = first_row + total + count - scroll;
         if (separator >= first_row && separator < first_row + h->rows)
-            table_rule(w, separator, column, ACS_LTEE, ACS_PLUS, ACS_RTEE);
+            table_rule(w, border, separator, column, ACS_LTEE, ACS_PLUS, ACS_RTEE);
         total += heights[i];
     }
     if (!total) {
@@ -694,9 +697,9 @@ WINDOW *help_draw(help_modal *h)
         wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
         text_draw(w, &empty, h->layout, 0, h->rows, first_row, column + 1);
     }
-    table_rule(w, table, column, ACS_ULCORNER, ACS_TTEE, ACS_URCORNER);
-    table_rule(w, table + 2, column, ACS_LTEE, ACS_PLUS, ACS_RTEE);
-    table_rule(w, height - 4, column, ACS_LLCORNER, ACS_BTEE, ACS_LRCORNER);
+    table_rule(w, border, table, column, ACS_ULCORNER, ACS_TTEE, ACS_URCORNER);
+    table_rule(w, border, table + 2, column, ACS_LTEE, ACS_PLUS, ACS_RTEE);
+    table_rule(w, border, height - 4, column, ACS_LLCORNER, ACS_BTEE, ACS_LRCORNER);
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
     text_label(w, height - 3, 2, width - 4,
                K_("{k:conversation.search}: buscar · ↑↓: rolar · Esc: fechar"));

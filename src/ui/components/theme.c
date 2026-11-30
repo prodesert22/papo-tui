@@ -460,7 +460,14 @@ static void apply(ui_theme *theme)
          * accent, white or red text fades on it, so focused items take black. */
         if (COLORS < 256 && pair_colors[i].background == PROFILE_HIGHLIGHT)
             foreground = COLOR_BLACK;
-        init_extended_pair(pair_colors[i].pair, foreground, colors[pair_colors[i].background]);
+        int background = colors[pair_colors[i].background];
+        /* There the focused list item would look like the selected one, accent
+         * on black: it takes the accent fill with black text, as buttons do. */
+        if (COLORS < 256 && pair_colors[i].pair == THEME_FOCUSED) {
+            foreground = COLOR_BLACK;
+            background = colors[PROFILE_HIGHLIGHT];
+        }
+        init_extended_pair(pair_colors[i].pair, foreground, background);
     }
     for (int i = 0; i < THEME_COLOR_COUNT; ++i) {
         color_numbers[i] = colors[i];

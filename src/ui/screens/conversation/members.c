@@ -881,20 +881,28 @@ static void draw_list(view *ui)
         }
         if (y + member_height > end)
             break;
-        int pair = i == d->cursor && ui->focus == MEMBERS_PANEL && d->focus == 2 ? THEME_FOCUS_AREA
-                                                                                 : THEME_PANEL;
-        wattrset(w, COLOR_PAIR(pair));
+        bool focused = i == d->cursor && ui->focus == MEMBERS_PANEL && d->focus == 2;
+        /* With 8 or 16 colors the focus area is as black as the panel: the
+         * focused member takes the focus fill, its text black on it. */
+        bool filled = focused && COLORS < 256;
+        int pair = filled ? THEME_FOCUSED : focused ? THEME_FOCUS_AREA : THEME_PANEL;
+        wattrset(w, COLOR_PAIR(pair) | (focused ? theme_focus_attributes() : 0));
         for (int k = 0; k < member_height; ++k)
             mvwhline(w, y + k, 1, ' ', width - 2);
+        if (focused)
+            theme_focus_here(w, y, image_columns + 3);
         draw_initial(w, y, 2, image_columns, member_height, r->user);
         char scope[64];
         snprintf(scope, sizeof(scope), "member:%s", s(r->user, "id"));
         icons_member_picture(ui->icons, s(r->user, "id"), false, scope, getbegy(w) + y,
                              getbegx(w) + 2, image_columns, image_rows, pair);
-        wattrset(w, COLOR_PAIR(theme_member_pair(history_member_color(ui->model, s(r->user, "id")),
-                                                 pair)));
+        wattrset(w,
+                 COLOR_PAIR(filled ? pair
+                                   : theme_member_pair(
+                                         history_member_color(ui->model, s(r->user, "id")), pair)) |
+                     (focused ? theme_focus_attributes() : 0));
         text_label(w, y, image_columns + 3, width - image_columns - 7, display_name(r->user));
-        wattrset(w, COLOR_PAIR(theme_status_pair(status_colors[r->status], pair)));
+        wattrset(w, COLOR_PAIR(filled ? pair : theme_status_pair(status_colors[r->status], pair)));
         text_label(w, y, width - 3, 2, "●");
         wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
         text_label(w, y + 1, image_columns + 3, width - image_columns - 5,

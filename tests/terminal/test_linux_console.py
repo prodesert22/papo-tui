@@ -12,6 +12,7 @@ from pathlib import Path
 
 import terminal_support as test_terminal
 from history_mock import HistoryMock
+from member_mock import MemberMock
 
 BINARY = Path(argument(0))
 
@@ -121,6 +122,39 @@ class LinuxConsole(unittest.TestCase):
                 self.wait(t, lambda: self.focus(t) == start)
                 t.send("\x1b[Z")
                 self.wait(t, lambda: self.focus(t) not in (None, start))
+            finally:
+                self.assertTrue(t.close())
+
+    def test_the_focused_member_takes_the_focus_fill(self):
+        # The focus area is as black as the panel on the console: without a
+        # fill the focused member could not be told from the others.
+        names = ("Álice", "Bia", "Carol", "Dani", "Zed")
+        with MemberMock() as server:
+            t = self.open(server)
+            try:
+                t.send("\x15")
+                self.wait_text(t, "Membros (")
+                self.wait_text(t, "Álice")
+
+                def filled():
+                    return [
+                        name
+                        for y in range(t.screen.lines)
+                        for name in names
+                        if name in t.screen.display[y]
+                        and t.screen.buffer[y][t.screen.display[y].index(name)].bg == "brown"
+                    ]
+
+                # Down from the search and the grouping reaches the first member.
+                for _ in range(4):
+                    if filled():
+                        break
+                    t.send("\x1b[B")
+                    t.read(0.3)
+                self.assertEqual(filled(), ["Álice"], self.screen(t))
+                t.send("\x1b[B")
+                self.wait(t, lambda: filled() == ["Bia"])
+                self.assert_readable(t, "member drawer")
             finally:
                 self.assertTrue(t.close())
 
