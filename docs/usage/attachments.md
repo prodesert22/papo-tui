@@ -8,9 +8,11 @@ color. While either button has focus, Left or Right switches between them.
 The application opens the system file dialog when available. Otherwise, a
 terminal file picker opens. Builds with native dialogs disabled open this
 terminal picker directly: enter a directory or file in **Caminho** (Path),
-then press Enter. In the list, arrows navigate, Enter opens a directory or
-marks a file, and Space marks files. Tab moves through path, list, Cancelar
-(Cancel), and Anexar (Attach). Select Anexar to add the marked files. Esc
+then press Enter. In the list, arrows navigate, Home and End go to its first
+and last entry, PgUp and PgDn by a page, Enter opens a directory or marks a
+file, and Space marks files. Tab moves through path, list, Cancelar (Cancel),
+and Anexar (Attach); ↑ above the first entry goes back to the path, ↓ past the
+last to the buttons, and ← and → move between the buttons. Select Anexar to add the marked files. Esc
 cancels. The picker remembers its last directory during this conversation view.
 
 Pending files appear horizontally as **[filename 🗙]** in a separate block

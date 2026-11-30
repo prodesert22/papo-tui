@@ -36,6 +36,7 @@ struct file_picker {
     /* The caret of the focused path field on screen, from the last draw. */
     bool caret;
     int caret_y, caret_x;
+    int rows; /* Entries the list shows, for Page Up and Page Down. */
 };
 static void free_entry(gpointer data)
 {
@@ -524,6 +525,34 @@ bool file_picker_key(file_picker *p, int type, uint32_t key)
                             g_strdup(((entry *)g_ptr_array_index(p->entries, i))->path));
         return true;
     }
+    /* The arrows leave each area as Tab does: the path, the list and the
+     * buttons, where ← and → go from one to the other. */
+    bool up = type == KEY_CODE_YES && key == KEY_UP, down = type == KEY_CODE_YES && key == KEY_DOWN;
+    int listed = p->entries ? (int)p->entries->len : 0;
+    if (p->focus == 0 && down) {
+        p->focus = 1;
+        return true;
+    }
+    if (p->focus == 1 && up && p->cursor <= 0 && !p->choice) {
+        p->focus = 0;
+        return true;
+    }
+    if (p->focus == 1 && down && p->cursor >= listed - 1) {
+        p->focus = 2;
+        return true;
+    }
+    if (p->focus == 1 && type == KEY_CODE_YES && (key == KEY_HOME || key == KEY_END)) {
+        p->cursor = key == KEY_HOME ? 0 : MAX(0, listed - 1);
+        return true;
+    }
+    if (p->focus >= 2 && type == KEY_CODE_YES && (key == KEY_LEFT || key == KEY_RIGHT)) {
+        p->focus = key == KEY_LEFT ? 2 : 3;
+        return true;
+    }
+    if (p->focus >= 2 && up) {
+        p->focus = 1;
+        return true;
+    }
     if (p->focus == 0 && p->save) {
         if (enter)
             resolve(p);
@@ -546,9 +575,10 @@ bool file_picker_key(file_picker *p, int type, uint32_t key)
         int count = p->entries ? (int)p->entries->len : 0;
         if (type == KEY_CODE_YES && (key == KEY_UP || key == KEY_DOWN))
             p->cursor = CLAMP(p->cursor + (key == KEY_DOWN ? 1 : -1), 0, MAX(0, count - 1));
-        else if (type == KEY_CODE_YES && (key == KEY_NPAGE || key == KEY_PPAGE))
-            p->cursor = CLAMP(p->cursor + (key == KEY_NPAGE ? 8 : -8), 0, MAX(0, count - 1));
-        else if (count && (enter || (type == OK && key == ' '))) {
+        else if (type == KEY_CODE_YES && (key == KEY_NPAGE || key == KEY_PPAGE)) {
+            int page = MAX(1, p->rows - 1);
+            p->cursor = CLAMP(p->cursor + (key == KEY_NPAGE ? page : -page), 0, MAX(0, count - 1));
+        } else if (count && (enter || (type == OK && key == ' '))) {
             entry *item = g_ptr_array_index(p->entries, p->cursor);
             if (item->directory && enter) {
                 char *path = g_strdup(item->path);
@@ -585,8 +615,11 @@ bool file_picker_mouse(file_picker *p, const MEVENT *event)
     if (y < 0 || x < 0 || y >= height || x >= width)
         return true;
     if (event->bstate & (BUTTON4_PRESSED | BUTTON5_PRESSED)) {
+        /* The wheel moves through the list and stays in it. */
+        int listed = p->entries ? (int)p->entries->len : 0;
         p->focus = 1;
-        file_picker_key(p, KEY_CODE_YES, event->bstate & BUTTON4_PRESSED ? KEY_UP : KEY_DOWN);
+        p->cursor =
+            CLAMP(p->cursor + (event->bstate & BUTTON4_PRESSED ? -1 : 1), 0, MAX(0, listed - 1));
     } else if (event->bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)) {
         if (y == 2)
             p->focus = p->choice ? p->focus : 0;
@@ -650,6 +683,7 @@ WINDOW *file_picker_draw(file_picker *p)
     } else
         p->caret = false;
     int rows = height - 8;
+    p->rows = rows;
     if (p->cursor < p->first)
         p->first = p->cursor;
     if (p->cursor >= p->first + rows)
