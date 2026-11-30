@@ -3,11 +3,11 @@ TERMUX_PKG_HOMEPAGE=https://github.com/prodesert22/papo-tui
 TERMUX_PKG_DESCRIPTION="Terminal chat client for independent Papo instances"
 TERMUX_PKG_LICENSE=MIT
 TERMUX_PKG_MAINTAINER="Papo TUI contributors"
-# A pre-release uses "~" so that apt orders it before the final version; its
-# tag keeps the SemVer hyphen (v1.0.0-beta.3).
-TERMUX_PKG_VERSION="1.0.0~beta.3"
+# A pre-release uses "~" so that apt orders it before the final version, as in
+# "1.0.0~beta.3"; its tag keeps the SemVer hyphen (v1.0.0-beta.3).
+TERMUX_PKG_VERSION="1.0.0"
 TERMUX_PKG_SRCURL="https://codeload.github.com/prodesert22/papo-tui/tar.gz/refs/tags/v${TERMUX_PKG_VERSION//\~/-}"
-TERMUX_PKG_SHA256=af4d9d5dd5cf23ecd18e1ae113c0825e859fd670c194fab143a5ddf479d9fb96
+TERMUX_PKG_SHA256=7a39a6d2e8a7d79f8357b426de3fe2172c65ad5f73b942ccb5f439f97621a1bd
 # libunibreak is deliberately absent: the Unicode segmentation library is built
 # from the locked source and linked statically, so the package installs from
 # every Termux repository instead of requiring an unpublished package.
