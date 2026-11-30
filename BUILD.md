@@ -748,8 +748,8 @@ It holds the installed tree under one folder, `papo-tui-<v>/`, with the word
 folder of the expected version, `bin/papo-tui`, the word, and no link or entry
 leaving the folder (`src/platform/self_install.c`,
 `tests/unit/test_self_install.c`). An archive packed by hand without the word is
-downloaded and then refused. `dist/linux-release.sh` and `dist/release.py` do
-not list this format yet.
+downloaded and then refused. `dist/linux-release.sh` makes it on Ubuntu;
+`dist/release.py` does not list this format yet.
 
 Before replacing a folder the program checks that every name at its top and
 one level down (`bin/…`, `lib/…`, `share/…`) also exists in the new tree, so a

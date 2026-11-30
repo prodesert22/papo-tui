@@ -99,6 +99,10 @@ jobs:
             grep -q -- '--build-only || status' "$script"
             if grep -q 'variants=release,sanitizers,coverage' "$script"; then exit 1; fi
           done
+          # Tags up to v1.0.0 do not make the portable archive on Ubuntu yet.
+          script=build/release-tasks/ubuntu/source/dist/linux-release.sh
+          sed -i 's/^    ubuntu) formats=deb,appimage,arch ;;$/    ubuntu) formats=deb,appimage,arch,tarball ;;/' "$script"
+          grep -q 'ubuntu) formats=deb,appimage,arch,tarball ;;' "$script"
       - uses: actions/cache/restore@v4
         id: release-cache
         with:

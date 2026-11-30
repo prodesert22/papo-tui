@@ -26,7 +26,7 @@ if [ "$variants" != release ]; then
 fi
 [ "$status" = 0 ] || exit "$status"
 case "$flavor" in
-    ubuntu) formats=deb,appimage,arch ;;
+    ubuntu) formats=deb,appimage,arch,tarball ;;
     debian) formats=deb ;;
     fedora) formats=rpm ;;
     *) exit 2 ;;
