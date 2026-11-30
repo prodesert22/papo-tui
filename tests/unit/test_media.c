@@ -43,13 +43,32 @@ static void cards(void)
             footer |= s->muted && !s->bold && !strcmp(s->text, "Footer");
         }
     }
-    assert(columns && title && footer && unavailable);
+    /* Without a thumbnail, image_data is the image: it is shown, not called unavailable. */
+    assert(columns && title && footer && !unavailable);
+    assert(wide.media_count == 1 && !strcmp(wide.media[0].role, "image") &&
+           wide.media[0].kind == AUTH_MEDIA_EMBED);
     for (size_t i = 0; i < narrow.count; ++i)
         if (!narrow.rows[i].header)
             assert(narrow.rows[i].count <= 1);
     assert(narrow.count > wide.count);
     message_blocks_free(&wide);
     message_blocks_free(&narrow);
+    json_decref(m);
+    /* With both, image_data is the thumbnail and the image cannot be read. */
+    m = json_loads("{\"id\":\"00000000-0000-4000-8000-000000000001\",\"embeds\":[{\"id\":"
+                   "\"00000000-0000-4000-8000-000000000002\",\"title\":\"Both\",\"thumbnail\":"
+                   "{\"mime_type\":\"image/png\"},\"image\":{\"mime_type\":\"image/png\"}}]}",
+                   0, &error);
+    assert(m);
+    assert(message_blocks_build(&wide, m, "Author", "", 80, false));
+    unavailable = false;
+    for (size_t i = 0; i < wide.count; ++i)
+        for (int j = 0; j < wide.rows[i].count; ++j)
+            unavailable |= strstr(wide.rows[i].segments[j].text, "indisponível no backend") != NULL;
+    assert(unavailable);
+    for (size_t i = 0; i < wide.media_count; ++i)
+        assert(strcmp(wide.media[i].role, "image"));
+    message_blocks_free(&wide);
     json_decref(m);
 }
 static void embed_layout(void)

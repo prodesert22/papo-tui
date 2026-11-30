@@ -2368,6 +2368,29 @@ class MediaTerminal(support.MediaTerminal):
             finally:
                 self.assertTrue(t.close())
 
+    def test_embed_with_only_an_image_shows_it_from_image_data(self):
+        # Without a thumbnail, image_data is the embed's image.
+        with self.serve(self.images["png"], "image/png", embed=True) as server:
+            server.messages[0]["embeds"] = [
+                {
+                    "id": uuid(902),
+                    "source_type": "custom",
+                    "title": "Embed fixture",
+                    "image": {"mime_type": "image/png", "size_bytes": len(self.images["png"])},
+                }
+            ]
+            t = self.open(server, protocol="kitty")
+            try:
+                self.wait_frames(t)
+                self.assertNotIn("indisponível no backend", "\n".join(t.screen.display))
+                self.assertEqual(sum("/embeds/" in r[1] for r in server.requests), 1)
+                t.send("\n")
+                self.wait(t, "[Info]")
+                self.wait(t, "Imagem do embed")
+                self.assertEqual(sum("/embeds/" in r[1] for r in server.requests), 1)
+            finally:
+                self.assertTrue(t.close())
+
     def test_corrupt_image_and_cancelled_video_leave_no_files(self):
         with (
             tempfile.TemporaryDirectory() as directory,

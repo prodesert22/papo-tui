@@ -162,6 +162,51 @@ class AppModes(unittest.TestCase):
             finally:
                 self.assertTrue(t.close())
 
+    def test_embed_image_without_thumbnail_draws_in_light_and_is_named_in_ultralight(self):
+        for mode in ("light", "ultralight"):
+            with self.subTest(mode=mode):
+                self.seed(mode)
+                with self.helper.serve(
+                    media.MediaTerminal.images["png"], "image/png", embed=True
+                ) as server:
+                    server.messages[0]["embeds"] = [
+                        dict(
+                            id=uuid(902),
+                            source_type="custom",
+                            title="Embed fixture",
+                            image=dict(mime_type="image/png", size_bytes=100),
+                        )
+                    ]
+                    t = self.open(server)
+                    try:
+                        self.helper.wait(t, "Embed fixture")
+                        if mode == "ultralight":
+                            self.helper.wait(t, "Imagem: Imagem do embed")
+                            self.assertFalse(any("/embeds/" in req[1] for req in server.requests))
+                            self.assert_no_media_libs(t)
+                        else:
+                            # The red fixture is drawn as cells below the embed's title.
+                            title = next(
+                                y
+                                for y, row in enumerate(t.screen.display)
+                                if "Embed fixture" in row
+                            )
+
+                            def red():
+                                return any(
+                                    "ff0000" in (cell.fg, cell.bg)
+                                    for y in range(title + 1, t.screen.lines)
+                                    for cell in t.screen.buffer[y].values()
+                                )
+
+                            self.wait(t, red)
+                            self.assertEqual(
+                                sum("/embeds/" in req[1] for req in server.requests), 1
+                            )
+                        self.assertNotIn("indisponível no backend", "\n".join(t.screen.display))
+                    finally:
+                        self.assertTrue(t.close())
+
     def test_light_and_normal_fallback_animate_cells_without_graphics_protocols(self):
         for mode in ("light", "normal"):
             with self.subTest(mode=mode):

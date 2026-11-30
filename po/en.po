@@ -3773,6 +3773,10 @@ msgstr "Additional image unavailable on the backend."
 msgid "Imagem descartada: o servidor ou a sessão mudou."
 msgstr "Image discarded: the server or session changed."
 
+#: src/ui/media/message_blocks.c
+msgid "Imagem do embed"
+msgstr "Embed image"
+
 #: src/ui/media/media_cache.c
 msgid "Imagem do embed indisponível."
 msgstr "Embed image unavailable."

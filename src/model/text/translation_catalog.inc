@@ -922,6 +922,7 @@ static const translation_entry translation_entries[] = {
     {"", "Imagem acima do limite (%s) e não foi possível reduzi-la%s.", NULL, {"Image over the limit (%s) and it could not be reduced%s.", NULL}},
     {"", "Imagem adicional indisponível no backend.", NULL, {"Additional image unavailable on the backend.", NULL}},
     {"", "Imagem descartada: o servidor ou a sessão mudou.", NULL, {"Image discarded: the server or session changed.", NULL}},
+    {"", "Imagem do embed", NULL, {"Embed image", NULL}},
     {"", "Imagem do embed indisponível.", NULL, {"Embed image unavailable.", NULL}},
     {"", "Imagem inválida ou indisponível.", NULL, {"Invalid or unavailable image.", NULL}},
     {"", "Imagem inválida, grande demais ou não suportada.", NULL, {"Invalid, too large or unsupported image.", NULL}},

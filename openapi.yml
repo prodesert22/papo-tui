@@ -2258,8 +2258,10 @@ paths:
       tags: [Embeds]
       summary: Embed (dados + imagem em base64)
       description: >
-        Dados do embed com a imagem da thumbnail embutida em base64
-        (image_data). Embed de link (source_type='link') é o preview
+        Dados do embed com uma imagem embutida em base64 (image_data): a
+        thumbnail ou, quando o embed não tem thumbnail, a imagem adicional
+        (`image`); com as duas, a imagem adicional não é servida. Embed de
+        link (source_type='link') é o preview
         automático obtido por OpenGraph/oEmbed e reutilizado pelo cache por
         URL; embed customizado (source_type='custom') pertence à mensagem
         que o enviou.
@@ -4315,8 +4317,9 @@ components:
         GIF animada linkando ao page URL original) ou 'manual' (embed
         customizado).
 
-        A mídia é referenciada internamente: a imagem da thumbnail é servida
-        por GET /embeds/{embed_id} (image_data) e o vídeo por
+        A mídia é referenciada internamente: a imagem da thumbnail (ou, sem
+        thumbnail, a de `image`) é servida por GET /embeds/{embed_id}
+        (image_data) e o vídeo por
         GET /embeds/{embed_id}/video (relay autenticado com suporte a Range).
 
         Player: `video` tem duas formas. Vídeo direto (og:video ou embed
@@ -4506,8 +4509,9 @@ components:
 
     EmbedWithImage:
       description: >
-        Embed + imagem da thumbnail embutida em base64 (image_data) e ícone do
-        autor em base64 (author_image_data) — resposta de GET /embeds/{embed_id}.
+        Embed + imagem embutida em base64 (image_data: a thumbnail ou, sem
+        thumbnail, a imagem adicional) e ícone do autor em base64
+        (author_image_data) — resposta de GET /embeds/{embed_id}.
       allOf:
         - $ref: '#/components/schemas/Embed'
         - type: object
@@ -4516,7 +4520,9 @@ components:
               type: string
               format: byte
               nullable: true
-              description: Imagem do embed em base64 (null quando não há imagem)
+              description: >
+                Imagem do embed em base64: a thumbnail ou, quando não há
+                thumbnail, a imagem adicional (null quando não há nenhuma)
             author_image_data:
               type: string
               format: byte

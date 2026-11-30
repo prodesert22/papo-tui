@@ -1445,14 +1445,23 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
                        card_width, graphics, true, color, false))
                 goto error;
         }
+        /* image_data carries the thumbnail, or the image when there is no
+         * thumbnail: only then can the image be shown. */
         if (json_is_object(json_object_get(item, "image"))) {
             if (!blank(b, true, false, false, color))
                 goto error;
-            size_t unavailable_start = b->count;
-            if (!text(b, root, _("Imagem adicional indisponível no backend."), card_width, false,
-                      true, color))
-                goto error;
-            style(b, unavailable_start, true, false);
+            snprintf(key, sizeof(key), "%s:image", root);
+            if (!json_is_object(json_object_get(item, "thumbnail"))) {
+                if (!media(b, m, item, key, "image", _("Imagem do embed"), AUTH_MEDIA_EMBED, false,
+                           card_width, graphics, true, color, false))
+                    goto error;
+            } else {
+                size_t unavailable_start = b->count;
+                if (!text(b, root, _("Imagem adicional indisponível no backend."), card_width,
+                          false, true, color))
+                    goto error;
+                style(b, unavailable_start, true, false);
+            }
         }
         json_t *v = json_object_get(item, "video");
         if (json_is_object(v)) {
