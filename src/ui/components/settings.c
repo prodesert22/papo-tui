@@ -2314,10 +2314,21 @@ void settings_key(app_settings *s, profile_config *config, int type, uint32_t ke
     }
     if (type == KEY_CODE_YES && key == KEY_MOUSE && s->window) {
         MEVENT e;
-        if (ui_mouse_get(&e) != OK || !(e.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)))
+        if (ui_mouse_get(&e) != OK)
             return;
         int y = e.y, x = e.x;
-        if (!wmouse_trafo(s->window, &y, &x, false))
+        bool inside = wmouse_trafo(s->window, &y, &x, false);
+        /* The wheel over the section moves through it as ↑ and ↓ do. */
+        if (inside && (e.bstate & (BUTTON4_PRESSED | BUTTON5_PRESSED)) && has_content(s->section) &&
+            y >= 5 && y < getmaxy(s->window) - 3) {
+            s->focus = 1;
+            /* Stops at the section's end: the wheel never reaches the buttons. */
+            for (int i = 0; i < 3 && s->open && s->focus == 1; ++i)
+                settings_key(s, config, KEY_CODE_YES,
+                             e.bstate & BUTTON4_PRESSED ? KEY_UP : KEY_DOWN);
+            return;
+        }
+        if (!(e.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)) || !inside)
             return;
         if (y == 3) {
             show_section(

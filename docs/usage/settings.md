@@ -9,7 +9,8 @@ its sections, or **Alt+←** and **Alt+→** from anywhere in the window, also
 while typing in a field, which keeps its text. **Alt+↑** and **Alt+↓** move
 between the section selector, the section and the buttons at the bottom. On the
 Linux console, where Alt+← and Alt+→ switch virtual consoles, use Tab and
-Shift+Tab to reach the section selector.
+Shift+Tab to reach the section selector. The mouse wheel over a section moves
+through its items as ↑ and ↓ do.
 
 | Section | What it holds |
 | --- | --- |
