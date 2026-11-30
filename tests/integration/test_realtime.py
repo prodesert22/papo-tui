@@ -336,8 +336,14 @@ class RealtimeTests(unittest.TestCase):
             with server.lock:
                 server.channels[:] = [c for c in server.channels if c["id"] != CHANNEL]
             server.emit({"type": "channel_delete", "channel_id": CHANNEL})
+            # The event also refreshes the permissions, whose notice holds the status
+            # until they arrive; the removal is said once they do.
             result = client.wait(
-                lambda r: not r.get("messages") and len(r.get("channels", [])) == 4
+                lambda r: (
+                    not r.get("messages")
+                    and len(r.get("channels", [])) == 4
+                    and "Canal removido" in r.get("status", "")
+                )
             )
             self.assertIn("Canal removido", result["status"])
             self.assertTrue(all(OTHER not in r[1] for r in server.requests if "/messages" in r[1]))
