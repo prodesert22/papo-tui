@@ -93,6 +93,11 @@ struct history {
      * message sent, so a read is never repeated automatically. */
     char read_channel[37], read_message[37], read_time[65];
     json_t *sent_reads;
+    /* Conversations the user asked to mark read, sent one at a time;
+     * read_manual names the read in flight as one of them. */
+    json_t *mark_reads;
+    bool read_manual;
+    unsigned mark_failed;
     uint64_t read_after;
     uint64_t read_save_after;
     char read_url[2049], read_user[37];
@@ -246,6 +251,7 @@ bool history_internal_remember_read(history *h, json_t *message);
 bool history_internal_read_needed(const history *h, const json_t *channel);
 bool history_internal_read_send(history *h, const char *channel, const char *id, const char *time);
 bool history_internal_read_dispatch(history *h);
+bool history_internal_mark_dispatch(history *h);
 void history_internal_read_response(history *h, long code);
 /* Server read position of a channel as (time, id); borrowed strings. */
 bool history_internal_server_read(const history *h, const json_t *channel, const char **id,

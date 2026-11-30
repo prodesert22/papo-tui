@@ -143,6 +143,14 @@ bool history_set_channel_notifications_synced(history *h, const char *channel, b
 bool history_refresh_channel_settings(history *h);
 bool history_channel_notifications_pending(const history *h);
 bool history_instance_unread(const history *h);
+/* The conversation has news or unread notifications: what Marcar como lido clears. */
+bool history_conversation_unread(const history *h, const char *channel);
+/* Asked for by the user: registers the read of channel up to its newest message
+ * and marks its notifications read, or every listed conversation and every
+ * notification of the instance for NULL. Each read is sent once, in turn,
+ * through the request budget; failures are reported and never repeated.
+ * False when there was nothing to mark. */
+bool history_mark_read(history *h, const char *channel);
 /* Schedule a coalesced read of the active, actually visible latest message.
  * NULL cancels a queued read when the view loses visibility/focus. */
 void history_read_visible(history *h, const char *message_id);

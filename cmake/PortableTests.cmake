@@ -524,6 +524,16 @@ papo_add_test(
     notifications)
 papo_add_test(
     NAME
+    mark-read-terminal
+    COMMAND
+    ${Python3_EXECUTABLE}
+    ${PROJECT_SOURCE_DIR}/tests/terminal/test_mark_read_terminal.py
+    $<TARGET_FILE:papo-tui>
+    LABELS
+    notifications
+    dms)
+papo_add_test(
+    NAME
     message-interactions-terminal
     COMMAND
     ${Python3_EXECUTABLE}

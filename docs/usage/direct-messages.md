@@ -12,6 +12,8 @@ editor. Switching the list or moving its selection does not load other histories
 
 Press **m** on a selected DM, or right-click its entry, to open a menu with
 **Fechar DM** (Close DM). Enter or a click closes that conversation in your list;
-Esc or m dismisses the menu. **Ctrl+W** in the DM list also closes the selected
+Esc or m dismisses the menu. When the DM has new messages, the menu starts with
+**Marcar como lido** (Mark as read), which marks it read without opening it; see
+[Mark as read](unread.md#mark-as-read). **Ctrl+W** in the DM list also closes the selected
 conversation. The menu keeps the recipient's name visible. Closing preserves its remote history; a new message can make it
 reappear. Pending sends must finish before you close that DM.

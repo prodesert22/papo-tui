@@ -185,6 +185,15 @@ static bool cursor_before(const char *at, const char *a, const char *bt, const c
         return false;
     return ordering < 0 || (!ordering && strcasecmp(a, b) < 0);
 }
+/* Once every read the user asked for has an answer, say if any failed. */
+static void mark_report(history *h)
+{
+    if (json_array_size(h->mark_reads) || !h->mark_failed)
+        return;
+    h->mark_failed = 0;
+    history_internal_notice(h, HISTORY_NOTICE_MUTATION,
+                            _("Leitura não confirmada pelo servidor. Marque como lido novamente."));
+}
 static json_t *read_channel(const history *h, const char *id)
 {
     for (size_t i = 0; i < history_channel_count(h); ++i)
@@ -262,6 +271,19 @@ bool history_internal_read_dispatch(history *h)
 void history_internal_read_response(history *h, long code)
 {
     json_t *c = read_channel(h, h->read_channel);
+    bool manual = h->read_manual;
+    h->read_manual = false;
+    if (manual && code == 404) {
+        /* The newest message or the conversation is gone: read the list again
+         * for its current state. The read itself is never repeated. */
+        if (c && json_is_true(json_object_get(c, "_dm")))
+            inbox_read_conversation(h->inbox, h->read_channel);
+        else
+            h->want_channels = true;
+    } else if (manual && code != 204)
+        ++h->mark_failed;
+    if (manual)
+        mark_report(h);
     if (code == 204 && c) {
         json_t *latest = json_object_get(c, "last_message");
         const char *read, *time;
@@ -290,4 +312,75 @@ void history_internal_read_response(history *h, long code)
         }
     }
     h->read_channel[0] = h->read_message[0] = h->read_time[0] = 0;
+}
+/* A read asked for by the user is worth a PUT when the conversation shows news
+ * or notifications come before its newest message. */
+static bool mark_needed(const history *h, const json_t *c)
+{
+    json_t *latest = json_object_get(c, "last_message");
+    const char *last = history_internal_str(latest, "id"),
+               *time = history_internal_str(latest, "created_at"),
+               *type = history_internal_str(c, "type");
+    if (!history_uuid(last) || (type && !strcmp(type, "category")))
+        return false;
+    return history_channel_unread(h, c) ||
+           (time && inbox_unread_before(h->inbox, history_internal_str(c, "id"), last, time));
+}
+bool history_conversation_unread(const history *h, const char *id)
+{
+    if (!h || !history_uuid(id))
+        return false;
+    json_t *c = read_channel(h, id);
+    return (c && history_channel_unread(h, c)) || inbox_channel_activity(h->inbox, id);
+}
+static bool mark_queue(history *h, const json_t *c)
+{
+    const char *id = history_internal_str(c, "id");
+    if (!history_uuid(id) || !mark_needed(h, c))
+        return false;
+    if (!h->mark_reads && !(h->mark_reads = json_array()))
+        return false;
+    size_t i;
+    json_t *queued;
+    json_array_foreach(h->mark_reads, i,
+                       queued) if (!strcmp(json_string_value(queued), id)) return true;
+    return !json_array_append_new(h->mark_reads, json_string(id));
+}
+bool history_mark_read(history *h, const char *id)
+{
+    if (!h || !auth_has_session(h->auth) || (id && !history_uuid(id)))
+        return false;
+    bool marked = false;
+    for (size_t i = 0; i < history_channel_count(h); ++i) {
+        json_t *c = history_channel(h, i);
+        if (id ? !strcmp(history_internal_str(c, "id"), id) : history_channel_visible(h, i))
+            marked |= mark_queue(h, c);
+    }
+    marked |= inbox_mark_read(h->inbox, id) > 0;
+    if (marked) {
+        h->mark_failed = 0;
+        history_internal_notice(h, HISTORY_NOTICE_MUTATION, "");
+    }
+    return marked;
+}
+/* One queued read at a time, through the same REST queue and request budget. */
+bool history_internal_mark_dispatch(history *h)
+{
+    while (json_array_size(h->mark_reads)) {
+        char id[37];
+        snprintf(id, sizeof(id), "%s", json_string_value(json_array_get(h->mark_reads, 0)));
+        json_array_remove(h->mark_reads, 0);
+        json_t *c = read_channel(h, id);
+        if (!c || !mark_needed(h, c))
+            continue;
+        json_t *latest = json_object_get(c, "last_message");
+        if (history_internal_read_send(h, id, history_internal_str(latest, "id"),
+                                       history_internal_str(latest, "created_at"))) {
+            h->read_manual = true;
+            return true;
+        }
+        ++h->mark_failed;
+    }
+    mark_report(h);
+    return false;
 }

@@ -202,7 +202,8 @@ class TerminalTitle(unittest.TestCase):
             self.title(terminal, "● geral | Comunidade")
             self.server_tab(terminal, "[Comunidade 0]")
             self.channel_menu(terminal, "outro")
-            terminal.send("\n")
+            # #outro has news, so Marcar como lido comes first.
+            self.click(terminal, "Silenciar canal…")
             self.wait(terminal, "Até eu reativar")
             terminal.send("\x1bOB" * 6 + "\n")
             self.wait(terminal, "Canal silenciado neste cliente")

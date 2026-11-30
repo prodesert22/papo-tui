@@ -1095,15 +1095,57 @@ static bool badge_eligible(const inbox *b, const json_t *n, bool event)
     const char *channel = event ? inbox_message_channel(b, id) : s(n, "channel_id");
     return !inbox_conversation_muted(b, channel) && !covered(b, n, event);
 }
-bool inbox_has_activity(const inbox *b)
+static const char *record_channel(const inbox *b, const json_t *n, bool event)
+{
+    return event ? inbox_message_channel(b, s(n, "message_id")) : s(n, "channel_id");
+}
+bool inbox_channel_activity(const inbox *b, const char *channel)
 {
     for (int event = 0; event < 2; ++event) {
         size_t i;
         json_t *n;
-        json_array_foreach(event ? b->events : b->notifications, i,
-                           n) if (badge_eligible(b, n, event)) return true;
+        json_array_foreach(event ? b->events : b->notifications, i, n)
+        {
+            if ((!channel || !strcmp(record_channel(b, n, event), channel)) &&
+                badge_eligible(b, n, event))
+                return true;
+        }
     }
     return false;
+}
+bool inbox_has_activity(const inbox *b)
+{
+    return inbox_channel_activity(b, NULL);
+}
+size_t inbox_mark_read(inbox *b, const char *channel)
+{
+    /* Collected first: viewing a message walks the same arrays. */
+    json_t *messages = json_array();
+    if (!messages)
+        return 0;
+    for (int event = 0; event < 2; ++event) {
+        size_t i;
+        json_t *n;
+        json_array_foreach(event ? b->events : b->notifications, i, n)
+        {
+            bool done = json_is_true(json_object_get(n, event ? "_viewed" : "read"));
+            if (!done && (!channel || !strcmp(record_channel(b, n, event), channel)))
+                json_array_append_new(messages, json_string(s(n, "message_id")));
+        }
+    }
+    size_t count = json_array_size(messages), i;
+    json_t *id;
+    json_array_foreach(messages, i, id) inbox_view_message(b, json_string_value(id));
+    json_decref(messages);
+    if (channel && json_object_get(b->unseen, channel))
+        json_object_del(b->unseen, channel);
+    else if (!channel)
+        json_object_clear(b->unseen);
+    /* Asked for again by the user: an earlier failed batch may go once more. */
+    if (count)
+        b->read_failed = false;
+    ++b->revision;
+    return count;
 }
 json_t *inbox_message_preview(const inbox *b, const char *id)
 {

@@ -645,9 +645,16 @@ class DesktopTests(unittest.TestCase):
                 server.emit(dict(message, type="message"))
                 server.emit(dict(self.event(n, content), message_id=message["id"]))
 
+            def open_notifications():
+                # By name: Marcar como lido comes first while the channel has news.
+                row, line = next(
+                    (y, line) for y, line in enumerate(t.screen.display) if "Notificações…" in line
+                )
+                t.click(row, line.index("Notificações…"))
+
             def setting(index):
                 menu()
-                t.send("\x1bOB\n")
+                open_notifications()
                 t.wait_text("Todas as mensagens")
                 row, line = next(
                     (y, line)
@@ -690,7 +697,11 @@ class DesktopTests(unittest.TestCase):
             def notifications():
                 t.send("\x1b[<2;5;5M\x1b[<2;5;5m")
                 t.wait_text("Notificações…")
-                t.send("\x1bOB\n")
+                # By name: Marcar como lido comes first while the channel has news.
+                row, line = next(
+                    (y, line) for y, line in enumerate(t.screen.display) if "Notificações…" in line
+                )
+                t.click(row, line.index("Notificações…"))
                 t.wait_text("Sincronizar com o servidor")
 
             def choose(label):

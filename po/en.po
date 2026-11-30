@@ -674,8 +674,8 @@ msgid "Abrir o menu do canal, DM, servidor, membro ou mensagem selecionado"
 msgstr "Open the menu of the selected channel, DM, server, member or message"
 
 #: src/ui/components/help.c
-msgid "Abrir o menu do servidor, com Configurações do servidor e Remover servidor"
-msgstr "Open the server menu, with Server settings and Remove server"
+msgid "Abrir o menu do servidor, com Configurações do servidor, Marcar como lido quando há novidades e Remover servidor"
+msgstr "Open the server menu, with Server settings, Mark as read when there is news and Remove server"
 
 #: src/ui/components/help.c
 msgid "Abrir o menu do servidor, com Remover servidor"
@@ -3909,6 +3909,10 @@ msgstr "A role with that name already exists"
 msgid "Leitura local não salva"
 msgstr "Local read not saved"
 
+#: src/model/conversation/channel_settings.c
+msgid "Leitura não confirmada pelo servidor. Marque como lido novamente."
+msgstr "The server did not confirm the read. Mark as read again."
+
 #: src/model/notifications/inbox.c
 msgid "Leitura não confirmada. {k1:app.refresh}: tentar novamente."
 msgstr "Read not confirmed. {k1:app.refresh}: try again."
@@ -4160,6 +4164,10 @@ msgstr "More than 10,000 entries; enter a subfolder in the path."
 #: src/ui/screens/message_browser.c
 msgid "Mais recentes"
 msgstr "Newest first"
+
+#: src/ui/screens/conversation/interactions.c
+msgid "Marcar como lido"
+msgstr "Mark as read"
 
 #: src/config/keymap.c src/ui/components/help.c
 msgid "Marcar ou desmarcar todos os anexos em Baixar anexos"
@@ -4500,6 +4508,10 @@ msgstr "Video module missing or incompatible. Reinstall the application."
 #: src/ui/screens/conversation/interactions.c
 msgid "Nada"
 msgstr "Nothing"
+
+#: src/ui/screens/conversation/interactions.c
+msgid "Nada para marcar como lido."
+msgstr "Nothing to mark as read."
 
 #: src/ui/components/server_settings/server_settings.c
 msgid "Nada para mostrar."
@@ -6754,6 +6766,10 @@ msgstr "Server offline"
 #: src/ui/screens/conversation/drawing.c
 msgid "Servidor offline · {k1:conversation.reconnect}: reconectar"
 msgstr "Server offline · {k1:conversation.reconnect}: reconnect"
+
+#: src/ui/screens/conversation/interactions.c
+msgid "Servidor offline. Marque como lido quando ele voltar."
+msgstr "Server offline. Mark as read once it is back."
 
 #: src/ui/components/help.c src/ui/screens/conversation/drawing.c
 msgid "Servidores"

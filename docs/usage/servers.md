@@ -68,7 +68,10 @@ To remove a server from the list, right-click its tab, or select the tab and
 press **m** or Ctrl+Space, to open the tab's menu below it. Choose **Remover
 servidor** (Remove server), then confirm **Remover** (Remove). On the server
 you are using, the same menu also offers **Configurações do servidor** (Server
-settings); see [Server settings](server-settings.md). Esc or a click
+settings), first; see [Server settings](server-settings.md). When the tab shows
+its red dot, the menu also offers **Marcar como lido** (Mark as read), before
+**Remover servidor**, which marks every conversation and notification of that
+server read; see [Mark as read](unread.md#mark-as-read). Esc or a click
 outside closes the menu. Pressing Delete on a selected tab goes straight to the
 confirmation. Removing a server closes the tab and deletes
 the session saved in the system credential store; the server does not come back

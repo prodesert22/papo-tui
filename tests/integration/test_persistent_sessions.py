@@ -782,11 +782,23 @@ class Persistence(unittest.TestCase):
             self.wait(t, "geral")
             self.wait(t, "[Trabalho")
             column = t.screen.display[0].index("Trabalho")
+
+            def remove_row():
+                return next(
+                    (y for y in range(2, 8) if "Remover servidor" in t.screen.display[y]), None
+                )
+
             # A right-click opens the tab's menu under it, titled with the server.
-            # The server in use also offers its settings, above Remover servidor.
+            # The server in use also offers its settings, above Remover servidor,
+            # and Marcar como lido between them while #geral still has news; it
+            # may already be read by then.
             self.right_click(t, 0, column)
-            self.until(t, lambda: "Remover servidor" in t.screen.display[3])
+            self.until(t, lambda: remove_row() is not None)
             self.assertIn("Configurações do servidor", t.screen.display[2])
+            if remove_row() == 4:
+                self.assertIn("Marcar como lido", t.screen.display[3])
+            else:
+                self.assertEqual(remove_row(), 3)
             self.assertIn("Trabalho", t.screen.display[1])
             self.assertNotIn("Remover servidor?", "\n".join(t.screen.display))
             t.click(10, 50)  # A click elsewhere closes it and keeps the server.
@@ -794,12 +806,13 @@ class Persistence(unittest.TestCase):
             self.assertIn("Trabalho", t.screen.display[0])
             # m on the focused tab opens the same menu from the keyboard.
             self.right_click(t, 0, column)
-            self.until(t, lambda: "Remover servidor" in t.screen.display[3])
+            self.until(t, lambda: remove_row() is not None)
             t.send("m")
             self.until(t, lambda: "Remover servidor" not in "\n".join(t.screen.display))
             t.send("m")
-            self.until(t, lambda: "Remover servidor" in t.screen.display[3])
-            t.click(3, t.screen.display[3].index("Remover servidor"))
+            self.until(t, lambda: remove_row() is not None)
+            row = remove_row()
+            t.click(row, t.screen.display[row].index("Remover servidor"))
             self.wait(t, "Remover servidor?")
             t.send("\t\n")
             self.wait(t, "[Comunidade]")

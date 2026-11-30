@@ -14,6 +14,10 @@ channel menu; m/M closes it. Closing a menu preserves your draft.
 
 - **Abrir chat** (Open chat), first in the menu of a voice channel, opens its
   messages without joining the call.
+- **Marcar como lido** (Mark as read) appears when the channel has new messages
+  or unread notifications. It is first in the menu, or right after **Abrir chat**
+  on a voice channel. It marks the channel and its notifications as read without
+  opening it; see [Mark as read](unread.md#mark-as-read).
 - **Silenciar canal…** (Mute channel) offers **10 minutos**, **30 minutos**,
   **1 hora**, **4 horas**, **12 horas**, **24 horas**, and **Até eu reativar**
   (until you reactivate it). A muted channel shows **(silenciado)** in the list;

@@ -333,6 +333,9 @@ typedef struct {
     history *profile_target, *profile_watch;
     uint64_t profile_generation, profile_revision;
     char profile_notice[256], profile_seen[256];
+    /* The channel, DM or server menu opened over news, so it offers Marcar
+     * como lido; fixed while it is open, so its items keep their places. */
+    bool menu_mark_read;
 } view;
 help_context conversation_help_context(view *ui, const char **area);
 /* Call view (call.c). The open conversation is a voice channel, so its call

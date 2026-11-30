@@ -51,7 +51,8 @@ static const help_row rows[] = {
     {HELP_SERVER_TABS, N_("↓"), N_("Entrar nos controles Canais/DMs")},
     {HELP_SERVER_TABS, N_("+ Adicionar"), N_("Conectar outro servidor")},
     {HELP_SERVER_TABS, N_("{k:conversation.menu} / {k:lists.menu} / clique direito"),
-     N_("Abrir o menu do servidor, com Configurações do servidor e Remover servidor")},
+     N_("Abrir o menu do servidor, com Configurações do servidor, Marcar como lido quando há "
+        "novidades e Remover servidor")},
     {HELP_SERVER_TABS, N_("Delete"),
      N_("Remover o servidor da lista e apagar a sessão salva neste computador")},
     {HELP_HEADER | HELP_CHANNELS, N_("Canais / DMs"),

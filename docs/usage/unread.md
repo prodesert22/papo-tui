@@ -46,6 +46,30 @@ the notification count. Delayed copies of already-read messages do not restore t
 The unread-message dot remains until the conversation is read. Your own messages
 never light it, and deleting the last message you read does not light it again.
 
+## Mark as read
+
+You can mark news as read without opening the conversation. The option
+**Marcar como lido** (Mark as read) appears in these menus only when there is
+something to mark:
+
+- **A channel or DM.** Press **m** on it in the list, or right-click it. The
+  option clears that conversation's dot and badge, and the notifications in the
+  notification center (Ctrl+D) that belong to it. In a channel menu it comes
+  first, or second after **Abrir chat** (Open chat) on a voice channel.
+- **A server tab.** Press **m** on the tab, or right-click it. The option marks
+  every channel and DM listed for that server as read, muted ones included, and
+  every notification of that server. It works on a server in a background tab
+  too. It comes after **Configurações do servidor** (Server settings), so the
+  menu key followed by Enter still opens the settings.
+
+The server registers each read in turn, and the dots go away as it confirms
+them. If it does not confirm one, the footer shows **Leitura não confirmada pelo
+servidor. Marque como lido novamente.** (The server did not confirm the read.
+Mark as read again.). Nothing is sent again on its own, so choose the option
+again to retry. While the server is offline, the option shows **Servidor
+offline. Marque como lido quando ele voltar.** (Server offline. Mark as read
+once it is back.) and sends nothing.
+
 ## The New messages rule
 
 When you open a conversation with new messages, a red **Novas mensagens** (New

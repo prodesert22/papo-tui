@@ -374,6 +374,7 @@ void history_destroy(history *h)
     json_decref(h->channels);
     json_decref(h->read_messages);
     json_decref(h->sent_reads);
+    json_decref(h->mark_reads);
     json_decref(h->users);
     json_decref(h->directory);
     json_decref(h->listed);
@@ -1170,6 +1171,9 @@ bool history_poll(history *h)
         h->activity_sent = 0;
         json_object_clear(h->read_messages);
         json_object_clear(h->sent_reads);
+        json_array_clear(h->mark_reads); /* Asked for by another account. */
+        h->read_manual = false;
+        h->mark_failed = 0;
         json_object_clear(h->users);
         json_array_clear(h->directory);
         json_object_clear(h->listed);
@@ -1305,6 +1309,8 @@ bool history_poll(history *h)
             }
         }
         if (history_internal_channel_settings_dispatch(h))
+            return true;
+        if (history_internal_mark_dispatch(h))
             return true;
         if (history_internal_read_dispatch(h))
             return true;

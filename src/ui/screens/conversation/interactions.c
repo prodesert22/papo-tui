@@ -98,7 +98,24 @@ void conversation_interactions_close(view *ui)
     ui->pending_context = 0;
     ui->dm_context_id[0] = ui->channel_context_id[0] = 0;
     ui->channel_menu = 0;
+    ui->menu_mark_read = false;
     history_reactors_close(ui->model);
+}
+/* Marcar como lido on a conversation, or on every conversation of the server
+ * of tab for a NULL channel; the menu closes first. */
+static void mark_read(view *ui, size_t tab, const char *channel)
+{
+    char id[37] = "";
+    if (channel)
+        snprintf(id, sizeof(id), "%s", channel);
+    conversation_interactions_close(ui);
+    if (tab >= ui->connections->count)
+        return;
+    const instance_connection *connection = &ui->connections->items[tab];
+    if (auth_server_unreachable(connection->auth))
+        ui->feedback = _("Servidor offline. Marque como lido quando ele voltar.");
+    else if (!history_mark_read(connection->model, channel ? id : NULL))
+        ui->feedback = _("Nada para marcar como lido.");
 }
 static json_t *dm_channel(view *ui, const char *id)
 {
@@ -166,6 +183,9 @@ static void open_dm_context(view *ui, const MEVENT *event)
         return;
     conversation_interactions_close(ui);
     snprintf(ui->dm_context_id, sizeof(ui->dm_context_id), "%s", conversation_str(channel, "id"));
+    /* Only over what the list shows: a muted conversation shows no news. */
+    ui->menu_mark_read = !inbox_conversation_muted(history_inbox(ui->model), ui->dm_context_id) &&
+                         history_conversation_unread(ui->model, ui->dm_context_id);
     ui->context_open = true;
     ui->context_keyboard = !event;
     ui->menu_selected = 0;
@@ -186,6 +206,8 @@ void conversation_open_server_menu(view *ui, size_t index, bool keyboard)
     conversation_interactions_close(ui);
     ui->context_open = ui->server_context = true;
     ui->server_context_index = ui->tab_cursor = index;
+    /* The same news as the tab's red dot. */
+    ui->menu_mark_read = history_instance_unread(ui->connections->items[index].model);
     ui->context_keyboard = keyboard;
     ui->menu_selected = 0;
     ui->selected_message[0] = 0;
@@ -206,16 +228,53 @@ static json_t *context_channel(view *ui)
     }
     return NULL;
 }
-/* Voice channels list Abrir chat first; the other options follow it. */
-static int channel_menu_first(view *ui)
-{
-    json_t *channel = context_channel(ui);
-    return channel && !strcmp(conversation_str(channel, "type"), "voice") ? 1 : 0;
-}
 /* Configurar canal, last, needs the permission the Canais tab needs. */
 static bool channel_menu_configure(view *ui)
 {
     return server_admin_tab(ui->model, ADMIN_TAB_CHANNELS) == ADMIN_SHOWN;
+}
+enum {
+    CHANNEL_OPEN_CHAT,
+    CHANNEL_MARK_READ,
+    CHANNEL_MUTE,
+    CHANNEL_NOTIFICATIONS,
+    CHANNEL_CONFIGURE,
+    CHANNEL_ITEMS
+};
+/* The channel menu in order: voice channels list Abrir chat first, then
+ * Marcar como lido when the menu opened over news, the mute and notification
+ * options, and Configurar canal last. */
+static int channel_menu_items(view *ui, int items[CHANNEL_ITEMS])
+{
+    json_t *channel = context_channel(ui);
+    int count = 0;
+    if (channel && !strcmp(conversation_str(channel, "type"), "voice"))
+        items[count++] = CHANNEL_OPEN_CHAT;
+    if (ui->menu_mark_read)
+        items[count++] = CHANNEL_MARK_READ;
+    items[count++] = CHANNEL_MUTE;
+    items[count++] = CHANNEL_NOTIFICATIONS;
+    if (channel_menu_configure(ui))
+        items[count++] = CHANNEL_CONFIGURE;
+    return count;
+}
+static int channel_menu_item(view *ui, int index)
+{
+    int items[CHANNEL_ITEMS], count = channel_menu_items(ui, items);
+    return index >= 0 && index < count ? items[index] : -1;
+}
+static int channel_menu_index(view *ui, int item)
+{
+    int items[CHANNEL_ITEMS], count = channel_menu_items(ui, items);
+    for (int i = 0; i < count; ++i)
+        if (items[i] == item)
+            return i;
+    return 0;
+}
+/* The DM menu: Marcar como lido when it opened over news, then Fechar DM. */
+static int dm_menu_count(view *ui)
+{
+    return ui->menu_mark_read ? 2 : 1;
 }
 static void configure_context_channel(view *ui)
 {
@@ -246,6 +305,9 @@ static void open_channel_context(view *ui, const MEVENT *event)
     conversation_interactions_close(ui);
     snprintf(ui->channel_context_id, sizeof(ui->channel_context_id), "%s",
              conversation_str(channel, "id"));
+    ui->menu_mark_read =
+        !inbox_conversation_muted(history_inbox(ui->model), ui->channel_context_id) &&
+        history_conversation_unread(ui->model, ui->channel_context_id);
     ui->context_open = true;
     ui->context_keyboard = !event;
     ui->menu_selected = ui->channel_menu = 0;
@@ -264,17 +326,24 @@ static void channel_menu_activate(view *ui)
         return;
     }
     if (!ui->channel_menu) {
-        int first = channel_menu_first(ui);
-        if (first && !ui->menu_selected) {
+        int item = channel_menu_item(ui, ui->menu_selected);
+        if (item == CHANNEL_OPEN_CHAT) {
             open_context_chat(ui);
             return;
         }
-        ui->menu_selected -= first;
-        if (ui->menu_selected == 2) {
+        if (item == CHANNEL_MARK_READ) {
+            mark_read(ui, ui->active_tab, ui->channel_context_id);
+            return;
+        }
+        if (item == CHANNEL_CONFIGURE) {
             configure_context_channel(ui);
             return;
         }
-        if (!ui->menu_selected && inbox_conversation_muted(box, ui->channel_context_id)) {
+        if (item < 0) {
+            conversation_interactions_close(ui);
+            return;
+        }
+        if (item == CHANNEL_MUTE && inbox_conversation_muted(box, ui->channel_context_id)) {
             if (!inbox_mute_conversation(box, ui->channel_context_id, 0))
                 ui->feedback = _("Não foi possível salvar o silenciamento; arquivo preservado.");
             else
@@ -282,7 +351,7 @@ static void channel_menu_activate(view *ui)
             conversation_interactions_close(ui);
             return;
         }
-        ui->channel_menu = ui->menu_selected ? 2 : 1;
+        ui->channel_menu = item == CHANNEL_NOTIFICATIONS ? 2 : 1;
         ui->menu_selected = 0;
         if (ui->channel_menu == 2) {
             /* Show what other devices saved; the option updates when it arrives. */
@@ -639,22 +708,32 @@ static int menu_item_row(view *ui, const int *items, int i)
 {
     return 1 + i + menu_dividers(ui, items, i + 1);
 }
-/* The active server's menu also opens its settings; Remover servidor stays last. */
-static int server_menu_count(view *ui)
+enum { SERVER_SETTINGS, SERVER_MARK_READ, SERVER_REMOVE, SERVER_ITEMS };
+/* The active server's menu opens its settings first; Marcar como lido follows
+ * when the menu opened over the tab's news, so the menu key and Enter still
+ * open the settings instead of reading the whole server; Remover servidor
+ * stays last. */
+static int server_menu_items(view *ui, int items[SERVER_ITEMS])
 {
-    return ui->server_context_index == ui->active_tab ? 2 : 1;
+    int count = 0;
+    if (ui->server_context_index == ui->active_tab)
+        items[count++] = SERVER_SETTINGS;
+    if (ui->menu_mark_read)
+        items[count++] = SERVER_MARK_READ;
+    items[count++] = SERVER_REMOVE;
+    return count;
 }
 static int menu_count(view *ui)
 {
     int items[MESSAGE_ACTIONS];
-    return *ui->channel_context_id                     ? ui->channel_menu == 1 ? 7
-                                                         : ui->channel_menu == 2
-                                                             ? 4
-                                                             : 2 + channel_menu_first(ui) + channel_menu_configure(ui)
-           : ui->server_context                        ? server_menu_count(ui)
-           : *ui->dm_context_id || ui->pending_context ? 1
-           : ui->delete_confirm                        ? 2
-                                                       : menu_actions(ui, items);
+    return *ui->channel_context_id ? ui->channel_menu == 1   ? 7
+                                     : ui->channel_menu == 2 ? 4
+                                                             : channel_menu_items(ui, items)
+           : ui->server_context    ? server_menu_items(ui, items)
+           : *ui->dm_context_id    ? dm_menu_count(ui)
+           : ui->pending_context   ? 1
+           : ui->delete_confirm    ? 2
+                                   : menu_actions(ui, items);
 }
 static void message_action(view *ui, int action)
 {
@@ -723,17 +802,27 @@ static void menu_activate(view *ui)
     if (*ui->dm_context_id) {
         char id[37];
         snprintf(id, sizeof(id), "%s", ui->dm_context_id);
+        if (ui->menu_mark_read && ui->menu_selected == 0) {
+            mark_read(ui, ui->active_tab, id);
+            return;
+        }
         conversation_interactions_close(ui);
         conversation_close_dm(ui, id);
         return;
     }
     if (ui->server_context) {
         size_t index = ui->server_context_index;
-        bool settings = server_menu_count(ui) == 2 && ui->menu_selected == 0;
+        int items[SERVER_ITEMS], count = server_menu_items(ui, items);
+        int item = ui->menu_selected >= 0 && ui->menu_selected < count ? items[ui->menu_selected]
+                                                                       : SERVER_ITEMS;
+        if (item == SERVER_MARK_READ) {
+            mark_read(ui, index, NULL);
+            return;
+        }
         conversation_interactions_close(ui);
-        if (settings)
+        if (item == SERVER_SETTINGS)
             conversation_open_server_settings(ui);
-        else
+        else if (item == SERVER_REMOVE)
             conversation_confirm_remove(ui, index);
         return;
     }
@@ -790,8 +879,9 @@ bool conversation_interactions_key(view *ui, int type, uint32_t key)
             return false;
         if (*ui->channel_context_id && ui->channel_menu &&
             ((type == OK && key == 27) || (type == KEY_CODE_YES && key == KEY_LEFT))) {
-            ui->menu_selected = (ui->channel_menu == 2 ? 1 : 0) + channel_menu_first(ui);
+            int item = ui->channel_menu == 2 ? CHANNEL_NOTIFICATIONS : CHANNEL_MUTE;
             ui->channel_menu = 0;
+            ui->menu_selected = channel_menu_index(ui, item);
             return true;
         }
         if ((type == OK && key == 27) ||
@@ -1163,12 +1253,13 @@ void conversation_interactions_draw(view *ui)
                          current && !strcmp(current, notification_modes[i]) ? 'x' : ' ',
                          notify_labels[i]);
             else {
-                int option = i - channel_menu_first(ui);
+                int item = channel_menu_item(ui, i);
                 snprintf(
                     label, sizeof(label), "%s",
-                    option < 0    ? _("Abrir chat")
-                    : option == 2 ? _("Configurar canal…")
-                    : option      ? _("Notificações…")
+                    item == CHANNEL_OPEN_CHAT       ? _("Abrir chat")
+                    : item == CHANNEL_MARK_READ     ? _("Marcar como lido")
+                    : item == CHANNEL_CONFIGURE     ? _("Configurar canal…")
+                    : item == CHANNEL_NOTIFICATIONS ? _("Notificações…")
                     : inbox_conversation_muted(history_inbox(ui->model), ui->channel_context_id)
                         ? _("Reativar canal")
                         : _("Silenciar canal…"));
@@ -1176,8 +1267,16 @@ void conversation_interactions_draw(view *ui)
             text_label(w, i + 1, 1, width - 2, label);
         }
     } else if (*ui->dm_context_id) {
-        wattrset(w, COLOR_PAIR(THEME_PANEL_ACTIVE));
-        text_label(w, 1, 1, width - 2, _("Fechar DM"));
+        int count = dm_menu_count(ui);
+        for (int i = 0; i < count; ++i) {
+            bool selected = i == ui->menu_selected;
+            wattrset(w, COLOR_PAIR(selected ? THEME_PANEL_ACTIVE : THEME_PANEL));
+            mvwhline(w, i + 1, 1, ' ', width - 2);
+            if (selected)
+                theme_focus_here(w, i + 1, 2);
+            text_label(w, i + 1, 1, width - 2,
+                       i + 1 < count ? _("Marcar como lido") : _("Fechar DM"));
+        }
     } else if (ui->pending_context) {
         outbox_operation operation;
         bool known =
@@ -1193,13 +1292,17 @@ void conversation_interactions_draw(view *ui)
     } else if (ui->server_context) {
         wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
         text_label(w, 0, 2, width - 4, ui->connections->items[ui->server_context_index].name);
-        int count = server_menu_count(ui);
+        int items[SERVER_ITEMS], count = server_menu_items(ui, items);
         for (int i = 0; i < count; ++i) {
             bool selected = i == ui->menu_selected;
             wattrset(w, COLOR_PAIR(selected ? THEME_PANEL_ACTIVE : THEME_PANEL));
             mvwhline(w, i + 1, 1, ' ', width - 2);
+            if (selected)
+                theme_focus_here(w, i + 1, 2);
             text_label(w, i + 1, 1, width - 2,
-                       i + 1 < count ? _("Configurações do servidor") : _("Remover servidor"));
+                       items[i] == SERVER_MARK_READ  ? _("Marcar como lido")
+                       : items[i] == SERVER_SETTINGS ? _("Configurações do servidor")
+                                                     : _("Remover servidor"));
         }
     } else if (ui->context_open) {
         const char *labels[] = {

@@ -34,7 +34,7 @@ shows.
 | --- | --- |
 | [Notifications](usage/notifications.md) | Account and device notification settings, the notification center, system notifications and sounds |
 | [Channel notifications and muting](usage/channel-notifications.md) | A channel's notification preference and muting |
-| [Unread messages and mentions](usage/unread.md) | Unread dots and badges, when a conversation counts as read and the window title |
+| [Unread messages and mentions](usage/unread.md) | Unread dots and badges, when a conversation counts as read, marking as read and the window title |
 
 ## People and servers
 
