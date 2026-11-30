@@ -435,15 +435,20 @@ const json_t *server_admin_audit_actions(history *h)
         json_object_foreach(a->audit_actions, name, value)
         {
             (void)value;
-            if (names)
-                names[n++] = json_string(name);
+            /* A name that could not be copied is left out, never sorted. */
+            json_t *copy = names ? json_string(name) : NULL;
+            if (copy)
+                names[n++] = copy;
         }
         if (names)
             qsort(names, n, sizeof(*names), by_name);
         a->audit_sorted = json_array();
-        for (size_t i = 0; names && i < n; ++i)
-            if (!a->audit_sorted || !names[i] || json_array_append_new(a->audit_sorted, names[i]))
+        for (size_t i = 0; names && i < n; ++i) {
+            if (a->audit_sorted)
+                json_array_append_new(a->audit_sorted, names[i]); /* Takes it, failing too. */
+            else
                 json_decref(names[i]);
+        }
         free(names);
     }
     return a->audit_sorted;

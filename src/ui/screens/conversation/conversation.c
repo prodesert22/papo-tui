@@ -439,11 +439,14 @@ static void conversation_save_view(view *ui, auth_client *auth)
         return;
     json_t *c = history_channel(ui->model, history_selected(ui->model));
     const char *id = c ? conversation_str(c, "id") : "";
-    if (!*id || !strcmp(id, ui->saved_conversation))
+    const char *account = auth_user_id(auth);
+    /* The record names its account: until the session tells it, as while it
+     * is recovered, there is nothing to write yet, which is no failure. */
+    if (!*id || !strcmp(id, ui->saved_conversation) || !account || !*account)
         return;
     /* Written once per change; a failed write is not retried every tick. */
     snprintf(ui->saved_conversation, sizeof(ui->saved_conversation), "%s", id);
-    view_state_save(auth_instance_url(auth), auth_user_id(auth), id);
+    view_state_save(auth_instance_url(auth), account, id);
 }
 
 bool conversation_poll_model(view *ui, auth_client *auth)
