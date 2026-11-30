@@ -65,6 +65,9 @@ typedef struct {
     screen_capture_session *screen_capture;
     bool screen_capture_asking;
     voice_share_request screen_capture_request;
+    /* Told before a tab's client is destroyed by attaching another client in
+     * its place, so an owner still holding it (a startup validation) lets go. */
+    void (*forget)(const auth_client *client);
 } instance_connections;
 /* Owns attached clients, each with its own cookies/identity: one tab per
  * account of a server. Public labels and sessions live only in memory. A

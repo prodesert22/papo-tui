@@ -396,6 +396,8 @@ static bool attach(instance_connections *connections, auth_client *auth)
             connections->items[index].media = NULL;
             send_editor_destroy(connections->items[index].editor);
             release_model(connections, index);
+            if (connections->forget)
+                connections->forget(connections->items[index].auth);
             auth_destroy(connections->items[index].auth);
         }
         connections->items[index].editor = editor;

@@ -1436,6 +1436,8 @@ static int manage_profiles(login_ui *ui, auth_client **client, profile_config **
      * profile context. Recreating the client leaves the global budget intact. */
     instances_detach(connections, *client);
     session_store_unwatch(connections->sessions, *client);
+    /* A restored tab may still be validating: it must not be polled later. */
+    forget_restored(*client);
     auth_destroy(*client);
     *client = NULL;
     destroy_layout(ui);
@@ -1706,6 +1708,7 @@ int login_run_profiles(bool open_profiles, bool allow_local_http)
     }
     ui.allow_local_http = allow_local_http;
     connections->allow_local_http = allow_local_http;
+    connections->forget = forget_restored;
     profile_config *config = profiles_create();
     if (!config) {
         auth_destroy(client);
