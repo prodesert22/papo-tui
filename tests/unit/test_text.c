@@ -107,13 +107,20 @@ int main(void)
     CHECK(text_encode(&buffer, output));
     CHECK(strcmp(output, "a\u0301") == 0);
 
-    CHECK(text_decode(&buffer, "x👨‍👩‍👧‍👦❤\ufe0f"));
+    /* Clusters a cell cannot hold show their first character, at its width:
+     * a family its first person, a heart without its emoji selector, a skin
+     * tone its plain hand and a flag a flag symbol. */
+    CHECK(text_decode(&buffer, "x👨‍👩‍👧‍👦❤\ufe0f👍🏽🇧🇷"));
     text_measure(&buffer, 40, &layout);
-    CHECK(layout.count == 4);
-    CHECK(layout.cells[1].glyph[0] == '?' && layout.cells[1].width == 1);
-    CHECK(layout.cells[2].glyph[0] == '?' && layout.cells[2].width == 1);
+    CHECK(layout.count == 6);
+    CHECK(layout.cells[1].glyph[0] == (wchar_t)0x1f468 || layout.cells[1].glyph[1]);
+    CHECK(layout.cells[1].width == 2);
+    CHECK(layout.cells[2].glyph[0] == 0x2764 && !layout.cells[2].glyph[1]);
+    CHECK(layout.cells[2].width == 1);
+    CHECK(layout.cells[3].width == 2 && layout.cells[3].glyph[0] != '?');
+    CHECK(layout.cells[4].glyph[0] == 0x2691 && layout.cells[4].width == 1);
     CHECK(text_encode(&buffer, output));
-    CHECK(strcmp(output, "x👨‍👩‍👧‍👦❤\ufe0f") == 0);
+    CHECK(strcmp(output, "x👨‍👩‍👧‍👦❤\ufe0f👍🏽🇧🇷") == 0);
 
     text_clear(&buffer);
     CHECK(!text_insert(&buffer, 27, true));

@@ -1757,8 +1757,9 @@ static text_cell cell(const text_buffer *buffer, size_t start, size_t end)
         return result;
     }
     /* ncurses stores one spacing character and bounded combining marks per
-     * cell. Unsupported clusters use one ASCII placeholder, without changing
-     * the underlying draft; this keeps cursor positions and wrapping exact. */
+     * cell. A cluster it cannot hold shows its first character alone, without
+     * changing the underlying draft; this keeps cursor positions and wrapping
+     * exact. */
     bool supported = end - start < CCHARW_MAX;
     size_t used = 0; /* A 16-bit wchar_t needs two units outside the BMP. */
     for (size_t i = start; i < end && supported; ++i) {
@@ -1780,9 +1781,25 @@ static text_cell cell(const text_buffer *buffer, size_t start, size_t end)
         }
     }
     if (!supported) {
+        /* The heart of ❤️, the thumb of 👍🏽, the first person of a family; a
+         * flag, two regional indicators, as a flag symbol. The width is the one
+         * of what is drawn. Anything else keeps the placeholder. */
         memset(result.glyph, 0, sizeof(result.glyph));
-        result.glyph[0] = '?';
-        result.width = 1;
+        uint32_t first = buffer->data[start];
+        if (first >= 0x1f1e6 && first <= 0x1f1ff)
+            first = 0x2691;
+        int width = papo_unicode_width(first);
+        wchar_t units[2];
+        size_t count = 0;
+        if (g_unichar_isprint(first) && width > 0 && first != 0x200d &&
+            !(first >= 0xfe00 && first <= 0xfe0f) && (count = papo_wchar_encode(first, units)) &&
+            count < CCHARW_MAX) {
+            memcpy(result.glyph, units, count * sizeof(*units));
+            result.width = width;
+        } else {
+            result.glyph[0] = '?';
+            result.width = 1;
+        }
     }
     return result;
 }
