@@ -850,7 +850,8 @@ class HistoryTerminal(support.HistoryTerminal):
             t = self.open(first)
             try:
                 self.wait(t, "Mensagem 0250")
-                self.assertIn("[Comunidade]", t.screen.display[0])
+                # The tab shows the server's news until the open conversation is read.
+                self.wait(t, "[Comunidade]")
                 self.assertIn("+ Adicionar", t.screen.display[0])
                 self.assertIn("Conversar em #", "\n".join(t.screen.display))
                 self.assertNotEqual(t.screen.display[0].strip(), "")  # outer frame
@@ -970,7 +971,8 @@ class HistoryTerminal(support.HistoryTerminal):
             server.accounts["maria"] = {"id": uuid(77), "cookie": "maria-fixture"}
             t = self.open(server)
             try:
-                self.assertIn("[Comunidade]", t.screen.display[0])
+                # The tab shows the server's news until the open conversation is read.
+                self.wait(t, "[Comunidade]")
                 self.click_text(t, "+ Adicionar")
                 self.wait(t, "URL do servidor")
                 t.send(server.url + "\tmaria\tSynthetic!123\n")
