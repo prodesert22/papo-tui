@@ -1035,11 +1035,16 @@ gh run download <run-id> --pattern 'packages-*'
 
 `-f systems=linux` or `-f systems=windows` packages only that system.
 
-Linux runs the same steps as a release in CI, `dist/ci_linux.py` included.
-Each Windows architecture builds and tests in its pinned toolchain, as in CI,
-then runs `dist/windows/package-release.sh`. Both check that the tag names the
-checked-out version. The packages come back as the `packages-<system>-<arch>`
-artifacts, unsigned; the workflow publishes nothing.
+Linux runs the steps of a release in CI, `dist/ci_linux.py` included, except
+that each distribution builds without running the suite again: CI ran it on
+the same tree in its toolchain, while some media tests fail in the plain
+distribution containers. Each package is then installed and the installed
+program tested, as for the 1.0.0 pre-releases. Each Windows architecture builds
+and tests in its pinned toolchain, as in CI, then runs
+`dist/windows/package-release.sh`, with the runner's WSL launcher removed so
+that the native Python finds the toolchain's `bash`. Both check that the tag
+names the checked-out version. The packages come back as the
+`packages-<system>-<arch>` artifacts, unsigned; the workflow publishes nothing.
 
 ### Complete Linux release matrix and checksums
 

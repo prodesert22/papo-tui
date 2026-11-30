@@ -4,7 +4,8 @@ set -eu
 package="$(realpath "$1")"
 root="$(pwd)/build/arch-root"
 mkdir -p "$root"
-curl --fail --location --retry 3 https://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz -o build/arch-root.tar.gz
+# os.archlinuxarm.org served a certificate for other names (November 2026); the mirror did not.
+curl --fail --location --retry 3 https://fl.us.mirror.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz -o build/arch-root.tar.gz
 sudo bsdtar -xpf build/arch-root.tar.gz -C "$root"
 sudo cp /etc/resolv.conf "$root/etc/resolv.conf"
 sudo cp "$package" "$root/tmp/papo.pkg.tar.zst"

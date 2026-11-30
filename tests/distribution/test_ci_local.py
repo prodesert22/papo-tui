@@ -126,7 +126,10 @@ class WorkflowParity(unittest.TestCase):
             self.assertNotIn("actions/cache", text, step.get("name"))
             self.assertNotIn("pip install", text, step.get("name"))
             # Besides the release.py of older tags, every command is the local one.
-            if "run" in step and step["name"] != "Read the tag without braces":
+            if "run" in step and step["name"] not in (
+                "Read the tag without braces",
+                "Hide the WSL launcher from native programs",
+            ):
                 self.assertIn("tools/ci.py", step["run"], step.get("name"))
         for name in re.findall(r"tools/ci\.py run ([\w-]+)", str(windows["steps"])):
             self.assertIn(name, ci.WINDOWS_JOBS)
@@ -142,7 +145,12 @@ class WorkflowParity(unittest.TestCase):
                 if "upload-artifact" not in step.get("uses", "")
             ]
 
-        self.assertEqual(same(linux["steps"][2:]), same(package["steps"][1:]))
+        older_tags = {
+            "Reach Arch Linux ARM through a mirror",
+            "Package without running the suite again",
+        }
+        ours = [step for step in linux["steps"][2:] if step.get("name") not in older_tags]
+        self.assertEqual(same(ours), same(package["steps"][1:]))
         build = next(step for step in package["steps"] if step.get("id") == "release-build")
         self.assertEqual(build["env"], {"RELEASE_REF": "${{ inputs.ref }}"})
 
