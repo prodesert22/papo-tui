@@ -127,7 +127,7 @@ class WorkflowParity(unittest.TestCase):
             self.assertNotIn("pip install", text, step.get("name"))
             # Besides the release.py of older tags, every command is the local one.
             if "run" in step and step["name"] not in (
-                "Read the tag without braces",
+                "Use this revision's release tooling",
                 "Hide the WSL launcher from native programs",
             ):
                 self.assertIn("tools/ci.py", step["run"], step.get("name"))
@@ -146,10 +146,25 @@ class WorkflowParity(unittest.TestCase):
             ]
 
         older_tags = {
-            "Reach Arch Linux ARM through a mirror",
+            "Use this revision's release tooling",
             "Package without running the suite again",
         }
-        ours = [step for step in linux["steps"][2:] if step.get("name") not in older_tags]
+        tooling = {"dist/release.py", "dist/assemble.py", "dist/arch/verify.sh"}
+        for name in ("linux", "windows"):
+            # Only host-side release tooling comes from the workflow's revision, never sources.
+            checkout = next(
+                step
+                for step in packages["jobs"][name]["steps"]
+                if step.get("with", {}).get("path") == ".release-tooling"
+            )
+            self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+            self.assertLessEqual(set(checkout["with"]["sparse-checkout"].split()), tooling)
+        ours = [
+            step
+            for step in linux["steps"][2:]
+            if step.get("name") not in older_tags
+            and step.get("with", {}).get("path") != ".release-tooling"
+        ]
         self.assertEqual(same(ours), same(package["steps"][1:]))
         build = next(step for step in package["steps"] if step.get("id") == "release-build")
         self.assertEqual(build["env"], {"RELEASE_REF": "${{ inputs.ref }}"})

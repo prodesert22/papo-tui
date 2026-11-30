@@ -54,10 +54,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ env.RELEASE_REF }}
-      # The dist/arch/verify.sh of tags up to v1.0.0 downloads Arch Linux ARM from
-      # os.archlinuxarm.org, whose certificate names other hosts; later versions use a mirror.
-      - name: Reach Arch Linux ARM through a mirror
-        run: sed -i 's#https://os.archlinuxarm.org/#https://fl.us.mirror.archlinuxarm.org/#' dist/arch/verify.sh
+      # The release tooling that runs on the runner, outside the distributions' clones, comes from
+      # this workflow's revision, so its fixes reach older tags: dist/release.py checks the tag,
+      # dist/assemble.py merges the packages and dist/arch/verify.sh checks the Arch ARM package.
+      # The program and its packages still come from the tag alone.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tooling
+          sparse-checkout: |
+            dist/release.py
+            dist/assemble.py
+            dist/arch/verify.sh
+          sparse-checkout-cone-mode: false
+      - name: Use this revision's release tooling
+        shell: bash
+        run: |
+          for file in dist/release.py dist/assemble.py dist/arch/verify.sh; do
+            cp ".release-tooling/$file" "$file"
+          done
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -132,10 +147,11 @@ jobs:
         if: always()
         with:
           name: build-results-linux-${{ matrix.arch }}
+          # Named paths: the Flatpak build tree holds files only root can read.
           path: |
-            build/**/ci-logs/*
-            build/**/Testing/Temporary/**
             build/release-tasks/logs/*
+            build/release-tasks/*/source/build/ci-logs/*
+            build/release-tasks/*/source/build/release/Testing/Temporary/**
 
   windows:
     if: inputs.systems != 'linux'
@@ -177,10 +193,6 @@ jobs:
         run: python tools/ci.py run windows-release --stage build
       - name: Test Windows
         run: python tools/ci.py run windows-release --stage test
-      # MSYS2 programs expand globs and braces in the arguments native programs give them, so the
-      # toolchain's git reads the v1.0.0^{commit} of the release.py of tags up to v1.0.0 as
-      # v1.0.0^commit. Those tags get the ^0 of later versions; release.py only checks the tag,
-      # and the program packaged is the one the build step compiled from it.
       # dist/package.py runs "bash" from the native Python, and Windows looks in System32 before
       # PATH, where GitHub's runners have the WSL launcher and no distribution for it; without
       # it, the toolchain's bash is found, as on a machine without WSL.
@@ -193,9 +205,23 @@ jobs:
             icacls $launcher /grant '*S-1-5-32-544:F' | Out-Null
             Remove-Item -Force $launcher
           }
-      - name: Read the tag without braces
+      # The release tooling that runs on the runner, outside the distributions' clones, comes from
+      # this workflow's revision, so its fixes reach older tags: dist/release.py checks the
+      # tag without the braces that the MSYS2 git of the toolchain expands as a glob.
+      # The program and its packages still come from the tag alone.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tooling
+          sparse-checkout: |
+            dist/release.py
+          sparse-checkout-cone-mode: false
+      - name: Use this revision's release tooling
         shell: bash
-        run: sed -i 's/\^{commit}/^0/g' dist/release.py
+        run: |
+          for file in dist/release.py; do
+            cp ".release-tooling/$file" "$file"
+          done
       - name: ZIP, installer and installation lifecycle
         run: python tools/ci.py exec dist/windows/package-release.sh
       - uses: actions/upload-artifact@v4
