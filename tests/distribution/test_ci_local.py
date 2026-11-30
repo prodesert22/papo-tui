@@ -125,7 +125,8 @@ class WorkflowParity(unittest.TestCase):
             self.assertNotIn("setup-msys2", text, step.get("name"))
             self.assertNotIn("actions/cache", text, step.get("name"))
             self.assertNotIn("pip install", text, step.get("name"))
-            if "run" in step:
+            # Besides the release.py of older tags, every command is the local one.
+            if "run" in step and step["name"] != "Read the tag without braces":
                 self.assertIn("tools/ci.py", step["run"], step.get("name"))
         for name in re.findall(r"tools/ci\.py run ([\w-]+)", str(windows["steps"])):
             self.assertIn(name, ci.WINDOWS_JOBS)

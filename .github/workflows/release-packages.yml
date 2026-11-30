@@ -159,11 +159,14 @@ jobs:
         run: python tools/ci.py run windows-release --stage build
       - name: Test Windows
         run: python tools/ci.py run windows-release --stage test
-      # MSYS2 programs expand globs and braces in the arguments native programs give them, so
-      # its git would read the v1.0.0^{commit} of release.py up to 1.0.0 as v1.0.0^commit.
+      # MSYS2 programs expand globs and braces in the arguments native programs give them, so the
+      # toolchain's git reads the v1.0.0^{commit} of the release.py of tags up to v1.0.0 as
+      # v1.0.0^commit. Those tags get the ^0 of later versions; release.py only checks the tag,
+      # and the program packaged is the one the build step compiled from it.
+      - name: Read the tag without braces
+        shell: bash
+        run: sed -i 's/\^{commit}/^0/g' dist/release.py
       - name: ZIP, installer and installation lifecycle
-        env:
-          MSYS: noglob
         run: python tools/ci.py exec dist/windows/package-release.sh
       - uses: actions/upload-artifact@v4
         with:
