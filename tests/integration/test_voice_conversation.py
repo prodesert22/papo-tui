@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from history_mock import HistoryMock, CHANNEL, VOICE, uuid
 from realtime_mock import RealtimeMock
 from r8_mock import R8Mock
-from terminal_support import Terminal, voice_supported
+from terminal_support import Terminal, voice_supported, wait_for_screen
 
 
 class VoiceRealtimeMock(RealtimeMock):
@@ -671,9 +671,15 @@ class VoiceConversation(unittest.TestCase):
 
     def join_call(self, t, server):
         """Click the voice channel once and wait for the join request."""
-        row = next((y for y, line in enumerate(t.screen.display) if "♪ voz" in line[:25]), None)
-        self.assertIsNotNone(row, self.screen(t))
-        t.click(row, 5)
+
+        def voice_row():
+            return next(
+                (y for y, line in enumerate(t.screen.display) if "♪ voz" in line[:25]), None
+            )
+
+        # A panel that saved its settings may still be closing over the channel list.
+        wait_for_screen(t, lambda: voice_row() is not None, "The voice channel is not listed")
+        t.click(voice_row(), 5)
         return self.wait_event(t, server, "voice_join", 15)
 
     def cancel_call(self, t):

@@ -60,12 +60,10 @@ version with `papo-tui --version`.
 | Arch Linux / Arch Linux ARM | rolling | pacman package | ✅ | ✅ |
 | Any Linux | glibc 2.39+ | AppImage, portable `.tar.gz` | ✅ | ✅ |
 | Any Linux with Flatpak (including RHEL) | Freedesktop 26.08 runtime | Flatpak bundle | ✅ | ✅ |
-| Windows | 11 | Installer, portable ZIP | ✅ | ✅ ¹ |
-| Android / Termux | Android 9+, standard `com.termux` | Termux DEB | — | ✅ ² |
+| Windows | 11 | Installer, portable ZIP | ✅ | ✅ |
+| Android / Termux | Android 9+, standard `com.termux` | Termux DEB | — | ✅ ¹ |
 
-¹ Windows on ARM64 is published with 0.5.0 but is not part of the
-1.0.0-beta.3 pre-release.
-² The Termux package has no voice calls, because the WebRTC stack is not
+¹ The Termux package has no voice calls, because the WebRTC stack is not
 published for Android, and no desktop credential storage or notification popups.
 
 There are no macOS builds. RHEL 10 can be built from source (see
@@ -283,7 +281,7 @@ Report problems in the [issue tracker](https://github.com/prodesert22/papo-tui/i
 
 ## Releases and license
 
-[Changelog](CHANGELOG.md) · [Full release notes](releases/v0.5.0.md) ·
+[Changelog](CHANGELOG.md) · [Full release notes](releases/v1.0.0.md) ·
 [All releases](https://github.com/prodesert22/papo-tui/releases)
 
 Original code is licensed under [MIT](LICENSE). Bundled libraries and data

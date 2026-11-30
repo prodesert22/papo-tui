@@ -3,9 +3,10 @@ project(
     papo_tui
     VERSION 1.0.0
     LANGUAGES C)
-# Pre-release label of this version (alpha.N, beta.N or rc.N); empty for a final release. The
-# version reads 1.0.0-beta.3 and package managers order it before 1.0.0.
-set(PAPO_VERSION_PRERELEASE "beta.3")
+# Pre-release label of this version (alpha.N, beta.N or rc.N); empty for a final release, such as
+# 1.0.0. With a label, the version reads 1.0.0-beta.3 and package managers order it before the final
+# release.
+set(PAPO_VERSION_PRERELEASE "")
 set(PAPO_PACKAGE_VERSION "${PROJECT_VERSION}")
 if(PAPO_VERSION_PRERELEASE)
     string(APPEND PAPO_PACKAGE_VERSION "-${PAPO_VERSION_PRERELEASE}")
