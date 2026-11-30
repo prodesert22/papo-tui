@@ -703,9 +703,14 @@ static void draw_initial(WINDOW *w, int y, int x, int width, int rows, const cha
     text_buffer text;
     if (!text_decode(&text, name) || !text.length)
         text_decode(&text, "?");
+    /* A letter or digit first: an emoji, which the Linux console writes as
+     * its :name:, only when the name has none. */
     size_t first = 0;
-    while (first < text.length && text.data[first] <= ' ')
+    while (first < text.length && !g_unichar_isalnum(text.data[first]))
         ++first;
+    for (size_t k = 0; first == text.length && k < text.length; ++k)
+        if (text.data[k] > ' ')
+            first = k;
     text.data[0] = first < text.length ? text.data[first] : '?';
     text.length = 1;
     text.data[1] = 0;

@@ -89,6 +89,21 @@ class ShortcutsTerminal(unittest.TestCase):
             t.send("F3")
             self.wait(t, "Ir para um canal ou DM")
 
+    def test_a_function_key_of_the_linux_console_is_captured(self):
+        # The console sends F1 to F5 as ESC [ [ A to E.
+        with HistoryMock() as server:
+            t = self.open(server)
+            self.shortcuts(t, "canal ou DM")
+            self.wait(t, "Ctrl+K")
+            self.change(t, "\x1b[[C")
+            wait_for_screen(
+                t,
+                lambda: "F3" in self.row(t, "Ir para um canal ou DM"),
+                "The console's F3 was not captured",
+            )
+            self.save(t)
+            self.assertEqual(self.stored(), {"conversation.switcher": ["f3"]})
+
     def test_key_of_another_command_moves_after_confirmation(self):
         with HistoryMock() as server:
             t = self.open(server)

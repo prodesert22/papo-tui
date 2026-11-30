@@ -1014,13 +1014,17 @@ static void access_label(const app_settings *s, int item, char *label, size_t si
         snprintf(label, size, "[%c] %s", s->access.screen_reader ? 'x' : ' ',
                  _("Modo leitor de tela"));
         break;
+    /* The Linux console always shows text symbols and emoji names: the choice
+     * is kept for other terminals, and the row says what is used here. */
     case 5:
-        snprintf(label, size, _("Símbolos da interface: < %s >"),
-                 s->access.text_symbols ? _("Texto") : _("Ícones"));
+        snprintf(label, size, _("Símbolos da interface: < %s >%s"),
+                 s->access.text_symbols ? _("Texto") : _("Ícones"),
+                 theme_linux_console() && !s->access.text_symbols ? _(" · no console: Texto") : "");
         break;
     case 6:
-        snprintf(label, size, _("Emojis nas mensagens: < %s >"),
-                 s->access.emoji_names ? _("Nomes") : _("Imagens"));
+        snprintf(label, size, _("Emojis nas mensagens: < %s >%s"),
+                 s->access.emoji_names ? _("Nomes") : _("Imagens"),
+                 theme_linux_console() && !s->access.emoji_names ? _(" · no console: Nomes") : "");
         break;
     case 7:
         snprintf(label, size, _("Bordas: < %s >"),

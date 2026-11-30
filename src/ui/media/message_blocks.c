@@ -1221,11 +1221,14 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
                 segment->highlight[k] = segment->offset + k < name.length;
         }
         text_buffer initials = {0}, decoded;
-        if (text_decode(&decoded, author)) {
-            for (size_t k = 0; k < decoded.length && initials.length < 2; ++k)
-                if ((k == 0 || decoded.data[k - 1] == ' ') && decoded.data[k] > ' ')
-                    initials.data[initials.length++] = decoded.data[k];
-        }
+        /* Letters and digits that start words first: an emoji, which the Linux
+         * console writes as its :name:, only when the name has none. */
+        if (text_decode(&decoded, author))
+            for (int pass = 0; pass < 2 && !initials.length; ++pass)
+                for (size_t k = 0; k < decoded.length && initials.length < 2; ++k)
+                    if ((k == 0 || decoded.data[k - 1] == ' ') && decoded.data[k] > ' ' &&
+                        (pass || g_unichar_isalnum(decoded.data[k])))
+                        initials.data[initials.length++] = decoded.data[k];
         char initial_text[TEXT_UTF8_BYTES];
         if (!initials.length) {
             initials.data[0] = '?';

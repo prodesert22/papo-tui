@@ -924,6 +924,16 @@ static capture_result capture_csi(key_binding *binding)
             return CAPTURE_IGNORED;
     }
     sequence[--used] = 0;
+    /* The Linux console sends F1 to F5 as ESC [ [ A to E. */
+    if (final == '[' && !used) {
+        uint32_t letter;
+        if (text_read_raw(&letter) != OK || letter < 'A' || letter > 'E')
+            return CAPTURE_IGNORED;
+        binding->kind = KEY_BINDING_KEY;
+        binding->code = KEY_BINDING_F1 + (unsigned)(letter - 'A');
+        binding->modifiers = 0;
+        return CAPTURE_PRESS;
+    }
     if (final == 'M' || final == 'm') {
         if (!used && final == 'M') {
             /* X10 mouse reports append three bytes after ESC [ M. */

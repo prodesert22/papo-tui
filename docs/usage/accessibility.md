@@ -40,6 +40,10 @@ belong to this device: they apply to every server and are saved in
   **Nomes** (Names). Names shows each emoji, in messages and in the message box,
   as its name between colons, such as **:grinning:** for 😀, and the server's own
   emoji as **:name:**, instead of pictures.
+
+  The Linux console always uses Texto and Nomes, whatever is chosen here: the
+  choice is kept for other terminals, and the row adds **· no console: Texto**
+  or **· no console: Nomes** (on the console) when it differs.
 - **Bordas** (Borders): **Linhas** (Lines) or **ASCII**. ASCII draws boxes and
   lines with +, - and |.
 - **Alerta visual** (Visual alert): **Desligado** (Off), **Destaque**

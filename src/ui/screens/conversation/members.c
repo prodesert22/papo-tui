@@ -37,9 +37,14 @@ static void draw_initial(WINDOW *w, int y, int x, int width, int rows, const jso
     text_buffer name;
     if (!text_decode(&name, display_name(user)))
         text_decode(&name, "?");
+    /* A letter or digit first: an emoji, which the Linux console writes as
+     * its :name:, only when the name has none. */
     size_t first = 0;
-    while (first < name.length && name.data[first] <= ' ')
+    while (first < name.length && !g_unichar_isalnum(name.data[first]))
         ++first;
+    for (size_t k = 0; first == name.length && k < name.length; ++k)
+        if (name.data[k] > ' ')
+            first = k;
     name.data[0] = first < name.length ? name.data[first] : '?';
     name.length = 1;
     name.data[1] = 0;

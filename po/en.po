@@ -237,6 +237,14 @@ msgstr " · edited"
 msgid " · há mais páginas"
 msgstr " · more pages"
 
+#: src/ui/components/settings.c
+msgid " · no console: Nomes"
+msgstr " · on the console: Names"
+
+#: src/ui/components/settings.c
+msgid " · no console: Texto"
+msgstr " · on the console: Text"
+
 #: src/ui/screens/conversation/drawing.c
 msgid " · teste local"
 msgstr " · local test"
@@ -2726,8 +2734,8 @@ msgid "Emojis indisponíveis"
 msgstr "Emojis unavailable"
 
 #: src/ui/components/settings.c
-msgid "Emojis nas mensagens: < %s >"
-msgstr "Emoji in messages: < %s >"
+msgid "Emojis nas mensagens: < %s >%s"
+msgstr "Emoji in messages: < %s >%s"
 
 #: src/net/realtime/websocket.c
 msgid "Encerrando tempo real…"
@@ -6972,8 +6980,8 @@ msgid "Sua sessão expirou sem renovação. Entre novamente."
 msgstr "Your session expired without renewal. Sign in again."
 
 #: src/ui/components/settings.c
-msgid "Símbolos da interface: < %s >"
-msgstr "Interface symbols: < %s >"
+msgid "Símbolos da interface: < %s >%s"
+msgstr "Interface symbols: < %s >%s"
 
 #: src/ui/components/server_settings/audit.c
 msgid "Só a ação %s"

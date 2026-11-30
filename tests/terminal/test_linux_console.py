@@ -210,6 +210,30 @@ class LinuxConsole(unittest.TestCase):
             finally:
                 self.assertTrue(t.close())
 
+    def test_an_initial_skips_an_emoji_that_opens_the_name(self):
+        # The console writes the emoji as its :name:, whose colon made the initial.
+        with HistoryMock(count=2) as server:
+            route = server.route
+
+            def named(method, path, body):
+                answer = route(method, path, body)
+                if path.split("?")[0].endswith("/user_summary_batch") and answer:
+                    for user in answer[1] or []:
+                        if user.get("nickname") == "Apelido":
+                            user["nickname"] = "😀 Ana"
+                return answer
+
+            server.api_handler = named
+            t = self.open(server)
+            try:
+                self.wait_text(t, "Ana ·")
+                line = next(line for line in t.screen.display if "Ana ·" in line)
+                before = line[: line.index("Ana ·")].split(":grinning:")[0]
+                self.assertNotIn(":", before, line)
+                self.assertIn("A", before.strip(" │"), line)
+            finally:
+                self.assertTrue(t.close())
+
     def test_interface_draws_only_console_glyphs(self):
         with HistoryMock(count=6) as server:
             t = self.open(server, size=(30, 120))
