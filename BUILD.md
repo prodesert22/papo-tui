@@ -312,7 +312,21 @@ The jobs are `quality`, `linux-release`, `linux-sanitizers` and
 logs to `build/toolchain/logs`. Builds go to `build/toolchain/<arch>/<variant>`,
 apart from native builds; reports go to each build's `ci-logs`. Options after
 `--` go to `dist/build.py`'s test stage, as in
-[Select or reproduce a test](#select-or-reproduce-a-test).
+[Select or reproduce a test](#select-or-reproduce-a-test). `quality` also
+builds a coverage tree of its own in `build/toolchain/<arch>/analysis` and runs
+Clang's static analyzer on it.
+
+On GitHub, a pull request runs `linux-release` in six parts on each Linux
+architecture and `linux-sanitizers` in two, each part on its own runner with
+the same 4 CPUs and 4 concurrent tests, so the Linux jobs finish in a few
+minutes instead of a quarter of an hour. A part builds the variant and runs
+every sixth (or second) scenario in name order, starting at its own number, so
+each part takes a slice of every suite. A local run without `--shard` runs all
+of them; to repeat what one part ran, pass the same `--shard K/N`:
+
+```sh
+python3 tools/ci.py run linux-release --stage test -- --shard 3/6
+```
 
 The image's name ends in a hash of the files it is built from. They are listed
 in `IMAGE_INPUTS` in `tools/ci.py`: the Dockerfile in `dist/ci/`, the system

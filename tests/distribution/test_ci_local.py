@@ -18,7 +18,7 @@ import ci  # noqa: E402 - path is prepared above
 
 WORKFLOW = YAML(typ="safe").load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
 DOCKERFILE = (ROOT / "dist/ci/Dockerfile").read_text(encoding="utf-8")
-LINUX_JOBS = ("toolchain", "quality", "instrumentation")
+LINUX_JOBS = ("toolchain", "quality", "linux", "instrumentation")
 
 
 def linux_steps():
@@ -26,10 +26,14 @@ def linux_steps():
         for step in WORKFLOW["jobs"][name]["steps"]:
             if "matrix.platform == 'windows'" not in str(step.get("if", "")):
                 yield name, step
-    for step in WORKFLOW["jobs"]["build"]["steps"]:
-        condition = str(step.get("if", ""))
-        if "matrix.platform == 'linux'" in condition and "!inputs.release" in condition:
-            yield "build", step
+
+
+def rows(job):
+    """(platform, arch) of each row a job's matrix runs."""
+    matrix = WORKFLOW["jobs"][job]["strategy"]["matrix"]
+    if "arch" in matrix:
+        return {("linux", arch) for arch in matrix["arch"]}
+    return {(row["platform"], row["arch"]) for row in matrix["include"]}
 
 
 class WorkflowParity(unittest.TestCase):
@@ -53,19 +57,18 @@ class WorkflowParity(unittest.TestCase):
             for name in names:
                 name = name.replace("$VARIANT", "sanitizers")
                 self.assertIn(name, ci.JOBS, command)
-        variants = WORKFLOW["jobs"]["instrumentation"]["strategy"]["matrix"]["variant"]
+        variants = {
+            row["variant"]
+            for row in WORKFLOW["jobs"]["instrumentation"]["strategy"]["matrix"]["include"]
+        }
         self.assertTrue(all("linux-" + variant in ci.JOBS for variant in variants))
 
     def test_jobs_wait_for_the_published_toolchain_of_every_native_platform(self):
-        for name in ("quality", "build", "instrumentation"):
+        for name in ("quality", "linux", "windows", "package", "instrumentation"):
             self.assertEqual(WORKFLOW["jobs"][name]["needs"], "toolchain")
-        rows = WORKFLOW["jobs"]["toolchain"]["strategy"]["matrix"]["include"]
-        built = {(row["platform"], row["arch"]) for row in rows}
-        tested = {
-            (row["platform"], row["arch"])
-            for row in WORKFLOW["jobs"]["build"]["strategy"]["matrix"]["include"]
-        }
-        self.assertEqual(built, tested)
+        built = rows("toolchain")
+        self.assertEqual(built, rows("linux") | rows("windows"))
+        self.assertEqual(rows("package"), rows("linux"))
         self.assertEqual(
             {arch for platform, arch in built if platform == "linux"}, set(ci.PLATFORMS)
         )
@@ -74,8 +77,10 @@ class WorkflowParity(unittest.TestCase):
     def test_windows_ci_runs_the_local_command_without_msys2_setup_or_caches(self):
         steps = [
             step
-            for step in WORKFLOW["jobs"]["build"]["steps"]
-            if "matrix.platform == 'windows'" in str(step.get("if", ""))
+            for step in WORKFLOW["jobs"]["windows"]["steps"]
+            if not step.get("uses", "").startswith(
+                ("actions/checkout@", "actions/upload-artifact@")
+            )
         ]
         self.assertTrue(steps)
         for step in steps:
@@ -244,6 +249,14 @@ class ContainerCommand(unittest.TestCase):
             self.assertEqual(ci.cpu_set(3), "0-3")
         with patch.object(ci.os, "cpu_count", return_value=2):
             self.assertIsNone(ci.cpu_set(0))
+
+    def test_only_the_first_part_repeats_the_sensitive_scenarios(self):
+        self.assertTrue(ci.first_part([]))
+        self.assertTrue(ci.first_part(["--case", "x"]))
+        self.assertTrue(ci.first_part(["--shard", "1/2"]))
+        self.assertTrue(ci.first_part(["--shard=1/6"]))
+        self.assertFalse(ci.first_part(["--shard", "2/2"]))
+        self.assertFalse(ci.first_part(["--suite", "unit", "--shard=6/6"]))
 
     def test_a_coverage_run_starts_from_no_counts(self):
         """A build tree kept between runs would add each run's counts to the last one's."""

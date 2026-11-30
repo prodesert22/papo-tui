@@ -22,6 +22,25 @@ class BuildOrchestration(unittest.TestCase):
             with self.subTest(cpus=cpus):
                 self.assertEqual(ci_build.default_test_jobs(cpus), jobs)
 
+    def test_parts_run_every_selected_test_exactly_once(self):
+        names = [f"suite-{n % 7}/Case.test_{n:04d}" for n in range(1249)]
+        for parts in (1, 2, 6, 7):
+            with self.subTest(parts=parts):
+                chosen = [ci_build.shard_names(names, part, parts) for part in range(1, parts + 1)]
+                self.assertEqual(sorted(sum(chosen, [])), sorted(names))
+                self.assertLessEqual(max(map(len, chosen)) - min(map(len, chosen)), 1)
+                # Each suite is spread across the parts instead of filling one of them.
+                for part in chosen:
+                    self.assertEqual(len({name.split("/")[0] for name in part}), 7)
+        self.assertEqual(ci_build.shard_names(["b", "a"], 1, 4), ["a"])
+        self.assertEqual(ci_build.shard_names(["b", "a"], 4, 4), [])
+
+    def test_part_is_written_k_of_n(self):
+        self.assertEqual(ci_build.shard_spec("3/6"), (3, 6))
+        for value in ("0/6", "7/6", "3", "3/0", "a/b", "1/2/3"):
+            with self.subTest(value=value), self.assertRaises(Exception):
+                ci_build.shard_spec(value)
+
     def test_variants_prepare_once_and_run_sequentially_without_hiding_failure(self):
         attempts = []
         active = peak = 0

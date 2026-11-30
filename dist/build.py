@@ -29,6 +29,7 @@ def build_variant(
     full_instrumentation=False,
     areas=(),
     changed=None,
+    shard=None,
 ):
     env = dict(os.environ)
     env["PATH"] = str(prefix / "bin") + os.pathsep + env["PATH"]
@@ -157,8 +158,11 @@ def build_variant(
     # A list from an earlier selective run must not describe this one.
     (reports / "selected-tests.txt").unlink(missing_ok=True)
     layers = layer_filter(suite, mode, full_instrumentation)
-    if areas or changed:
-        names = chosen_tests(build, layers, areas, changed, case)
+    if areas or changed or shard:
+        names = chosen_tests(build, layers, areas, changed, case, every=bool(shard))
+        if shard and names:
+            names = shard_names(names, *shard)
+            print(f"[{mode}] Part {shard[0]} of {shard[1]}: {len(names)} tests", flush=True)
         if names == []:
             print(f"[{mode}] No tests are affected by this selection", flush=True)
             return
@@ -206,8 +210,28 @@ def layer_filter(suite, mode, full_instrumentation):
     return None
 
 
-def chosen_tests(build, layers, areas, changed, case):
-    """Names matching layers, areas, changed files and case; None when that is every test."""
+def shard_names(names, part, parts):
+    """Every parts-th of the sorted names, from the part-th: the parts together run each name once.
+
+    Each suite's scenarios sit together in name order, so every part takes a slice of every
+    suite and the parts last about as long without recorded timings.
+    """
+    return sorted(names)[part - 1 :: parts]
+
+
+def shard_spec(value):
+    """K/N: the K-th of N parts of the selected tests."""
+    match = re.fullmatch(r"(\d+)/(\d+)", value)
+    if not match or not 1 <= int(match[1]) <= int(match[2]):
+        raise argparse.ArgumentTypeError("expected K/N with 1 <= K <= N")
+    return int(match[1]), int(match[2])
+
+
+def chosen_tests(build, layers, areas, changed, case, every=False):
+    """Names matching layers, areas, changed files and case.
+
+    None stands for every test unless every is set, which lists them all instead.
+    """
     sys.path.insert(0, str(ROOT / "tools"))
     import test_selection
 
@@ -238,7 +262,7 @@ def chosen_tests(build, layers, areas, changed, case):
             names &= selected
     if case:
         names &= {case}
-    return None if names == set(tests) else sorted(names)
+    return None if names == set(tests) and not every else sorted(names)
 
 
 def names_filter(names, reports):
@@ -292,6 +316,12 @@ def main():
         help="run tests affected by files changed since BASE (default: dev)",
     )
     parser.add_argument("--case", help="exact CTest scenario identifier")
+    parser.add_argument(
+        "--shard",
+        type=shard_spec,
+        metavar="K/N",
+        help="run only the K-th of N equal parts of the selected tests, as one CI runner does",
+    )
     parser.add_argument(
         "--list-tests",
         action="store_true",
@@ -403,6 +433,7 @@ def main():
                     full_instrumentation=args.full_instrumentation,
                     areas=args.area,
                     changed=args.changed,
+                    shard=args.shard,
                 )
         except (subprocess.CalledProcessError, OSError) as error:
             passed = False

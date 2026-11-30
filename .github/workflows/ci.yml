@@ -95,27 +95,70 @@ jobs:
         run: |
           echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin
           python3 tools/ci.py image
-      # Formatting, lint, contract and distribution tests, workflow lint and, for a pull
-      # request, the version change: tools/ci.py runs them together and reports each one.
+      # Formatting, lint, Clang's static analysis, contract and distribution tests, workflow
+      # lint and, for a pull request, the version change: tools/ci.py runs them together and
+      # reports each one.
       - name: Check independent quality gates concurrently
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
         run: python3 tools/ci.py run quality
-  build:
+  # A pull request tests each Linux architecture in parts, on runners of their own: each part
+  # builds, then runs every PARTS-th scenario, so the parts end together and keep a runner's
+  # four CPUs per four tests. tools/ci.py run linux-release -- --shard K/N repeats one part.
+  linux:
     needs: toolchain
-    if: ${{ !inputs.release || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) }}
-    name: Build (${{ matrix.platform }}, ${{ matrix.arch }})
+    if: ${{ !inputs.release }}
+    name: Linux (${{ matrix.arch }}, ${{ matrix.part }}/6)
     strategy:
       fail-fast: false
-      max-parallel: 4
+      matrix:
+        arch: [x86_64, aarch64]
+        part: [1, 2, 3, 4, 5, 6]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      BUILD_ARCH: ${{ matrix.arch }}
+      PARTS: 6
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+      # Linux tests run in the toolchain image, through the command a developer uses.
+      - name: Toolchain image
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin
+          python3 tools/ci.py image
+      - name: Build Linux Release
+        run: python3 tools/ci.py run linux-release --stage build
+      - name: Test Linux Release
+        env:
+          PART: ${{ matrix.part }}
+        run: python3 tools/ci.py run linux-release --stage test -- --shard "$PART/$PARTS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-results-linux-${{ matrix.arch }}-${{ matrix.part }}
+          path: |
+            build/**/ci-logs/*
+            build/**/Testing/Temporary/**
+
+  windows:
+    needs: toolchain
+    if: ${{ !inputs.release || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) }}
+    name: Build (windows, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
-            platform: linux
-            arch: x86_64
-          - runner: ubuntu-24.04-arm
-            platform: linux
-            arch: aarch64
           - runner: windows-2025
             platform: windows
             arch: x86_64
@@ -131,30 +174,73 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.ref || github.sha }}
-      # Linux tests run in the toolchain image, through the command a developer uses.
-      - name: Toolchain image
-        if: matrix.platform == 'linux' && !inputs.release
+      # Windows builds and tests in the toolchain archive, through the command a developer uses.
+      # setup-python only starts tools/ci.py; the toolchain brings the Python the jobs use.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Windows toolchain
         env:
           REGISTRY_USER: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ github.token }}
-        run: |
-          echo "$REGISTRY_TOKEN" | docker login ghcr.io --username "$REGISTRY_USER" --password-stdin
-          python3 tools/ci.py image
-      - name: Build Linux Release
-        if: matrix.platform == 'linux' && !inputs.release
-        run: python3 tools/ci.py run linux-release --stage build
-      - name: Test Linux Release
-        if: matrix.platform == 'linux' && !inputs.release
-        run: python3 tools/ci.py run linux-release --stage test
-      # A release packages each distribution in its own container, started from the host.
+        run: python tools/ci.py image --windows
+      - name: Build Windows
+        run: python tools/ci.py run windows-release --stage build
+      - name: Test Windows
+        run: python tools/ci.py run windows-release --stage test
+      - name: ZIP, installer and installation lifecycle
+        if: inputs.release
+        env:
+          RELEASE_REF: ${{ inputs.ref }}
+        run: python tools/ci.py exec dist/windows/package-release.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-results-windows-${{ matrix.arch }}
+          path: |
+            build/**/ci-logs/*
+            build/**/Testing/Temporary/**
+            build/**/coverage/*.html
+            build/**/coverage/*.css
+            build/**/coverage/*.xml
+      - uses: actions/upload-artifact@v4
+        if: inputs.release
+        with:
+          name: packages-windows-${{ matrix.arch }}
+          path: build/artifacts/*
+          if-no-files-found: error
+
+  # A release builds, tests and packages each Linux target in its own container, started from
+  # the host, instead of the parts above.
+  package:
+    needs: toolchain
+    if: ${{ inputs.release && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    name: Package (linux, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            platform: linux
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      BUILD_ARCH: ${{ matrix.arch }}
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: actions/setup-python@v5
-        if: matrix.platform == 'linux' && inputs.release
         with:
           python-version: '3.13'
           cache: pip
           cache-dependency-path: requirements/ci-linux-py313.txt
       - name: Linux release environment
-        if: matrix.platform == 'linux' && inputs.release
         run: |
           sudo apt-get update
           sudo apt-get install -y flatpak flatpak-builder python3-venv libarchive-tools
@@ -162,7 +248,6 @@ jobs:
           python3 -m venv build/test-env
           build/test-env/bin/pip install --require-hashes -r requirements/ci-linux-py313.txt
       - uses: actions/cache/restore@v4
-        if: matrix.platform == 'linux' && inputs.release
         id: release-cache
         with:
           path: |
@@ -173,7 +258,6 @@ jobs:
           restore-keys: |
             release-native-v2-${{ matrix.arch }}-
       - uses: actions/cache/restore@v4
-        if: matrix.platform == 'linux' && inputs.release
         id: flatpak-cache
         with:
           path: |
@@ -184,35 +268,11 @@ jobs:
             flatpak-${{ matrix.arch }}-26.08-
       - name: Build, test and package Linux targets concurrently
         id: release-build
-        if: matrix.platform == 'linux' && inputs.release
         env:
           RELEASE_REF: ${{ inputs.ref }}
         run: |
           version="$(build/test-env/bin/python dist/release.py "$RELEASE_REF" --require-head)"
           build/test-env/bin/python dist/ci_linux.py --arch "$BUILD_ARCH" --version "$version"
-      # Windows builds and tests in the toolchain archive, through the command a developer uses.
-      # setup-python only starts tools/ci.py; the toolchain brings the Python the jobs use.
-      - uses: actions/setup-python@v5
-        if: matrix.platform == 'windows'
-        with:
-          python-version: '3.13'
-      - name: Windows toolchain
-        if: matrix.platform == 'windows'
-        env:
-          REGISTRY_USER: ${{ github.actor }}
-          REGISTRY_TOKEN: ${{ github.token }}
-        run: python tools/ci.py image --windows
-      - name: Build Windows
-        if: matrix.platform == 'windows'
-        run: python tools/ci.py run windows-release --stage build
-      - name: Test Windows
-        if: matrix.platform == 'windows'
-        run: python tools/ci.py run windows-release --stage test
-      - name: ZIP, installer and installation lifecycle
-        if: matrix.platform == 'windows' && inputs.release
-        env:
-          RELEASE_REF: ${{ inputs.ref }}
-        run: python tools/ci.py exec dist/windows/package-release.sh
       - uses: actions/cache/save@v4
         if: always() && !cancelled() && steps.release-cache.outcome == 'success' && steps.release-cache.outputs.cache-hit != 'true' && steps.release-build.outputs.dependencies-ready == 'true'
         with:
@@ -231,31 +291,36 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: build-results-${{ matrix.platform }}-${{ matrix.arch }}
+          name: build-results-linux-${{ matrix.arch }}
           path: |
             build/**/ci-logs/*
             build/**/Testing/Temporary/**
             build/release-tasks/logs/*
-            build/**/coverage/*.html
-            build/**/coverage/*.css
-            build/**/coverage/*.xml
       - uses: actions/upload-artifact@v4
-        if: inputs.release
         with:
-          name: packages-${{ matrix.platform }}-${{ matrix.arch }}
+          name: packages-linux-${{ matrix.arch }}
           path: build/artifacts/*
           if-no-files-found: error
 
   instrumentation:
     needs: toolchain
     if: ${{ !inputs.release }}
-    name: Linux x86_64 (${{ matrix.variant }})
+    name: Linux x86_64 (${{ matrix.variant }}, ${{ matrix.part }}/${{ matrix.parts }})
     runs-on: ubuntu-24.04
+    # Sanitizers take two parts, like the release parts above; coverage counts in one tree.
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
-        variant: [sanitizers, coverage]
+        include:
+          - variant: sanitizers
+            part: 1
+            parts: 2
+          - variant: sanitizers
+            part: 2
+            parts: 2
+          - variant: coverage
+            part: 1
+            parts: 1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -271,21 +336,23 @@ jobs:
         env:
           VARIANT: ${{ matrix.variant }}
         run: python3 tools/ci.py run "linux-$VARIANT" --stage build
-      # The test stage also analyzes the C paths and writes the coverage report, whatever
-      # the tests' result; the scheduled run instruments every scenario and repeats the
+      # The coverage test stage also writes the report, whatever the tests' result; the
+      # scheduled run instruments every scenario and its first sanitizer part repeats the
       # sensitive ones.
       - name: Test isolated variant
         env:
           VARIANT: ${{ matrix.variant }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ matrix.parts }}
           FULL: ${{ github.event_name == 'schedule' }}
         run: |
           options=()
           if [ "$FULL" = true ]; then options+=(--full); fi
-          python3 tools/ci.py run "linux-$VARIANT" --stage test "${options[@]}"
+          python3 tools/ci.py run "linux-$VARIANT" --stage test "${options[@]}" -- --shard "$PART/$PARTS"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: instrumentation-${{ matrix.variant }}
+          name: instrumentation-${{ matrix.variant }}-${{ matrix.part }}
           path: |
             build/**/ci-logs/*
             build/**/Testing/Temporary/**
@@ -296,20 +363,26 @@ jobs:
   required:
     name: CI required
     if: always()
-    needs: [quality, build, instrumentation]
+    needs: [quality, linux, windows, package, instrumentation]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every applicable job to succeed
         env:
           QUALITY: ${{ needs.quality.result }}
-          BUILD: ${{ needs.build.result }}
+          LINUX: ${{ needs.linux.result }}
+          WINDOWS: ${{ needs.windows.result }}
+          PACKAGE: ${{ needs.package.result }}
           INSTRUMENTATION: ${{ needs.instrumentation.result }}
           RELEASE: ${{ inputs.release }}
         run: |
           test "$QUALITY" = success
-          test "$BUILD" = success
+          test "$WINDOWS" = success
           if [ "$RELEASE" = true ]; then
+            test "$PACKAGE" = success
+            test "$LINUX" = skipped
             test "$INSTRUMENTATION" = skipped
           else
+            test "$LINUX" = success
+            test "$PACKAGE" = skipped
             test "$INSTRUMENTATION" = success
           fi

@@ -15,49 +15,83 @@ from ci_timings import report  # noqa: E402
 WORKFLOW = YAML(typ="safe").load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
 
 
+def matrix_rows(job):
+    """The job's matrix as rows: the product of its lists, with include rows added or merged."""
+    matrix = WORKFLOW["jobs"][job]["strategy"]["matrix"]
+    lists = {key: value for key, value in matrix.items() if key not in ("include", "exclude")}
+    rows = [dict(zip(lists, values)) for values in product(*lists.values())] if lists else []
+    combinations = list(rows)
+    for extra in matrix.get("include", []):
+        # Only the combinations of the lists take an include row's values; others are new rows.
+        matching = [
+            row
+            for row in combinations
+            if all(row.get(k, v) == v for k, v in extra.items() if k in lists)
+        ]
+        if matching:
+            for row in matching:
+                row.update(extra)
+        else:
+            rows.append(dict(extra))
+    return rows
+
+
+def is_test(step):
+    return str(step.get("name", "")).startswith("Test ")
+
+
 class WorkflowTests(unittest.TestCase):
     def test_every_native_platform_is_required_and_variants_are_isolated(self):
-        matrix = WORKFLOW["jobs"]["build"]["strategy"]["matrix"]["include"]
+        jobs = WORKFLOW["jobs"]
+        windows = {(row["platform"], row["arch"]) for row in matrix_rows("windows")}
+        linux = {("linux", row["arch"]) for row in matrix_rows("linux")}
+        self.assertEqual(windows | linux, set(product(("linux", "windows"), ("x86_64", "aarch64"))))
+        # A release packages the same Linux architectures the pull requests test.
+        self.assertEqual({("linux", row["arch"]) for row in matrix_rows("package")}, linux)
+        for name in ("linux", "windows", "package", "instrumentation"):
+            self.assertFalse(jobs[name]["strategy"]["fail-fast"], name)
         self.assertEqual(
-            {(row["platform"], row["arch"]) for row in matrix},
-            set(product(("linux", "windows"), ("x86_64", "aarch64"))),
-        )
-        self.assertFalse(WORKFLOW["jobs"]["build"]["strategy"]["fail-fast"])
-        self.assertEqual(
-            WORKFLOW["jobs"]["instrumentation"]["strategy"]["matrix"]["variant"],
-            ["sanitizers", "coverage"],
+            {row["variant"] for row in matrix_rows("instrumentation")}, {"sanitizers", "coverage"}
         )
         self.assertEqual(
-            set(WORKFLOW["jobs"]["required"]["needs"]), {"quality", "build", "instrumentation"}
+            set(jobs["required"]["needs"]),
+            {"quality", "linux", "windows", "package", "instrumentation"},
         )
+        self.assertIn("!inputs.release", jobs["linux"]["if"])
+        self.assertIn("inputs.release", jobs["package"]["if"])
+        self.assertNotIn("!inputs.release", jobs["package"]["if"])
+
+    def test_split_jobs_run_every_part(self):
+        """A missing part would leave its tests unrun while the gate stays green."""
+        parts = int(WORKFLOW["jobs"]["linux"]["env"]["PARTS"])
+        for arch in {row["arch"] for row in matrix_rows("linux")}:
+            chosen = sorted(row["part"] for row in matrix_rows("linux") if row["arch"] == arch)
+            self.assertEqual(chosen, list(range(1, parts + 1)), arch)
+        rows = matrix_rows("instrumentation")
+        for variant in {row["variant"] for row in rows}:
+            mine = [row for row in rows if row["variant"] == variant]
+            self.assertEqual(len({row["parts"] for row in mine}), 1, variant)
+            self.assertEqual(
+                sorted(row["part"] for row in mine), list(range(1, mine[0]["parts"] + 1)), variant
+            )
+        for name in ("linux", "instrumentation"):
+            test = next(step for step in WORKFLOW["jobs"][name]["steps"] if is_test(step))
+            self.assertIn('--shard "$PART/$PARTS"', test["run"], name)
 
     def test_final_gate_rejects_failure_cancellation_and_unexpected_skips(self):
         gate = WORKFLOW["jobs"]["required"]["steps"][0]["run"]
-        for statuses in product(("success", "failure", "cancelled", "skipped"), repeat=3):
-            env = dict(
-                os.environ,
-                QUALITY=statuses[0],
-                BUILD=statuses[1],
-                INSTRUMENTATION=statuses[2],
-                RELEASE="false",
-            )
-            result = subprocess.run(
-                ["bash", "-e", "-c", gate], env=env, capture_output=True, timeout=3
-            )
-            self.assertEqual(result.returncode == 0, statuses == ("success",) * 3, statuses)
-        env = dict(
-            os.environ,
-            QUALITY="success",
-            BUILD="success",
-            INSTRUMENTATION="skipped",
-            RELEASE="true",
-        )
-        self.assertEqual(
-            subprocess.run(
-                ["bash", "-e", "-c", gate], env=env, capture_output=True, timeout=3
-            ).returncode,
-            0,
-        )
+        names = ("QUALITY", "LINUX", "WINDOWS", "PACKAGE", "INSTRUMENTATION")
+        expected = {
+            "false": ("success", "success", "success", "skipped", "success"),
+            "true": ("success", "skipped", "success", "success", "skipped"),
+        }
+        for release, wanted in expected.items():
+            for statuses in product(("success", "failure", "cancelled", "skipped"), repeat=5):
+                env = dict(os.environ, RELEASE=release, **dict(zip(names, statuses)))
+                result = subprocess.run(
+                    ["bash", "-e", "-c", gate], env=env, capture_output=True, timeout=3
+                )
+                self.assertEqual(result.returncode == 0, statuses == wanted, (release, statuses))
 
     def test_checkouts_pin_the_event_commit_for_reproducible_reruns(self):
         for job in WORKFLOW["jobs"].values():
@@ -67,7 +101,8 @@ class WorkflowTests(unittest.TestCase):
 
     def test_build_and_test_are_separate_steps_of_the_local_command(self):
         for job, stages in (
-            ("build", ("Linux Release", "Windows")),
+            ("linux", ("Linux Release",)),
+            ("windows", ("Windows",)),
             ("instrumentation", ("isolated variant",)),
         ):
             steps = WORKFLOW["jobs"][job]["steps"]
@@ -81,10 +116,9 @@ class WorkflowTests(unittest.TestCase):
 
     def test_tests_never_restore_compiled_dependencies_from_a_cache(self):
         """Dependencies come with the toolchain; a cache would bring another runner's build."""
-        for name in ("quality", "build", "instrumentation"):
+        for name in ("quality", "linux", "windows", "instrumentation"):
             for step in WORKFLOW["jobs"][name]["steps"]:
-                if step.get("uses", "").startswith("actions/cache"):
-                    self.assertIn("release", str(step.get("if", "")), (name, step.get("id")))
+                self.assertFalse(step.get("uses", "").startswith("actions/cache"), name)
 
     def test_matrix_report_distinguishes_elapsed_and_summed_job_time(self):
         run = dict(

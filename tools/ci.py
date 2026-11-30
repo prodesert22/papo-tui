@@ -365,10 +365,19 @@ def end_group():
         print("::endgroup::", flush=True)
 
 
-def quality():
+def quality(arch, fast=False):
     """Independent gates run together; every failure is reported, not only the first."""
     python = sys.executable
+    cpus = str(os.cpu_count() if fast else RUNNER_CPUS)
+    # The analyzer reads the compile commands of a coverage build of its own, so it runs here,
+    # beside the other gates, instead of after the coverage job's tests.
+    analysis = Path("build/toolchain") / arch / "analysis"
     checks = {
+        "static analysis": [
+            [python, "dist/build.py", "--build", str(analysis), "--prefix", PREFIX, "--coverage"]
+            + ["--jobs", cpus, "--build-only"],
+            [python, "tools/analyze.py", "--build", str(analysis), "--jobs", cpus],
+        ],
         "formatting and lint": [python, "tools/quality.py"],
         "contract tests": [python, "-m", "unittest", "discover", "-s", "tests/contract", "-v"],
         "distribution tests": [
@@ -390,10 +399,23 @@ def quality():
             os.environ["BASE_SHA"],
         ]
 
-    def run(command):
-        return subprocess.run(
-            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace"
-        )
+    def run(commands):
+        """One command, or several in order until one fails, with their output together."""
+        if isinstance(commands[0], str):
+            commands = [commands]
+        output = ""
+        for command in commands:
+            result = subprocess.run(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                errors="replace",
+            )
+            output += result.stdout
+            if result.returncode:
+                break
+        return subprocess.CompletedProcess(command, result.returncode, output)
 
     with ThreadPoolExecutor(max_workers=len(checks)) as pool:
         results = dict(zip(checks, pool.map(run, checks.values())))
@@ -404,6 +426,19 @@ def quality():
     failed = [title for title, result in results.items() if result.returncode]
     if failed:
         raise SystemExit("Failed: " + ", ".join(failed))
+
+
+def first_part(extra):
+    """True unless the test stage's options name a later part of a split run (--shard K/N)."""
+    for index, option in enumerate(extra):
+        value = None
+        if option == "--shard" and index + 1 < len(extra):
+            value = extra[index + 1]
+        elif option.startswith("--shard="):
+            value = option.split("=", 1)[1]
+        if value is not None:
+            return value.split("/", 1)[0] == "1"
+    return True
 
 
 def zero_counters(directory):
@@ -420,7 +455,7 @@ def zero_counters(directory):
 def inside(args):
     """Executed in the container, as the job's unprivileged user."""
     if args.job == "quality":
-        return quality()
+        return quality(args.arch, args.fast)
     variant = args.job.removeprefix("linux-")
     build = Path("build/toolchain") / args.arch
     command = [sys.executable, "dist/build.py", "--build", str(build), "--prefix", PREFIX]
@@ -440,14 +475,7 @@ def inside(args):
     status = subprocess.run(command).returncode
     directory = build / variant
     if variant == "coverage":
-        # Static analysis and the report do not depend on the tests having passed.
-        if (directory / "compile_commands.json").is_file():
-            group("static analysis")
-            analysis = [sys.executable, "tools/analyze.py", "--build", str(directory)]
-            status = subprocess.run(analysis).returncode or status
-            end_group()
-        else:
-            status = status or 1
+        # The report does not depend on the tests having passed.
         if (directory / "CMakeCache.txt").is_file():
             group("coverage report")
             # Only this build's counters: the checkout may hold other, native build trees.
@@ -458,7 +486,10 @@ def inside(args):
             report += [str(directory)]
             status = subprocess.run(report).returncode or status
             end_group()
-    if variant == "sanitizers" and args.full:
+        else:
+            status = status or 1
+    # Split across runners, only the first part repeats them.
+    if variant == "sanitizers" and args.full and first_part(args.extra):
         group("sensitive scenarios, repeated")
         repeat = ["ctest", "--test-dir", str(directory), "--output-on-failure", "--no-tests=error"]
         repeat += ["--parallel", "2", "--repeat", "until-fail:10", "-R", SENSITIVE_SCENARIOS]
@@ -495,9 +526,9 @@ def compare(args):
     if not local.is_file():
         raise SystemExit(f"No local record at {local}; run the job's test stage first")
     artifact = (
-        f"build-results-linux-{args.arch}"
+        f"build-results-linux-{args.arch}-1"
         if args.variant == "release"
-        else f"instrumentation-{args.variant}"
+        else f"instrumentation-{args.variant}-1"
     )
     with tempfile.TemporaryDirectory() as directory:
         subprocess.run(
