@@ -4,6 +4,7 @@ from test_context import main as test_main
 
 from test_context import argument
 
+import re
 import tempfile
 import time
 import unittest
@@ -96,6 +97,30 @@ class LinuxConsole(unittest.TestCase):
                 t.send("\x13")
                 self.wait_text(t, "Configurações")
                 self.assert_readable(t, "settings")
+            finally:
+                self.assertTrue(t.close())
+
+    def focus(self, t):
+        for line in reversed(t.screen.display):
+            match = re.search(r"Foco: ([^●│x]+?)\s{2}", line)
+            if match:
+                return match.group(1).strip()
+        return None
+
+    def test_shift_tab_moves_the_focus_back(self):
+        # The console keymap sends CSI Z for Shift+Tab, which its terminal
+        # description leaves unnamed; it once arrived as the start of a paste.
+        with HistoryMock(count=2) as server:
+            t = self.open(server)
+            try:
+                self.wait(t, lambda: self.focus(t) is not None)
+                start = self.focus(t)
+                t.send("\t")
+                self.wait(t, lambda: self.focus(t) not in (None, start))
+                t.send("\x1b[Z")
+                self.wait(t, lambda: self.focus(t) == start)
+                t.send("\x1b[Z")
+                self.wait(t, lambda: self.focus(t) not in (None, start))
             finally:
                 self.assertTrue(t.close())
 

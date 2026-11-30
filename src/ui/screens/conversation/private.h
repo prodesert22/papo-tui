@@ -46,8 +46,8 @@
 #include <time.h>
 #include <wctype.h>
 
-#define PASTE_START (KEY_MAX + 1)
-#define PASTE_END (KEY_MAX + 2)
+#define PASTE_START TEXT_PASTE_START
+#define PASTE_END TEXT_PASTE_END
 /* Server tabs take the top rows, like on the sign-in screen: one row on wide
  * screens, plus the [Canais]/[Conversa] switch on narrow ones. The frame's top
  * edge sits right below them and the content right below that edge. The focus

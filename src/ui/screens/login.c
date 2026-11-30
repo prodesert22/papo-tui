@@ -54,8 +54,8 @@
 #define RESET_BUTTON "[Redefinir senha]"
 #define CARD_HEIGHT 22
 #define MIN_COLS 44
-#define KEY_PASTE_START (KEY_MAX + 1)
-#define KEY_PASTE_END (KEY_MAX + 2)
+#define KEY_PASTE_START TEXT_PASTE_START
+#define KEY_PASTE_END TEXT_PASTE_END
 
 typedef struct {
     int x, width;

@@ -57,8 +57,12 @@ typedef struct {
     bool active, cr, truncated;
 } text_paste;
 
+/* ncurses numbers the extended keys of the terminal description (modified
+ * Page Up, Home, End and others) from KEY_MAX + 1 upwards, as many as the
+ * description has: these codes start far above them, so a key the decoder
+ * does not know never arrives as one of ours. */
 enum {
-    TEXT_PASTE_START = KEY_MAX + 1,
+    TEXT_PASTE_START = KEY_MAX + 0x1000,
     TEXT_PASTE_END,
     TEXT_SHIFT_LEFT,
     TEXT_SHIFT_RIGHT,

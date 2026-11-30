@@ -22,8 +22,8 @@
 #include <string.h>
 #include <wctype.h>
 
-#define KEY_PASTE_START (KEY_MAX + 1)
-#define KEY_PASTE_END (KEY_MAX + 2)
+#define KEY_PASTE_START TEXT_PASTE_START
+#define KEY_PASTE_END TEXT_PASTE_END
 
 enum { TAB_AREA, LIST_AREA, SELECT, EDIT, REMOVE, LIMITS, VERIFY, AREA_COUNT };
 #define ACTION_COUNT (AREA_COUNT - SELECT)

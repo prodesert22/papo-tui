@@ -101,6 +101,9 @@ void text_input_init(void)
         define_key(sequence, TEXT_CTRL_BACKSPACE);
     }
     define_key("\033[27;2;9~", KEY_BTAB);
+    /* What most terminals send for Shift+Tab, also the Linux console's keymap,
+     * whose description names another sequence and leaves this one unnamed. */
+    define_key("\033[Z", KEY_BTAB);
     const char suffix[] = "DCABHF";
     const int modifiers[] = {1, 2, 5, 6};
     const int plain_keys[] = {KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_HOME, KEY_END};
