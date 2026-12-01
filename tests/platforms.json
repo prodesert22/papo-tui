@@ -35,6 +35,9 @@
   "tests/integration/test_realtime.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
   },
+  "tests/integration/test_video_player.py": {
+    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
+  },
   "tests/integration/test_voice_conversation.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
   },

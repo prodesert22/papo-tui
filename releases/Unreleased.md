@@ -1,0 +1,1 @@
+- Fixed videos recorded with the phone held upright, or turned upside down, playing on their side in the media viewer. The rotation stored in the video file is now applied, so the video plays upright with its real proportions, as its cover in the history already did.
