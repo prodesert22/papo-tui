@@ -206,6 +206,39 @@ class WindowsToolchain(unittest.TestCase):
             self.assertIn("bison", packages)
             self.assertFalse(any("{" in name for name in packages))
 
+    def test_a_windows_checkout_names_the_same_toolchain(self):
+        """Git for Windows sets core.autocrlf, which would change the hashed files."""
+        import ci_windows
+
+        exact = [
+            line.split()[0]
+            for line in (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+            if line.endswith(" -text")
+        ]
+        self.assertTrue(exact)
+        inputs = (*ci_windows.TOOLCHAIN_INPUTS, ".gitattributes", *exact)
+        with tempfile.TemporaryDirectory() as folder:
+            origin, windows = Path(folder, "origin"), Path(folder, "windows")
+            for name in ci_windows.tracked_files():
+                if any(name == item or name.startswith(item + "/") for item in inputs):
+                    (origin / name).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(ROOT / name, origin / name)
+            identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+            identity += ["-c", "commit.gpgsign=false"]
+            for command in (
+                ["init", "--quiet", str(origin)],
+                ["-C", str(origin), "add", "."],
+                ["-C", str(origin), *identity, "commit", "--quiet", "-m", "Inputs"],
+                ["clone", "--quiet", "-c", "core.autocrlf=true", str(origin), str(windows)],
+            ):
+                subprocess.run(["git", *command], check=True)
+            for arch in ("x86_64", "aarch64"):
+                self.assertEqual(
+                    ci_windows.toolchain_tag(arch, windows), ci_windows.toolchain_tag(arch)
+                )
+            for name in exact:
+                self.assertEqual((windows / name).read_bytes(), (ROOT / name).read_bytes(), name)
+
     def test_downloads_are_pinned(self):
         lock = json.loads((ROOT / "dist/windows/toolchain.json").read_text(encoding="utf-8"))
         pinned = [lock["msys2"], *(system["python"] for system in lock["systems"].values())]
