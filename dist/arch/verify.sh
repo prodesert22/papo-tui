@@ -14,7 +14,10 @@ sudo cp /etc/resolv.conf "$root/etc/resolv.conf"
 sudo cp "$package" "$root/tmp/papo.pkg.tar.zst"
 sudo mount --bind /dev "$root/dev"
 sudo mount -t proc proc "$root/proc"
-trap 'sudo umount "$root/proc"; sudo umount "$root/dev"' EXIT HUP INT TERM
+# pacman-key leaves gpg-agent running in the chroot with /dev open: stop it, and detach the
+# mounts lazily so a process still closing cannot fail the check after it passed.
+trap 'sudo chroot "$root" gpgconf --homedir /etc/pacman.d/gnupg --kill all || true
+sudo umount --lazy "$root/proc"; sudo umount --lazy "$root/dev"' EXIT HUP INT TERM
 # pacman cannot find the mount points of a chroot to check the free space.
 sudo sed -i 's/^CheckSpace/#CheckSpace/' "$root/etc/pacman.conf"
 sudo chroot "$root" pacman-key --init
