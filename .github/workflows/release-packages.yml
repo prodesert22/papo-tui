@@ -119,9 +119,9 @@ jobs:
           path: |
             ~/.local/share/flatpak
             build/release-tasks/flatpak/source/.flatpak-builder/downloads
-          key: flatpak-${{ matrix.arch }}-26.08-${{ hashFiles('dist/dependencies.json', 'dist/flatpak/build-dependencies.json', 'dist/resources.json') }}
+          key: flatpak-v2-${{ matrix.arch }}-26.08-${{ hashFiles('dist/dependencies.json', 'dist/flatpak/build-dependencies.json', 'dist/resources.json') }}
           restore-keys: |
-            flatpak-${{ matrix.arch }}-26.08-
+            flatpak-v2-${{ matrix.arch }}-26.08-
       - name: Build, test and package Linux targets concurrently
         id: release-build
         run: |
@@ -135,8 +135,24 @@ jobs:
             build/release-tasks/*/source/build/resources
             build/release-tasks/*/source/build/release-deps
           key: ${{ steps.release-cache.outputs.cache-primary-key }}
+      # Flatpak downloads while it builds, so only a finished target holds every source. A cache
+      # saved earlier would stay incomplete: an exact match is never saved again. The report
+      # tells it also for older tags, whose dist/ci_linux.py runs here.
+      - name: Check that the Flatpak target finished
+        id: flatpak-result
+        if: always() && !cancelled()
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'PYTHON'
+          import json
+          from pathlib import Path
+
+          report = Path("build/release-tasks/logs/timings.json")
+          targets = json.loads(report.read_text()) if report.is_file() else []
+          finished = any(t["target"] == "flatpak" and t["exit_code"] == 0 for t in targets)
+          print(f"complete={str(finished).lower()}")
+          PYTHON
       - uses: actions/cache/save@v4
-        if: always() && !cancelled() && steps.flatpak-cache.outcome == 'success' && steps.flatpak-cache.outputs.cache-hit != 'true' && steps.release-build.outputs.flatpak-sdk-ready == 'true'
+        if: always() && !cancelled() && steps.flatpak-cache.outcome == 'success' && steps.flatpak-cache.outputs.cache-hit != 'true' && steps.flatpak-result.outputs.complete == 'true'
         with:
           path: |
             ~/.local/share/flatpak
