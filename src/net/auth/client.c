@@ -392,6 +392,8 @@ bool auth_renewing(const auth_client *client)
 
 const char *auth_message(const auth_client *client)
 {
+    if (client->refresh_requested && auth_has_session(client))
+        return _("Renovando sua sessão…"); /* Accepted: it starts when the queue is free. */
     switch (client->state) {
     case AUTH_SERVER:
         return _("Consultando a instância…");

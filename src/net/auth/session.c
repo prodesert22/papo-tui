@@ -37,6 +37,7 @@ char *auth_internal_cookie_snapshot(auth_client *client)
 
 static bool begin_refresh(auth_client *client)
 {
+    client->refresh_requested = false; /* Whoever starts it, one renewal is enough. */
     auth_internal_erase_free(&client->refresh_cookie);
     client->refresh_cookie = auth_internal_cookie_snapshot(client);
     if (!client->refresh_cookie) {
@@ -69,6 +70,20 @@ bool auth_refresh(auth_client *client)
     if (state == WS_QUEUED || state == WS_CONNECTING)
         ws_abort(client->websocket);
     return begin_refresh(client);
+}
+
+bool auth_can_request_refresh(const auth_client *client)
+{
+    return auth_has_session(client) && !client->refresh_requested && !auth_renewing(client);
+}
+
+bool auth_request_refresh(auth_client *client)
+{
+    if (!auth_can_request_refresh(client))
+        return false;
+    client->refresh_requested = true;
+    auth_refresh(client);
+    return true;
 }
 
 bool auth_internal_recover_session(auth_client *client)

@@ -48,6 +48,12 @@ void auth_poll(auth_client *client)
             }
         }
     }
+    if (client->refresh_requested) {
+        if (auth_has_session(client))
+            auth_refresh(client); /* Clears the request when it starts. */
+        else
+            client->refresh_requested = false;
+    }
     if (client->state == AUTH_READY && client->authenticated && !client->queued &&
         !client->attached) {
         uint64_t now;
