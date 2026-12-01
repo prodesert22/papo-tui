@@ -3,6 +3,7 @@
 from test_context import main as test_main
 
 import importlib.util
+import itertools
 from pathlib import Path
 import socket
 import sys
@@ -14,6 +15,7 @@ from unittest.mock import Mock, patch
 import pyte
 
 import terminal_support
+import test_context
 
 
 def load_backend():
@@ -106,6 +108,29 @@ class WindowsTerminalLifecycle(unittest.TestCase):
         ):
             terminal.close()
         terminal.configuration.cleanup.assert_called_once()
+
+
+class WindowsTerminalResize(unittest.TestCase):
+    def resize(self, framed, alive=True):
+        """Resize while the bottom border shows framed() times; returns the waits counted."""
+        terminal = backend.WindowsTerminal.__new__(backend.WindowsTerminal)
+        terminal.screen = pyte.Screen(80, 24)
+        terminal.child = SimpleNamespace(setwinsize=Mock(), isalive=Mock(return_value=alive))
+        terminal.read = Mock()
+        terminal.framed = Mock(side_effect=framed)
+        clock = itertools.count()
+        with (
+            patch.object(backend.time, "monotonic", lambda: next(clock)),
+            patch.object(test_context, "silent_timeouts", []) as counted,
+        ):
+            terminal.resize(30, 100)
+        terminal.child.setwinsize.assert_called_once_with(30, 100)
+        return counted
+
+    def test_only_a_resize_that_runs_out_of_time_is_counted(self):
+        self.assertEqual(self.resize(itertools.repeat(False)), ["resize"])
+        self.assertEqual(self.resize(iter([False, False, True])), [])
+        self.assertEqual(self.resize(itertools.repeat(False), alive=False), [])
 
 
 class WindowsTerminalReads(unittest.TestCase):

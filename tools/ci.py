@@ -167,7 +167,7 @@ def build_image(tag, arch, root=ROOT):
     )
 
 
-def ensure_image(arch, root=ROOT, refresh=False):
+def ensure_image(arch, root=ROOT, refresh=False, build=True):
     """The published image when there is one, else a local build of the same inputs.
 
     A local build has the same tools but not the same bytes as the image GitHub runs, so a
@@ -186,6 +186,8 @@ def ensure_image(arch, root=ROOT, refresh=False):
     if local:
         print(f"Using the local {tag}: it could not be pulled, or is not published", flush=True)
         return tag
+    if not build:
+        raise SystemExit(f"{tag} is neither published nor local, and is not built here")
     build_image(tag, arch, root)
     return tag
 
@@ -589,6 +591,13 @@ def compare(args):
         raise SystemExit(1)
 
 
+def positive(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least one")
+    return number
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -632,6 +641,24 @@ def main():
     )
     script.add_argument("script", help="path of the script in the checkout")
 
+    def measured(name, help):
+        sub = with_arch(commands.add_parser(name, help=help))
+        sub.add_argument("--runs", type=positive, required=True)
+        sub.add_argument(
+            "--ref", help="measure this commit instead of the checkout with its uncommitted files"
+        )
+        return sub
+
+    linux = [name for name in JOBS if name.startswith("linux-")]
+    series = measured("stability", "repeat a whole Linux job and record every case of every run")
+    series.add_argument("job", choices=linux)
+    series.add_argument("--name", help="name of the series; the same name continues it")
+
+    many = measured("stress", "run one scenario many times, many at once, on a job's four CPUs")
+    many.add_argument("case", help="exact CTest scenario identifier")
+    many.add_argument("--copies", type=positive, default=64, help="runs at the same time")
+    many.add_argument("--job", choices=linux, default="linux-release", help="the build to use")
+
     check = with_arch(commands.add_parser("compare", help="compare tools with a GitHub run"))
     check.add_argument("run", help="GitHub run id")
     check.add_argument(
@@ -668,6 +695,10 @@ def main():
         inside(args)
     elif args.command == "shell":
         shell(args)
+    elif args.command in ("stability", "stress"):
+        import ci_stability
+
+        getattr(ci_stability, args.command)(args)
     elif args.command == "exec":
         import ci_windows
 

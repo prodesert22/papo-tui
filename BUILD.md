@@ -578,6 +578,73 @@ CI sets `PAPO_TEST_REQUIRED=1`: an ignored case fails unless its exact ID and
 reason are declared for that platform in `tests/platforms.json`. Ad hoc local
 runs still report capability skips explicitly.
 
+### Measure unstable tests
+
+One green run says little about a test that fails once in a hundred. Two
+commands measure that on Linux, in the CI image and with a job's 4 CPUs and
+16 GB:
+
+```sh
+python3 tools/ci.py stability linux-release --runs 20
+python3 tools/ci.py stress 'session-terminal/SessionTerminal.test_refresh_revocation_returns_editable_login' --copies 64 --runs 300
+```
+
+`stability` repeats a whole job. `stress` repeats one scenario, `--copies` at a
+time, which shows races that need a busy machine; `--copies 1` runs it alone. It
+refuses several copies of a scenario that CTest never runs beside others that
+share its resources. Each run keeps the scenario's own time limit.
+
+Both test a frozen copy of the checkout, including uncommitted files, so you can
+go on editing while they run. Nothing is committed: the copy is identified by
+its commit and a hash of its files, and is refused if it changed later. `--ref`
+measures a commit instead, even one older than these commands, when its
+toolchain image is published or local. Neither command builds an image, and
+both stop when less than 20 GiB of disk are free.
+
+Neither command retries anything:
+
+- A series counts an attempt as **clean** only when every case the build
+  registers ran exactly once and passed, or skipped itself as it declares. A
+  failed, missing, repeated, unexpected or never started case, a process killed
+  for lack of memory or unreadable results make it **failed**.
+- An attempt that does not finish is **interrupted**. Its cases prove nothing,
+  and it ends a streak of clean runs, so stopping a run that is going badly does
+  not hide it.
+- An attempt that Docker could not start is **not-started**. It is recorded but
+  does not count.
+- An interrupted or not-started attempt stops the series. The same command
+  continues it, up to `--runs` clean or failed attempts in total. A series
+  refuses to continue with another source, toolchain, kernel or CPU layout;
+  `--name` starts another one.
+- `clean_rate_lower_bound_95` appears only when no attempt of the series failed
+  or was interrupted. After a failure, fix its cause and start a new series:
+  repeating the same revision until enough runs in a row are clean is retrying
+  until it passes. The bound also assumes independent runs under the same
+  conditions, so keep the machine free of other work. 60 clean runs support
+  "at least 95% of full runs are clean" with 95% confidence. They do not prove
+  that no rare failure is left, and say nothing about Windows.
+
+Before and after each run, the results and CTest's recorded durations are moved
+out of the build tree. With those durations, CTest starts the slowest tests
+first. A build tree that is used again, as `tools/ci.py run` does, therefore
+runs its tests in another order than the fresh checkout of a GitHub runner.
+
+Results are under `build/stability`. A series in `series/<name>` holds
+`attempts.jsonl` (every attempt), `cases.jsonl` (every case of every attempt,
+with its source, toolchain, layout and load), `summary.json`, and the logs, JUnit
+results and diagnostics of each attempt in `runs`. A stress run in
+`stress/<time>-<source>-<case>` holds `results.jsonl`, `summary.json` and each
+run's output and reports. The frozen copies and their build trees are in
+`sources`. Nothing is deleted automatically.
+
+`silent_timeouts` counts waits of the test harness that ran out without failing
+their test: `startup`, when the program wrote nothing, and `resize`, when it did
+not redraw at the new size. The test then went on with a screen that was not
+ready, so look there first when it fails later. Each case's `result.json` lists
+its own. Zero `startup` timeouts do not prove that tests wait for the first
+screen: ncurses sets the terminal up before anything is drawn, and that output
+already ends the wait.
+
 ### Voice call diagnostics
 
 To diagnose a voice call against a real instance, set `PAPO_VOICE_DIAGNOSTICS`

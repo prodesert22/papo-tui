@@ -171,14 +171,18 @@ class WindowsTerminal:
         return list(self._copies)
 
     def resize(self, rows, cols):
+        from test_context import silent_timeouts
+
         self.screen.resize(lines=rows, columns=cols)
         self.child.setwinsize(rows, cols)
         # ConPTY hands the new size to the program as a console event, and the program redraws
         # after this returns; a click meanwhile lands on the old layout. The frame's bottom
         # border on the new last row, at the new width, shows the redraw.
         deadline = time.monotonic() + 3
-        while time.monotonic() < deadline and not self.framed(cols):
+        while not (framed := self.framed(cols)) and time.monotonic() < deadline:
             self.read(0.05)
+        if not framed and self.child.isalive():
+            silent_timeouts.append("resize")
 
     def framed(self, cols):
         last = self.screen.display[-1].rstrip()

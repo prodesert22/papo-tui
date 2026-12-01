@@ -1,16 +1,18 @@
 """Terminal observer regression tests run identically on POSIX and ConPTY hosts."""
 
+import itertools
 import os
 import socket
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from test_context import main as test_main
 import terminal_support
 from terminal_support import ObservedScreen, PosixTerminal, TerminalStream
 
 POSIX_READS = "POSIX pseudo-terminal reads; test_terminal_windows.py covers the ConPTY ones"
+POSIX_RESIZE = "POSIX resize signal; test_terminal_windows.py covers the ConPTY resize"
 
 
 class TerminalStreamTests(unittest.TestCase):
@@ -81,6 +83,30 @@ class PosixTerminalReads(unittest.TestCase):
         terminal.screen = ObservedScreen(40, 2)
         terminal.stream = TerminalStream(terminal.screen)
         return terminal, sender
+
+    @unittest.skipIf(os.name == "nt", POSIX_RESIZE)
+    def test_only_a_resize_that_runs_out_of_time_is_counted(self):
+        """The count must not change what the harness does, nor blame a resize that worked."""
+
+        def resize(output=b"", alive=True, seconds=1.0):
+            terminal, _ = self.terminal()
+            terminal.slave = -1
+            terminal.process = Mock(**{"poll.return_value": None if alive else 0})
+            clock = itertools.count(step=seconds)
+            terminal.read = lambda *_: terminal.output.extend(output)
+            with (
+                patch.object(terminal_support.fcntl, "ioctl"),
+                patch.object(terminal_support.time, "monotonic", lambda: next(clock)),
+                patch.object(terminal_support, "silent_timeouts", []) as counted,
+            ):
+                terminal.resize(5, 60)
+            return counted
+
+        self.assertEqual(resize(), ["resize"])
+        self.assertEqual(resize(output=b"\x1b[2J"), [])
+        self.assertEqual(resize(alive=False), [])
+        # Deferred reads return at once: there was no wait to run out.
+        self.assertEqual(resize(seconds=0.001), [])
 
     @unittest.skipIf(os.name == "nt", POSIX_READS)
     def test_a_redraw_that_arrives_in_pieces_is_read_whole(self):

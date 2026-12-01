@@ -217,7 +217,8 @@
       "windows": {
         "PosixTerminalReads.test_a_redraw_that_arrives_in_pieces_is_read_whole": "POSIX pseudo-terminal reads; test_terminal_windows.py covers the ConPTY ones",
         "PosixTerminalReads.test_output_that_never_pauses_extends_a_read_by_a_limited_time": "POSIX pseudo-terminal reads; test_terminal_windows.py covers the ConPTY ones",
-        "PosixTerminalReads.test_a_read_without_output_lasts_only_its_time": "POSIX pseudo-terminal reads; test_terminal_windows.py covers the ConPTY ones"
+        "PosixTerminalReads.test_a_read_without_output_lasts_only_its_time": "POSIX pseudo-terminal reads; test_terminal_windows.py covers the ConPTY ones",
+        "PosixTerminalReads.test_only_a_resize_that_runs_out_of_time_is_counted": "POSIX resize signal; test_terminal_windows.py covers the ConPTY resize"
       }
     }
   }

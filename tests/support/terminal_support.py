@@ -1,6 +1,6 @@
 """Isolated POSIX/ConPTY transport and terminal protocol observers."""
 
-from test_context import argument, terminals
+from test_context import argument, silent_timeouts, terminals
 import os
 
 if os.name != "nt":
@@ -385,6 +385,8 @@ class PosixTerminal:
         deadline = time.monotonic() + 5
         while not self.output and self.process.poll() is None and time.monotonic() < deadline:
             self.read(0.03)
+        if not self.output and self.process.poll() is None:
+            silent_timeouts.append("startup")
 
     def read(self, seconds=0.1):
         """Show the screen what the program writes for seconds, then until its output pauses."""
@@ -446,6 +448,9 @@ class PosixTerminal:
             self.read(0.03)
             if time.monotonic() - began < 0.01:
                 break  # Reads are deferred, as the synchronization scenarios do: no way to wait.
+        else:
+            if changed and not CLEARED.search(self.output, sent) and self.process.poll() is None:
+                silent_timeouts.append("resize")
 
     def copies(self):
         """Texts the program copied, oldest first: here, its OSC 52 sequences."""

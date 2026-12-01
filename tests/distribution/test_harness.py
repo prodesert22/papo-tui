@@ -169,6 +169,29 @@ class HarnessTests(unittest.TestCase):
                 )
                 self.assertFalse(report["success"])
 
+    def test_runner_reports_silent_timeouts_without_failing_the_case(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            script = directory / "fixture.py"
+            script.write_text(
+                "import unittest\nimport test_context\n"
+                "class Cases(unittest.TestCase):\n"
+                "    def test_waited(self): test_context.silent_timeouts.append('resize')\n",
+                encoding="utf-8",
+            )
+            command = [sys.executable, str(ROOT / "tests/support/run_case.py")]
+            command += ["--script", str(script), "--case", "Cases.test_waited", "--"]
+            env = dict(os.environ, PAPO_TEST_REPORTS=str(directory / "results"))
+            result = subprocess.run(command, env=env, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(
+                (directory / "results/fixture.Cases.test_waited/result.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertTrue(report["success"])
+            self.assertEqual(report["silent_timeouts"], ["resize"])
+
     def test_runner_preserves_explicit_skip_and_already_closed_terminal(self):
         with tempfile.TemporaryDirectory() as folder:
             script = Path(folder, "fixture.py")
