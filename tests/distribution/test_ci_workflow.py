@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from ruamel.yaml import YAML
 
@@ -113,6 +114,35 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn("--stage build", build["run"])
                 self.assertIn("tools/ci.py run", test["run"])
                 self.assertIn("--stage test", test["run"])
+
+    def test_release_tests_use_only_the_containers_cpus_and_packaging_can_skip_them(self):
+        """The container sees the host's CPUs, so the default would start more tests than it has.
+
+        release-packages.yml edits this line of the script and stops when it cannot.
+        """
+        script = (ROOT / "dist/linux-release.sh").read_text(encoding="utf-8")
+        self.assertIn('--test-jobs "$jobs" --jobs "$jobs" || status=$?\n', script)
+        path = ROOT / ".github/workflows/release-packages.yml"
+        data = YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+        step = next(
+            step
+            for step in data["jobs"]["linux"]["steps"]
+            if step.get("name") == "Package without running the suite again"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            copies = [
+                Path(folder, "build/release-tasks", target, "source/dist/linux-release.sh")
+                for target in ("ubuntu", "debian", "fedora")
+            ]
+            for copy in copies:
+                copy.parent.mkdir(parents=True)
+                copy.write_text(script, encoding="utf-8")
+            subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=folder, check=True)
+            for copy in copies:
+                edited = copy.read_text(encoding="utf-8")
+                self.assertIn(
+                    '--test-jobs "$jobs" --jobs "$jobs" --build-only || status=$?\n', edited
+                )
 
     def test_tests_never_restore_compiled_dependencies_from_a_cache(self):
         """Dependencies come with the toolchain; a cache would bring another runner's build."""
