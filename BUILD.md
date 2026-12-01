@@ -337,6 +337,12 @@ published yet, the first run builds the image from your checkout instead, which
 takes about 40 minutes. CI publishes the new image when the change is pushed,
 and pulling it then gives you the same bytes.
 
+Once an image was pulled or pushed, its id is recorded in
+`build/toolchain/images.json`, and later runs use it without asking the
+registry while the local image is still that one. An image that was only built
+locally is not recorded, so every run still looks for the published one.
+`--refresh` asks the registry anyway.
+
 Each job runs as your user and, as on a GitHub runner, gets 4 CPUs and 16 GB
 of memory. `--fast` lifts those limits so iteration uses every CPU; use a run
 without it before pushing, because tests that depend on timing are checked

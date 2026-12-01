@@ -36,6 +36,8 @@ IMAGE_INPUTS = (
     "tests/fixtures/resources.json",
     "requirements/ci-linux-py313.txt",
 )
+# Which local images are known to be the published ones; see confirmed_images().
+CONFIRMED = "build/toolchain/images.json"
 WORKSPACE = "/workspace"
 PREFIX = "/opt/papo/deps"
 # The job's environment is defined here, not in the workflow, so both callers share it.
@@ -103,14 +105,46 @@ def quiet(command):
     return subprocess.run(command, capture_output=True, text=True)
 
 
-def image_identity(tag):
-    """The registry digest when the image was pulled or pushed; otherwise its local id."""
+def inspect_image(tag):
+    """The id and registry digests of the local image, or None for both when there is none."""
     result = quiet(["docker", "image", "inspect", "--format", "{{json .RepoDigests}} {{.Id}}", tag])
     if result.returncode:
-        return None
+        return None, None
     digests, identifier = result.stdout.strip().rsplit(" ", 1)
-    published = [item for item in json.loads(digests) if item.startswith(REGISTRY + "@")]
-    return published[0].split("@", 1)[1] if published else "local:" + identifier
+    return identifier, json.loads(digests)
+
+
+def confirmed_images():
+    """The id each tag had when this checkout pulled or pushed it.
+
+    Docker cannot tell it later: with its containerd image store, an image that was only built
+    here has a registry digest too.
+    """
+    try:
+        return json.loads((ROOT / CONFIRMED).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def confirm_image(tag):
+    images = {**confirmed_images(), tag: inspect_image(tag)[0]}
+    path = ROOT / CONFIRMED
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Commands may run at the same time: each replaces the file whole.
+    temporary = path.with_name(f"{path.name}.{os.getpid()}")
+    temporary.write_text(json.dumps(images, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def image_identity(tag):
+    """The registry digest of an image confirmed to be the published one; else its local id."""
+    identifier, digests = inspect_image(tag)
+    if identifier is None:
+        return None
+    published = [item for item in digests if item.startswith(REGISTRY + "@")]
+    if published and confirmed_images().get(tag) == identifier:
+        return published[0].split("@", 1)[1]
+    return "local:" + identifier
 
 
 def build_image(tag, arch, root=ROOT):
@@ -133,21 +167,24 @@ def build_image(tag, arch, root=ROOT):
     )
 
 
-def ensure_image(arch, root=ROOT, pull=True):
+def ensure_image(arch, root=ROOT, refresh=False):
     """The published image when there is one, else a local build of the same inputs.
 
     A local build has the same tools but not the same bytes as the image GitHub runs, so a
-    published tag replaces it; without the registry, the local image is used as it is.
+    published tag replaces it; without the registry, the local image is used as it is. An
+    image already confirmed to be the published one needs no registry, unless refresh is set.
     """
     tag = image_tag(arch, root)
-    local = image_identity(tag)
-    if pull:
-        command = ["docker", "pull", "--quiet", "--platform", PLATFORMS[arch], tag]
-        result = quiet(command) if local else subprocess.run(command)
-        if result.returncode == 0:
-            return tag
+    local = inspect_image(tag)[0]
+    if local and not refresh and confirmed_images().get(tag) == local:
+        return tag
+    command = ["docker", "pull", "--quiet", "--platform", PLATFORMS[arch], tag]
+    result = quiet(command) if local else subprocess.run(command)
+    if result.returncode == 0:
+        confirm_image(tag)
+        return tag
     if local:
-        print(f"Using the local build of {tag}; it is not published yet", flush=True)
+        print(f"Using the local {tag}: it could not be pulled, or is not published", flush=True)
         return tag
     build_image(tag, arch, root)
     return tag
@@ -162,6 +199,7 @@ def publish_image(arch, root=ROOT):
     if not image_identity(tag):
         build_image(tag, arch, root)
     subprocess.run(["docker", "push", tag], check=True)
+    confirm_image(tag)
     return tag
 
 
@@ -283,7 +321,7 @@ def run_jobs(args):
         for job, code, seconds in results:
             print(f"{'passed' if code == 0 else 'FAILED':7}  {job}  {seconds:.0f}s", flush=True)
         raise SystemExit(1 if results[0][1] else 0)
-    tag = ensure_image(args.arch, source)
+    tag = ensure_image(args.arch, source, args.refresh)
     identity = image_identity(tag)
     print(f"Toolchain {tag} ({identity})", flush=True)
     if args.fresh:
@@ -563,6 +601,8 @@ def main():
     image.add_argument("--push", action="store_true", help="publish the tag when it is missing")
     image.add_argument("--print", action="store_true", help="only print the tag")
     image.add_argument("--windows", action="store_true", help="the Windows toolchain archive")
+    refresh = "ask the registry for the Linux image even when it was already pulled or pushed"
+    image.add_argument("--refresh", action="store_true", help=refresh)
 
     run = with_arch(
         commands.add_parser(
@@ -577,6 +617,7 @@ def main():
     run.add_argument("--full", action="store_true", help="the scheduled, fully instrumented run")
     run.add_argument("--committed", action="store_true", help="test a clean clone of HEAD")
     run.add_argument("--fresh", action="store_true", help="discard the previous build tree")
+    run.add_argument("--refresh", action="store_true", help=refresh)
 
     job = with_arch(commands.add_parser("inside"))
     job.add_argument("job", choices=sorted(JOBS))
@@ -620,7 +661,7 @@ def main():
         elif args.push:
             publish_image(args.arch)
         else:
-            print(ensure_image(args.arch))
+            print(ensure_image(args.arch, refresh=args.refresh))
     elif args.command == "run":
         run_jobs(args)
     elif args.command == "inside":
