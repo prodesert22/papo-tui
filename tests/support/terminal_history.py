@@ -2,7 +2,7 @@
 
 import time
 import unittest
-from terminal_support import Terminal, ObservedScreen
+from terminal_support import Terminal, ObservedScreen, wait_for_screen
 from wcwidth import wcswidth
 
 
@@ -78,6 +78,21 @@ class HistoryTerminal(unittest.TestCase):
         t.send("\x1bOB\n")  # tabs -> first channel -> history
         self.wait(t, "Conversar em #geral")
         return t
+
+    def wait_emoji_button(self, terminal):
+        """Wait for the composer's emoji button to show its picture.
+
+        Until a worker has made it, a "·" stands in its place. The picture redraws the history
+        when it is ready, long after everything else on a busy machine, so a test that needs
+        the screen to stay as it is must wait for it first.
+        """
+
+        def shown():
+            row = next((line for line in terminal.screen.display if "📎" in line), "")
+            button = row.partition("📎")[2].strip(" x│")
+            return bool(button) and "·" not in button
+
+        wait_for_screen(terminal, shown, "The emoji button has no picture", seconds=8)
 
     def click_text(self, terminal, text):
         for row, line in enumerate(terminal.screen.display):

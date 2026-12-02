@@ -1326,7 +1326,7 @@ class R8Terminal(support.R8Terminal):
             t.close()
             # DMs are listed after the channels; the restart still waits for
             # the last conversation instead of opening the first channel.
-            restarted = self.login(server, environment=environment)
+            restarted = self.login(server, opened="DMs", environment=environment)
             self.wait(restarted, "DM com Bia · Histórico")
             self.wait(restarted, "Mensagem direta")
             self.assertNotIn("# geral · Histórico", "\n".join(restarted.screen.display))
@@ -1354,7 +1354,7 @@ class R8Terminal(support.R8Terminal):
                     break
             self.assertTrue(path.exists())
             before = sum("/messages" in r[1] for r in server.requests)
-            restarted = self.login(server, environment=environment)
+            restarted = self.login(server, opened="DMs", environment=environment)
             restarted.read(0.3)
             # Neither tab carries a dot: Canais would show it in column 10 and
             # DMs, right after a Canais tab without one, in column 17.
