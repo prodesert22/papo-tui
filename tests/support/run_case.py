@@ -214,6 +214,9 @@ def main():
         skipped = False
         record = {"case": identifier, "seconds": time.monotonic() - started, "success": False}
     faulthandler.cancel_dump_traceback_later()
+    from test_context import silent_timeouts
+
+    record["silent_timeouts"] = silent_timeouts
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "result.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
     if not successful:

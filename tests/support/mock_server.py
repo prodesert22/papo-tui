@@ -35,6 +35,19 @@ class ChunkedBody:
         self.sent = 0
 
 
+class HeldAnswer:
+    """An answer MockServer.hold() keeps back, so a test decides what comes before it."""
+
+    def __init__(self, method, suffix, seconds):
+        self.method, self.suffix, self.seconds = method, suffix, seconds
+        # Set once the server has handled the request and only its answer is missing.
+        self.reached = threading.Event()
+        self.released = threading.Event()
+
+    def release(self):
+        self.released.set()
+
+
 class FixtureHTTPServer(ThreadingHTTPServer):
     """Propagate handler failures and bound shutdown, including active WS peers."""
 
@@ -119,6 +132,8 @@ class MockServer:
         self.websocket_hook = None  # Optional controlled realtime fixture.
         self.message_hook = None
         self.stopping = threading.Event()
+        self.holds = []  # Every HeldAnswer, whether its request came or not.
+        self.holds_guard = threading.Lock()
         self.client_cleanup = ExitStack()
         outer = self
 
@@ -151,6 +166,7 @@ class MockServer:
                 content_type=None,
                 location=None,
             ):
+                outer.wait_for_release(self.command, self.path)
                 if isinstance(body, ChunkedBody):
                     if body.hold is not None:
                         body.hold.wait(15)
@@ -744,11 +760,50 @@ class MockServer:
         self.thread.start()
         return self
 
+    def hold(self, method, suffix, seconds=15):
+        """Keep back the next answer to this method and path ending, query excluded.
+
+        Other answers are sent as usual. Wait for ``reached`` on what it returns, then call
+        ``release()``. A test that does neither in time fails instead of going on as if the
+        answer had only been slow.
+        """
+        held = HeldAnswer(method, suffix, seconds)
+        with self.holds_guard:
+            self.holds.append(held)
+        return held
+
+    def wait_for_release(self, method, path):
+        path = path.partition("?")[0]
+        with self.holds_guard:
+            held = next(
+                (
+                    item
+                    for item in self.holds
+                    if not item.reached.is_set()
+                    and item.method == method
+                    and path.endswith(item.suffix)
+                ),
+                None,
+            )
+            if held is None:
+                return
+            held.reached.set()
+        if not held.released.wait(held.seconds):
+            raise AssertionError(f"{method} {path} was held for {held.seconds} s and not released")
+
+    def release_answers(self):
+        """Let every held answer go, and hold none from now on."""
+        with self.holds_guard:
+            for held in self.holds:
+                held.release()
+            self.holds.clear()
+
     def power_off(self):
         """Stop listening and drop every connection, like a stopped backend:
         new connections are refused until power_on."""
         if hasattr(self, "disconnect"):
             self.disconnect()
+        self.release_answers()
         self.server.shutdown()
         self.server.finish_handlers()
         self.server.server_close()
@@ -773,6 +828,7 @@ class MockServer:
             self.client_cleanup.close()
         finally:
             self.stopping.set()
+            self.release_answers()
             self.server.shutdown()
             try:
                 self.server.finish_handlers()

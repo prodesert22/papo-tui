@@ -35,6 +35,44 @@ class BuildOrchestration(unittest.TestCase):
         self.assertEqual(ci_build.shard_names(["b", "a"], 1, 4), ["a"])
         self.assertEqual(ci_build.shard_names(["b", "a"], 4, 4), [])
 
+    def test_source_archives_compressed_by_different_distributions_assemble_once(self):
+        import gzip
+        import zlib
+        from assemble import assemble
+
+        tar = b"papo-tui-1.0.0/README.md\0" * 4096
+
+        def deflate(level, data=tar):
+            compressor = zlib.compressobj(level, zlib.DEFLATED, 31)
+            return compressor.compress(data) + compressor.flush()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, level in (("ubuntu", 9), ("fedora", 1)):
+                (root / name).mkdir()
+                (root / name / "papo-tui-1.0.0-source.tar.gz").write_bytes(deflate(level))
+            self.assertNotEqual(
+                (root / "ubuntu/papo-tui-1.0.0-source.tar.gz").read_bytes(),
+                (root / "fedora/papo-tui-1.0.0-source.tar.gz").read_bytes(),
+            )
+            assemble(root / "ubuntu", root / "out")
+            assemble(root / "fedora", root / "out")
+            self.assertEqual(
+                gzip.decompress((root / "out/papo-tui-1.0.0-source.tar.gz").read_bytes()), tar
+            )
+            # Another tar, or another kind of asset, is still a collision.
+            (root / "debian").mkdir()
+            (root / "debian/papo-tui-1.0.0-source.tar.gz").write_bytes(deflate(9, tar + b"x"))
+            with self.assertRaises(RuntimeError):
+                assemble(root / "debian", root / "out")
+            (root / "a").mkdir()
+            (root / "b").mkdir()
+            (root / "a/papo-tui-1.0.0-linux-x86_64.tar.gz").write_bytes(deflate(9))
+            (root / "b/papo-tui-1.0.0-linux-x86_64.tar.gz").write_bytes(deflate(1))
+            assemble(root / "a", root / "out")
+            with self.assertRaises(RuntimeError):
+                assemble(root / "b", root / "out")
+
     def test_part_is_written_k_of_n(self):
         self.assertEqual(ci_build.shard_spec("3/6"), (3, 6))
         for value in ("0/6", "7/6", "3", "3/0", "a/b", "1/2/3"):

@@ -7,6 +7,17 @@ full details are available in `releases/`.
 
 Upcoming changes are recorded in [Unreleased](releases/Unreleased.md).
 
+## [1.0.1]
+
+### Fixed
+
+- Videos recorded with the phone held upright, or upside down, playing on
+  their side in the media viewer.
+- **[Renovar]** on the account screen disappearing, and ignoring clicks, while
+  the program was reading data in the background.
+
+See the [full 1.0.1 release notes](releases/v1.0.1.md).
+
 ## [1.0.0]
 
 ### Added

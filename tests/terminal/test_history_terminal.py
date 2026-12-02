@@ -160,6 +160,7 @@ class HistoryTerminal(support.HistoryTerminal):
                 # Author metadata can arrive after the page. Finish that
                 # asynchronous paint before observing navigation-only changes.
                 self.wait(terminal, "Apelido")
+                self.wait_emoji_button(terminal)
                 deadline = time.monotonic() + 5
                 stable_since = time.monotonic()
                 previous = tuple(terminal.screen.display)
@@ -700,6 +701,7 @@ class HistoryTerminal(support.HistoryTerminal):
             try:
                 self.wait(t, "SPIR-V")
                 self.wait(t, "FIM")
+                self.wait_emoji_button(t)
                 # Opening the conversation repaints it a few times; let it settle.
                 deadline, seen, quiet = time.monotonic() + 8, -1, time.monotonic()
                 while time.monotonic() - quiet < 0.5 and time.monotonic() < deadline:

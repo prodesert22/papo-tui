@@ -442,6 +442,28 @@ if(BUILD_TESTING)
         ${FFMPEG_CLI}
         LABELS
         media)
+    add_executable(video-player-test tests/unit/test_video_player.c)
+    target_include_directories(video-player-test PRIVATE src)
+    target_link_libraries(video-player-test PRIVATE PkgConfig::GMODULE PkgConfig::NCURSES)
+    target_compile_options(video-player-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(PAPO_SANITIZERS)
+        target_compile_options(video-player-test PRIVATE -fsanitize=address,undefined
+                                                         -fno-omit-frame-pointer)
+        target_link_options(video-player-test PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_dependencies(video-player-test papo_video_player)
+    papo_add_test(
+        NAME
+        video-player-rotation
+        COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_video_player.py
+        $<TARGET_FILE:video-player-test>
+        $<TARGET_FILE:papo_video_player>
+        ${FFMPEG_CLI}
+        LABELS
+        media)
+    papo_set_tests_properties(video-player-rotation PROPERTIES TIMEOUT 120)
     add_executable(image-buffer-test tests/unit/test_image_buffer.c)
     target_include_directories(image-buffer-test PRIVATE src)
     target_link_libraries(image-buffer-test PRIVATE PkgConfig::GMODULE PkgConfig::NCURSES)

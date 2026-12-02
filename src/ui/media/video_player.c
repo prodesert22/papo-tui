@@ -14,10 +14,17 @@
 #include <unistd.h>
 #endif
 
+/* Phones record a video held upright as sideways pixels plus a display rotation.
+ * libmpv's software renderer draws the pixels as decoded and ignores that
+ * rotation, or aborts on it in some releases, so mpv is told never to rotate
+ * and the rotation of the file is applied here: the size is given upright, and
+ * frames are rendered as stored and turned into place. */
 typedef struct {
     mpv_handle *handle;
     mpv_render_context *render;
     video_info info;
+    int turn;                          /* Clockwise degrees to show upright: 0, 90, 180 or 270. */
+    int display_width, display_height; /* The size mpv reports, as stored. */
     double volume_target;
     unsigned char *rgba;
     size_t rgba_capacity;
@@ -35,7 +42,8 @@ enum {
     PROP_SPEED,
     PROP_LOOP,
     PROP_ENDED,
-    PROP_DECODER
+    PROP_DECODER,
+    PROP_ROTATION
 };
 /* Optional developer diagnostics: PAPO_VIDEO_DIAGNOSTICS names a private file
  * that receives how each video was asked to be decoded and what decodes it.
@@ -120,6 +128,7 @@ static void *open_player(const char *path, bool hardware)
                                  * hands the frames back; the processor otherwise. */
                                 {"hwdec", hardware ? "auto-copy" : "no"},
                                 {"keep-open", "yes"},
+                                {"video-rotate", "no"},
                                 {"access-references", "no"},
                                 {"audio-fallback-to-null", "yes"},
                                 {"vd-lavc-o", "max_pixels=16777216"},
@@ -146,12 +155,19 @@ static void *open_player(const char *path, bool hardware)
     const struct {
         const char *name;
         mpv_format format;
-    } properties[] = {{"pause", MPV_FORMAT_FLAG},       {"mute", MPV_FORMAT_FLAG},
-                      {"time-pos", MPV_FORMAT_DOUBLE},  {"duration", MPV_FORMAT_DOUBLE},
-                      {"volume", MPV_FORMAT_DOUBLE},    {"dwidth", MPV_FORMAT_INT64},
-                      {"dheight", MPV_FORMAT_INT64},    {"current-ao", MPV_FORMAT_STRING},
-                      {"speed", MPV_FORMAT_DOUBLE},     {"loop-file", MPV_FORMAT_STRING},
-                      {"eof-reached", MPV_FORMAT_FLAG}, {"hwdec-current", MPV_FORMAT_STRING}};
+    } properties[] = {{"pause", MPV_FORMAT_FLAG},
+                      {"mute", MPV_FORMAT_FLAG},
+                      {"time-pos", MPV_FORMAT_DOUBLE},
+                      {"duration", MPV_FORMAT_DOUBLE},
+                      {"volume", MPV_FORMAT_DOUBLE},
+                      {"dwidth", MPV_FORMAT_INT64},
+                      {"dheight", MPV_FORMAT_INT64},
+                      {"current-ao", MPV_FORMAT_STRING},
+                      {"speed", MPV_FORMAT_DOUBLE},
+                      {"loop-file", MPV_FORMAT_STRING},
+                      {"eof-reached", MPV_FORMAT_FLAG},
+                      {"hwdec-current", MPV_FORMAT_STRING},
+                      {"current-tracks/video/demux-rotation", MPV_FORMAT_INT64}};
     for (size_t i = 0; i < sizeof(properties) / sizeof(properties[0]); ++i)
         if (mpv_observe_property(p->handle, i + 1, properties[i].name, properties[i].format) < 0)
             goto error;
@@ -167,6 +183,13 @@ static void *open_player(const char *path, bool hardware)
 error:
     close_player(p);
     return NULL;
+}
+/* The size is the upright one: a quarter turn exchanges width and height. */
+static void report_size(video_player *p)
+{
+    bool sideways = p->turn == 90 || p->turn == 270;
+    p->info.width = sideways ? p->display_height : p->display_width;
+    p->info.height = sideways ? p->display_width : p->display_height;
 }
 static void read_events(video_player *p)
 {
@@ -207,9 +230,15 @@ static void read_events(video_player *p)
                 int64_t value = *(int64_t *)property->data;
                 int dimension = value > 0 && value <= INT_MAX ? (int)value : 0;
                 if (event->reply_userdata == PROP_WIDTH)
-                    p->info.width = dimension;
+                    p->display_width = dimension;
                 else if (event->reply_userdata == PROP_HEIGHT)
-                    p->info.height = dimension;
+                    p->display_height = dimension;
+                else if (event->reply_userdata == PROP_ROTATION) {
+                    /* The file's rotation, reported when its video track is loaded,
+                     * before the first frame. Only quarter and half turns apply. */
+                    bool turned = value == 90 || value == 180 || value == 270;
+                    p->turn = turned ? (int)value : 0;
+                }
             } else if (property->format == MPV_FORMAT_STRING &&
                        event->reply_userdata == PROP_AUDIO) {
                 const char *ao = *(char **)property->data;
@@ -226,6 +255,7 @@ static void read_events(video_player *p)
             }
         }
     }
+    report_size(p);
 }
 static void update_player(void *context, const video_controls *controls, video_info *info)
 {
@@ -295,11 +325,27 @@ static bool changed_player(void *context)
     return (mpv_render_context_update(((video_player *)context)->render) &
             MPV_RENDER_UPDATE_FRAME) != 0;
 }
+/* Copies the stored sw x sh rgb0 picture, turned clockwise by 90, 180 or 270
+ * degrees, into the packed rgb picture: sh x sw when the turn is a quarter. */
+static void turn_pixels(const unsigned char *stored, int sw, int sh, unsigned char *rgb, int turn)
+{
+    int w = turn == 180 ? sw : sh, h = turn == 180 ? sh : sw;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            int u = turn == 90 ? y : turn == 270 ? sw - 1 - y : sw - 1 - x;
+            int v = turn == 90 ? sh - 1 - x : turn == 270 ? x : sh - 1 - y;
+            const unsigned char *from = stored + ((size_t)v * (size_t)sw + (size_t)u) * 4;
+            memcpy(rgb + ((size_t)y * (size_t)w + (size_t)x) * 3, from, 3);
+        }
+}
 static bool render_player(void *context, unsigned char *rgb, int width, int height)
 {
     if (!rgb || width < 1 || height < 1 || (size_t)width > VIDEO_FRAME_PIXELS / (size_t)height)
         return false;
     video_player *p = context;
+    /* The frame is rendered as stored, which a quarter turn exchanges with the upright size. */
+    int stored_width = p->turn == 90 || p->turn == 270 ? height : width;
+    int stored_height = p->turn == 90 || p->turn == 270 ? width : height;
     size_t bytes = (size_t)width * height * 4 + IMAGE_PIXEL_PADDING;
     if (bytes > p->rgba_capacity) {
         unsigned char *rgba = av_mallocz(bytes);
@@ -309,12 +355,8 @@ static bool render_player(void *context, unsigned char *rgb, int width, int heig
         p->rgba = rgba;
         p->rgba_capacity = bytes;
     }
-    p->scale = sws_getCachedContext(p->scale, width, height, AV_PIX_FMT_RGB0, width, height,
-                                    AV_PIX_FMT_RGB24, SWS_POINT, NULL, NULL, NULL);
-    if (!p->scale)
-        return false;
-    int dimensions[] = {width, height};
-    size_t stride = (size_t)width * 4;
+    int dimensions[] = {stored_width, stored_height};
+    size_t stride = (size_t)stored_width * 4;
     mpv_render_param params[] = {{MPV_RENDER_PARAM_SW_SIZE, dimensions},
                                  {MPV_RENDER_PARAM_SW_FORMAT, "rgb0"},
                                  {MPV_RENDER_PARAM_SW_STRIDE, &stride},
@@ -323,6 +365,14 @@ static bool render_player(void *context, unsigned char *rgb, int width, int heig
     /* libmpv discourages its slow rgb24 path. Keep its aligned rgb0 surface,
      * then use libswscale's SIMD conversion without a per-frame allocation. */
     if (mpv_render_context_render(p->render, params) < 0)
+        return false;
+    if (p->turn) {
+        turn_pixels(p->rgba, stored_width, stored_height, rgb, p->turn);
+        return true;
+    }
+    p->scale = sws_getCachedContext(p->scale, width, height, AV_PIX_FMT_RGB0, width, height,
+                                    AV_PIX_FMT_RGB24, SWS_POINT, NULL, NULL, NULL);
+    if (!p->scale)
         return false;
     const uint8_t *source[] = {p->rgba, NULL, NULL, NULL};
     uint8_t *dest[] = {rgb, NULL, NULL, NULL};
