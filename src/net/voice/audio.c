@@ -1017,7 +1017,7 @@ static gpointer worker(gpointer data)
                 }
             } else if (c->kind == CANDIDATE && a->rtc)
                 g_signal_emit_by_name(a->rtc, "add-ice-candidate", c->line, c->text);
-            else if (c->kind == WATCH || c->kind == FRAME_SIZE)
+            else if (c->kind == WATCH || c->kind == ROUTES || c->kind == FRAME_SIZE)
                 voice_video_command(a, c);
             else if ((c->kind == SHARE_START || c->kind == SHARE_STOP) && a->rtc)
                 voice_share_command(a, c);
@@ -1233,16 +1233,24 @@ bool voice_audio_screen_mute(voice_audio *a, bool muted)
     c->flag = muted;
     return submit(a, c);
 }
-bool voice_audio_watch(voice_audio *a, uint64_t generation, int first_seq, const char *publisher)
+bool voice_audio_watch(voice_audio *a, uint64_t generation, const char *publisher)
 {
-    if (!a || first_seq > 65535)
+    if (!a)
         return false;
     unsigned name = publisher && *publisher ? g_str_hash(publisher) : 0;
     audio_command *c = g_new0(audio_command, 1);
     c->kind = WATCH;
     c->epoch = generation;
-    c->first_seq = first_seq;
     c->publisher = publisher && *publisher && !name ? 1 : name;
+    return submit(a, c);
+}
+bool voice_audio_routes(voice_audio *a, const uint32_t routes[VOICE_VIDEO_SLOTS])
+{
+    if (!a || !routes)
+        return false;
+    audio_command *c = g_new0(audio_command, 1);
+    c->kind = ROUTES;
+    memcpy(c->routes, routes, sizeof(c->routes));
     return submit(a, c);
 }
 bool voice_audio_frame_size(voice_audio *a, unsigned slot, int width, int height)

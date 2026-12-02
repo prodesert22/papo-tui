@@ -1838,6 +1838,10 @@ msgid "Chamada encerrada: conexão ou sessão interrompida."
 msgstr "Call ended: connection or session interrupted."
 
 #: src/net/voice/client.c
+msgid "Chamada encerrada: o canal de voz foi excluído."
+msgstr "Call ended: the voice channel was deleted."
+
+#: src/net/voice/client.c
 msgid "Chamada encerrada: permissão de voz removida."
 msgstr "Call ended: voice permission removed."
 

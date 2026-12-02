@@ -7,7 +7,12 @@ Your current text conversation and draft stay open. You can keep talking while
 reading other channels or switching servers. Only one call is active at a time;
 joining another first leaves the previous call. **Sair da chamada** (Leave call)
 below the channel list disconnects or cancels a connection in progress.
-Connection or session loss ends the call; join again after reconnecting.
+Connection or session loss ends the call; join again after reconnecting. The
+call also ends, with a notice in the footer, when you lose the permission to
+join voice calls in that channel (**Chamada encerrada: permissão de voz
+removida.**, Call ended: voice permission removed) or when the channel is
+deleted (**Chamada encerrada: o canal de voz foi excluído.**, Call ended: the
+voice channel was deleted).
 
 ## Members in a call
 
