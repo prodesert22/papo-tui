@@ -8,6 +8,9 @@ import unittest
 
 terminals = []
 servers = []
+# Waits of the harness that ran out without failing the test. run_case.py reports them, so a
+# series of runs can tell how often a test went on with a screen that was not ready.
+silent_timeouts = []
 
 
 def argument(index):

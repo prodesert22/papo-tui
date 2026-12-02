@@ -5,6 +5,7 @@ from test_context import main as test_main
 import time
 import unittest
 from mock_server import MockServer
+from realtime_mock import RealtimeMock
 from terminal_support import Terminal
 
 
@@ -213,6 +214,54 @@ class SessionTerminal(unittest.TestCase):
                 self.assertEqual(server.refresh_count, 1)
             finally:
                 self.assertTrue(terminal.close())
+
+    def test_mouse_and_key_renewals_both_take_precedence_over_a_permission_read(self):
+        """The read is held, so neither renewal depends on when the answer arrives."""
+        role_add = {
+            "type": "role_add",
+            "user_id": "00000000-0000-4000-8000-000000000002",
+            "role_id": "00000000-0000-4000-8000-000000000003",
+        }
+
+        def role_reads(server):
+            return sum(
+                method == "GET" and path.partition("?")[0].endswith("/roles")
+                for method, path, *_ in list(server.requests)
+            )
+
+        for how in ("key", "mouse"):
+            with self.subTest(how=how), RealtimeMock() as server:
+                terminal = Terminal()
+                try:
+                    terminal.send(server.url + "\tjosé\tSynthetic!123\n")
+                    terminal.return_to_account()
+                    self.wait(terminal, "Tempo real conectado")
+                    self.wait(terminal, "[Renovar]")
+                    held = server.hold("GET", "/roles")
+                    server.emit(role_add)
+                    deadline = time.monotonic() + 5
+                    while not held.reached.is_set() and time.monotonic() < deadline:
+                        terminal.read(0.03)
+                    self.assertTrue(held.reached.is_set(), "The permission read never started")
+                    reads = role_reads(server)
+                    if how == "mouse":
+                        self.button(terminal, "[Renovar]")
+                    else:
+                        terminal.send("\x12")
+                    deadline = time.monotonic() + 5
+                    while server.refresh_count == 0 and time.monotonic() < deadline:
+                        terminal.read(0.03)
+                    self.assertEqual(server.refresh_count, 1, how)
+                    held.release()
+                    # The renewal interrupted the read, which is then made again.
+                    deadline = time.monotonic() + 5
+                    while role_reads(server) == reads and time.monotonic() < deadline:
+                        terminal.read(0.03)
+                    self.assertGreater(role_reads(server), reads)
+                    self.wait(terminal, "[Renovar]")
+                    self.assertEqual(server.refresh_count, 1, how)
+                finally:
+                    self.assertTrue(terminal.close())
 
     def test_remote_logout_failure_still_cleans_local_session(self):
         with MockServer("logout-fail") as server:

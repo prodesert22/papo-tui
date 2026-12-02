@@ -705,6 +705,16 @@ static const char *extra_button(const login_ui *ui, auth_client *client)
     return state == WS_ERROR || state == WS_CLOSED ? _("[Reconectar]") : _("[Renovar]");
 }
 
+/* Whether the second button can act. A renewal waits for the request in progress, so reading
+ * data in the background neither hides the button nor swallows a click on it. */
+static bool extra_available(auth_client *client)
+{
+    ws_state state = auth_ws_state(client);
+    if (auth_has_session(client) && state != WS_ERROR && state != WS_CLOSED)
+        return auth_can_request_refresh(client);
+    return !auth_busy(client);
+}
+
 static void draw(login_ui *ui, auth_client *client)
 {
     /* Painting positions must not appear as the focused input's caret. */
@@ -835,7 +845,7 @@ static void draw(login_ui *ui, auth_client *client)
     const char *button = primary_button(ui, client);
     button_draw(ui->footer, 1, 2, ui->width - 8, button,
                 ui->focus == FIELD_COUNT ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_CANVAS);
-    if (!busy) {
+    if (extra_available(client)) {
         int column = 2 + (int)strlen(button) + 2;
         button_draw(ui->footer, 1, column, ui->width - 6 - column, extra_button(ui, client),
                     ui->focus == EXTRA_FOCUS ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_CANVAS);
@@ -977,7 +987,7 @@ static bool focus_available(const login_ui *ui, auth_client *client, int selecte
         return ui->fields[selected] && !auth_busy(client) && !auth_has_session(client) &&
                !(selected == 0 && ui->profile_active);
     if (selected == EXTRA_FOCUS)
-        return !auth_busy(client);
+        return extra_available(client);
     if (selected == FIELD_COUNT)
         return !auth_busy(client) || auth_has_session(client);
     if (selected == CHAT_FOCUS)
@@ -1293,7 +1303,7 @@ static bool click_event(login_ui *ui, auth_client *client, MEVENT event)
         return false;
     }
     int extra_x = 4 + button_width + 2;
-    if (!auth_busy(client) && y == 17 && x >= extra_x &&
+    if (extra_available(client) && y == 17 && x >= extra_x &&
         x < extra_x + (int)strlen(extra_button(ui, client))) {
         select_focus(ui, EXTRA_FOCUS);
         extra_action(ui, client);
@@ -1417,7 +1427,7 @@ static void extra_action(login_ui *ui, auth_client *client)
             if (!auth_busy(client))
                 auth_connect_ws(client);
         } else
-            auth_refresh(client);
+            auth_request_refresh(client);
         return;
     }
     if (auth_busy(client))

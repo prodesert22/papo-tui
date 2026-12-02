@@ -139,6 +139,12 @@ const char *auth_instance_url(const auth_client *client);
 uint64_t auth_context_generation(const auth_client *client);
 /* One renewal at a time, sharing the existing REST queue and request budget. */
 bool auth_refresh(auth_client *client);
+/* Renews the session as soon as the request in progress allows it; permission reads are
+ * interrupted. Any renewal that starts first answers the request, and losing the session
+ * drops it. Returns false when there is nothing to ask for: no session, or a renewal
+ * already requested or under way. */
+bool auth_request_refresh(auth_client *client);
+bool auth_can_request_refresh(const auth_client *client);
 /* Copies a relative endpoint when READY and the REST queue is available.
  * Rejects concurrent submissions; a pending GET may recover one 401. Completed responses are
  * bounded to one owned JSON value. Message mutations use a separate response slot and never replay.

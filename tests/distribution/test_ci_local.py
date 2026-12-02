@@ -206,6 +206,39 @@ class WindowsToolchain(unittest.TestCase):
             self.assertIn("bison", packages)
             self.assertFalse(any("{" in name for name in packages))
 
+    def test_a_windows_checkout_names_the_same_toolchain(self):
+        """Git for Windows sets core.autocrlf, which would change the hashed files."""
+        import ci_windows
+
+        exact = [
+            line.split()[0]
+            for line in (ROOT / ".gitattributes").read_text(encoding="utf-8").splitlines()
+            if line.endswith(" -text")
+        ]
+        self.assertTrue(exact)
+        inputs = (*ci_windows.TOOLCHAIN_INPUTS, ".gitattributes", *exact)
+        with tempfile.TemporaryDirectory() as folder:
+            origin, windows = Path(folder, "origin"), Path(folder, "windows")
+            for name in ci_windows.tracked_files():
+                if any(name == item or name.startswith(item + "/") for item in inputs):
+                    (origin / name).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(ROOT / name, origin / name)
+            identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+            identity += ["-c", "commit.gpgsign=false"]
+            for command in (
+                ["init", "--quiet", str(origin)],
+                ["-C", str(origin), "add", "."],
+                ["-C", str(origin), *identity, "commit", "--quiet", "-m", "Inputs"],
+                ["clone", "--quiet", "-c", "core.autocrlf=true", str(origin), str(windows)],
+            ):
+                subprocess.run(["git", *command], check=True)
+            for arch in ("x86_64", "aarch64"):
+                self.assertEqual(
+                    ci_windows.toolchain_tag(arch, windows), ci_windows.toolchain_tag(arch)
+                )
+            for name in exact:
+                self.assertEqual((windows / name).read_bytes(), (ROOT / name).read_bytes(), name)
+
     def test_downloads_are_pinned(self):
         lock = json.loads((ROOT / "dist/windows/toolchain.json").read_text(encoding="utf-8"))
         pinned = [lock["msys2"], *(system["python"] for system in lock["systems"].values())]
@@ -279,6 +312,111 @@ class ImageInputs(unittest.TestCase):
             (root / "dist/patches/new.patch").write_text("change", encoding="utf-8")
             self.assertNotEqual(ci.image_hash(root), ci.image_hash(ROOT))
         self.assertRegex(ci.image_tag("x86_64"), r"^ghcr\.io/.+:linux-x86_64-[0-9a-f]{16}$")
+
+
+class Docker:
+    """Docker with one local image, like its containerd store: a local build has a digest too."""
+
+    def __init__(self, local=None, published=None, online=True):
+        self.local, self.published, self.online = local, published, online
+        self.pulls = self.pushes = 0
+
+    def __call__(self, command, **_):
+        result = subprocess.CompletedProcess(command, 0, "", "")
+        if command[1:3] == ["image", "inspect"]:
+            result.returncode = int(self.local is None)
+            result.stdout = f'["{ci.REGISTRY}@sha256:{self.local}"] sha256:{self.local}\n'
+        elif command[1] == "pull":
+            self.pulls += 1
+            result.returncode = int(not (self.online and self.published))
+            self.local = self.local if result.returncode else self.published
+        elif command[1:3] == ["manifest", "inspect"]:
+            result.returncode = int(not (self.online and self.published))
+        elif command[1] == "push":
+            self.pushes += 1
+            self.published = self.local
+        else:
+            raise AssertionError(command)
+        return result
+
+
+class ConfirmedImage(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for change in (
+            patch.object(ci, "ROOT", Path(folder.name)),
+            patch.object(ci, "image_tag", return_value=ci.REGISTRY + ":tag"),
+            patch("builtins.print"),
+        ):
+            change.start()
+            self.addCleanup(change.stop)
+
+    def ensure(self, docker, **options):
+        def build(tag, arch, root):
+            docker.local = "built"
+
+        with (
+            patch.object(ci, "quiet", docker),
+            patch.object(ci.subprocess, "run", docker),
+            patch.object(ci, "build_image", side_effect=build) as builder,
+        ):
+            tag = ci.ensure_image("x86_64", Path("/source"), **options)
+            return ci.image_identity(tag), builder.call_count
+
+    def test_a_pulled_image_is_used_without_the_registry_until_asked(self):
+        docker = Docker(published="a")
+        self.assertEqual(self.ensure(docker), ("sha256:a", 0))
+        docker.online = False
+        self.assertEqual(self.ensure(docker), ("sha256:a", 0))
+        self.assertEqual(docker.pulls, 1)
+        docker.online, docker.published = True, "b"
+        self.assertEqual(self.ensure(docker, refresh=True), ("sha256:b", 0))
+        self.assertEqual(docker.pulls, 2)
+
+    def test_a_local_build_keeps_looking_for_the_published_image(self):
+        """Its registry digest must not make it pass for the published one."""
+        docker = Docker()
+        self.assertEqual(self.ensure(docker), ("local:sha256:built", 1))
+        self.assertEqual(self.ensure(docker), ("local:sha256:built", 0))
+        self.assertEqual(docker.pulls, 2)
+        docker.published = "a"
+        self.assertEqual(self.ensure(docker), ("sha256:a", 0))
+
+    def test_an_image_replaced_after_it_was_confirmed_is_pulled_again(self):
+        docker = Docker(published="a")
+        self.ensure(docker)
+        docker.local = "rebuilt"
+        with (
+            patch.object(ci, "quiet", docker),
+            patch.object(ci.subprocess, "run", docker),
+        ):
+            self.assertEqual(ci.image_identity(ci.REGISTRY + ":tag"), "local:sha256:rebuilt")
+        self.assertEqual(self.ensure(docker), ("sha256:a", 0))
+        self.assertEqual(docker.pulls, 2)
+
+    def test_a_removed_image_is_pulled_and_a_damaged_record_is_ignored(self):
+        docker = Docker(published="a")
+        self.ensure(docker)
+        docker.local = None
+        self.assertEqual(self.ensure(docker), ("sha256:a", 0))
+        (ci.ROOT / ci.CONFIRMED).write_text("{")
+        self.assertEqual(self.ensure(docker), ("sha256:a", 0))
+        self.assertEqual(docker.pulls, 3)
+
+    def test_an_unconfirmed_image_is_used_without_the_registry_but_not_as_published(self):
+        docker = Docker(local="a", published="a", online=False)
+        self.assertEqual(self.ensure(docker), ("local:sha256:a", 0))
+
+    def test_a_pushed_image_is_confirmed(self):
+        docker = Docker(local="built")
+        with (
+            patch.object(ci, "quiet", docker),
+            patch.object(ci.subprocess, "run", docker),
+        ):
+            ci.publish_image("x86_64", Path("/source"))
+        self.assertEqual(self.ensure(docker), ("sha256:built", 0))
+        self.assertEqual((docker.pushes, docker.pulls), (1, 0))
 
 
 class ContainerCommand(unittest.TestCase):

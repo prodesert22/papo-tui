@@ -1,6 +1,6 @@
 """Isolated POSIX/ConPTY transport and terminal protocol observers."""
 
-from test_context import argument, terminals
+from test_context import argument, silent_timeouts, terminals
 import os
 
 if os.name != "nt":
@@ -380,10 +380,25 @@ class PosixTerminal:
         self.screen = ObservedScreen(80, 24)
         self.stream = TerminalStream(self.screen)
         self.read(0.15)
-        # A resize sent before the program starts ncurses is lost, and it keeps the size it
-        # read at first. Its first output is its first screen: wait for it on a slow start.
-        deadline = time.monotonic() + 5
-        while not self.output and self.process.poll() is None and time.monotonic() < deadline:
+        self.wait_first_screen()
+
+    def wait_first_screen(self, seconds=5):
+        """Wait until the program has drawn something, or ended.
+
+        ncurses sets the terminal up, which is output too, before the program draws its
+        first screen. A test that went on from there looked for its first step on an empty
+        screen, and a resize sent then was lost. read() shows that screen whole, since it
+        returns only when output has paused.
+        """
+        deadline = time.monotonic() + seconds
+        while not any(line.strip() for line in self.screen.display):
+            if self.process.poll() is not None:
+                return
+            if time.monotonic() >= deadline:
+                raise AssertionError(
+                    f"The program drew nothing in {seconds} s; its output was "
+                    f"{bytes(self.output[-300:])!r}"
+                )
             self.read(0.03)
 
     def read(self, seconds=0.1):
@@ -446,6 +461,9 @@ class PosixTerminal:
             self.read(0.03)
             if time.monotonic() - began < 0.01:
                 break  # Reads are deferred, as the synchronization scenarios do: no way to wait.
+        else:
+            if changed and not CLEARED.search(self.output, sent) and self.process.poll() is None:
+                silent_timeouts.append("resize")
 
     def copies(self):
         """Texts the program copied, oldest first: here, its OSC 52 sequences."""

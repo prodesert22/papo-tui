@@ -95,6 +95,25 @@ class Sessions(unittest.TestCase):
             whoami = [r for r in server.requests if r[1].endswith("/auth/whoami")]
             self.assertEqual(whoami[-1][2], "Auth=rotated-fixture-1")
 
+    def test_a_requested_refresh_waits_for_the_read_in_progress_and_runs_once(self):
+        with MockServer() as server:
+            result = self.probe(server, "refresh-after-read")
+            self.assertTrue(result["requested"] and result["session"])
+            self.assertEqual(result["status"], 200)
+            self.assertEqual((server.api_count, server.refresh_count), (1, 1))
+            paths = [request[1] for request in server.requests]
+            read = next(n for n, path in enumerate(paths) if path.endswith("/fixture/read"))
+            refresh = next(n for n, path in enumerate(paths) if path.endswith("/auth/refresh"))
+            self.assertLess(read, refresh)
+
+    def test_a_requested_refresh_ends_with_the_session_that_asked_for_it(self):
+        for mode in ("refresh-after-logout", "refresh-after-cancel"):
+            with self.subTest(mode=mode), MockServer() as server:
+                result = self.probe(server, mode)
+                self.assertTrue(result["requested"] and result["session"])
+                self.assertEqual(self.count(server, "/auth/login"), 2)
+                self.assertEqual(server.refresh_count, 0)
+
     def test_refresh_failure_returns_login_without_loop(self):
         for scenario in (
             "refresh-revoked",

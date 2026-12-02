@@ -1,2 +1,6 @@
+# Every checkout holds the same bytes. Git for Windows would otherwise convert text to CRLF, and
+# the Windows toolchain's name and the dependency stamps are hashes of these files. The last
+# rule that matches a file wins, so exceptions come after this one.
+* text=auto eol=lf
 tests/fixtures/update/sha256sums_observed.txt -text
 tests/fixtures/update/sha256sums_observed.asc -text
