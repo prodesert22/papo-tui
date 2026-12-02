@@ -115,6 +115,64 @@ class DistributionTests(unittest.TestCase):
                     )
                     subprocess.run([str(installed / "bin/papo-tui")], env=environment, check=True)
 
+    def test_msys2_sources_run_the_toolchains_bash_not_the_wsl_launcher(self):
+        # Named alone, Windows finds a program in System32 before PATH, and the
+        # WSL launcher there failed the Windows packages of 1.0.1.
+        import system_sources
+
+        with tempfile.TemporaryDirectory(prefix="papo msys ") as directory:
+            root = Path(directory)
+            tools = root / "msys64/usr/bin"
+            tools.mkdir(parents=True)
+            (tools / "cygpath.exe").touch()
+            (tools / "bash.exe").touch()
+            destination = root / "system-sources"
+            destination.mkdir()
+            commands = []
+
+            def which(name):
+                return str(tools / "cygpath.exe") if name == "cygpath" else None
+
+            def capture(*args):
+                if args[:2] == ("pacman", "-Q"):
+                    return "mingw-w64-clang-x86_64-brotli 1.2.1-1"
+                if args[0] == "bsdtar":
+                    return "pkgbase = mingw-w64-brotli\npkgver = 1.2.1-1"
+                return "/" + Path(args[-1]).name
+
+            def run(*args, cwd=None):
+                commands.append(args)
+                if args[:2] == ("pacman", "-Sw"):
+                    cache = destination / "binary-package-cache"
+                    (cache / "mingw-w64-clang-x86_64-brotli-1.2.1-1-any.pkg.tar.zst").touch()
+                elif args[:2] == ("bsdtar", "-xf"):
+                    recipe = Path(args[-1]) / "mingw-w64-brotli"
+                    recipe.mkdir()
+                    (recipe / "PKGBUILD").touch()
+                    (recipe / ".SRCINFO").write_text("\tvalidpgpkeys = ABCD\n", encoding="utf-8")
+                elif "makepkg-mingw" in str(args[2]):
+                    recipe = destination / "mingw-w64-brotli-sources/mingw-w64-brotli"
+                    (recipe / "mingw-w64-brotli-1.2.1-1.src.tar.zst").touch()
+
+            with (
+                patch.object(system_sources.shutil, "which", which),
+                patch.object(system_sources, "capture", capture),
+                patch.object(system_sources, "run", run),
+                patch.object(
+                    system_sources.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"x")
+                ),
+            ):
+                system_sources.collect_msys("mingw-w64-clang-x86_64-brotli", destination)
+            shells = [c for c in commands if "-lc" in c]
+            self.assertEqual(len(shells), 2, commands)  # The recipe's keys, then makepkg.
+            for command in shells:
+                self.assertEqual(command[0], tools / "bash.exe")
+            self.assertTrue((destination / "mingw-w64-brotli-1.2.1-1.src.tar.zst").is_file())
+            (tools / "bash.exe").unlink()
+            with patch.object(system_sources.shutil, "which", which):
+                with self.assertRaisesRegex(RuntimeError, "bash"):
+                    system_sources.msys_bash()
+
     def test_checksums_and_unique_sources(self):
         lock = json.loads((ROOT / "dist/dependencies.json").read_text(encoding="utf-8"))
         self.assertEqual(len(lock["sources"]), len({x["name"] for x in lock["sources"]}))
