@@ -501,7 +501,9 @@ first, so a test terminal's `read()` returns only when output has paused: the
 screen is then inspected between redraws, never halfway through one. `poll()`
 returns when its time is up and is only for measuring output while it flows, as
 the playback cadence checks do. `resize()` returns once the program has drawn at
-the new size. A pause does not mean nothing else will come:
+the new size. A new `Terminal` waits until the program has drawn its first
+screen, and fails after 5 seconds without one: ncurses sets the terminal up
+first, and that output shows nothing. A pause does not mean nothing else will come:
 an answer that arrives later draws again and can move what is on the screen, as
 a form does when the list beside it finishes loading, so wait for the state the
 next step depends on before reading a position or clicking. Shared terminal
@@ -638,12 +640,9 @@ run's output and reports. The frozen copies and their build trees are in
 `sources`. Nothing is deleted automatically.
 
 `silent_timeouts` counts waits of the test harness that ran out without failing
-their test: `startup`, when the program wrote nothing, and `resize`, when it did
-not redraw at the new size. The test then went on with a screen that was not
-ready, so look there first when it fails later. Each case's `result.json` lists
-its own. Zero `startup` timeouts do not prove that tests wait for the first
-screen: ncurses sets the terminal up before anything is drawn, and that output
-already ends the wait.
+their test: `resize`, when the program did not redraw at the new size. The test
+then went on with a screen that was not ready, so look there first when it fails
+later. Each case's `result.json` lists its own.
 
 ### Voice call diagnostics
 

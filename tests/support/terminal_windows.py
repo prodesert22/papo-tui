@@ -114,6 +114,7 @@ class WindowsTerminal:
         self.stream = TerminalStream(self.screen, ansi_charset=True)
         try:
             self.read(0.2)
+            self.wait_first_screen()
         except BaseException:
             self.close()
             raise

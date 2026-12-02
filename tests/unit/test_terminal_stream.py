@@ -84,6 +84,35 @@ class PosixTerminalReads(unittest.TestCase):
         terminal.stream = TerminalStream(terminal.screen)
         return terminal, sender
 
+    def test_startup_waits_for_the_first_text_and_not_for_the_terminal_setup(self):
+        # What ncurses writes before the program draws: no text, and the cursor off.
+        setup = b"\x1b[?1049h\x1b[22;0;0t\x1b[1;24r\x1b(B\x1b[m\x1b[?25l\x1b[H\x1b[2J\x1b[?2004h"
+
+        def start(*pieces, exits=False):
+            """Feed one piece for each read, then nothing; returns how many reads it took."""
+            terminal, _ = self.terminal()
+            terminal.process = Mock(**{"poll.return_value": 0 if exits else None})
+            pending, clock = list(pieces), itertools.count()
+            reads = []
+
+            def read(*_):
+                reads.append(1)
+                data = pending.pop(0) if pending else b""
+                terminal.output.extend(data)
+                terminal.stream.feed(data)
+
+            terminal.read = read
+            with patch.object(terminal_support.time, "monotonic", lambda: next(clock)):
+                terminal.wait_first_screen(seconds=20)
+            return len(reads)
+
+        self.assertEqual(start(setup, b"", b"", b"papo"), 4)
+        self.assertEqual(start(setup + b"papo", b"later"), 1)
+        # A program that ends without drawing is for the test to judge.
+        self.assertEqual(start(setup, exits=True), 0)
+        with self.assertRaisesRegex(AssertionError, "drew nothing in 20 s.*1049h"):
+            start(setup)
+
     @unittest.skipIf(os.name == "nt", POSIX_RESIZE)
     def test_only_a_resize_that_runs_out_of_time_is_counted(self):
         """The count must not change what the harness does, nor blame a resize that worked."""
