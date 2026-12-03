@@ -203,7 +203,10 @@ jobs:
         run: python tools/ci.py image --windows
       - name: Build Windows
         run: python tools/ci.py run windows-release --stage build
+      # bash reads the group from the environment as on Linux; PowerShell would take $GROUP for
+      # one of its own variables, which is empty.
       - name: Test Windows
+        shell: bash
         env:
           GROUP: ${{ matrix.tests.group }}
         run: python tools/ci.py run windows-release --stage test -- --group "$GROUP"
