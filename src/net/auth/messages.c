@@ -41,12 +41,23 @@ bool auth_send_text(auth_client *client, uint64_t operation_id, const char *chan
 bool auth_send_reply(auth_client *client, uint64_t operation_id, const char *channel_id,
                      const char *content, const char *reply_to)
 {
-    return auth_send_attachments(client, operation_id, channel_id, content, reply_to, NULL, 0);
+    return auth_send_attachments(client, operation_id, channel_id, content, reply_to, NULL, 0, 0);
+}
+G_STATIC_ASSERT(ATTACHMENT_LIMIT <= 32);
+/* "[0,2]": the indexes, from 0 and in the order of the attachments parts. */
+static void spoiler_indexes(uint32_t spoilers, size_t count, char *out, size_t capacity)
+{
+    size_t used = (size_t)snprintf(out, capacity, "[");
+    for (size_t i = 0; i < count && used < capacity; ++i)
+        if (spoilers & (UINT32_C(1) << i))
+            used += (size_t)snprintf(out + used, capacity - used, "%s%zu", used > 1 ? "," : "", i);
+    if (used < capacity)
+        snprintf(out + used, capacity - used, "]");
 }
 
 bool auth_send_attachments(auth_client *client, uint64_t operation_id, const char *channel_id,
                            const char *content, const char *reply_to, attachment_file *const *files,
-                           size_t count)
+                           size_t count, uint32_t spoilers)
 {
     if (reply_to && *reply_to) {
         if (strlen(reply_to) != 36)
@@ -120,6 +131,14 @@ bool auth_send_attachments(auth_client *client, uint64_t operation_id, const cha
             fclose(stream);
             goto error;
         }
+    }
+    if (count && count <= 32 && (spoilers & (UINT32_MAX >> (32 - count)))) {
+        char indexes[ATTACHMENT_LIMIT * 3 + 3];
+        spoiler_indexes(spoilers, count, indexes, sizeof(indexes));
+        curl_mimepart *part = curl_mime_addpart(client->mime);
+        if (!part || curl_mime_name(part, "spoiler_attachments") != CURLE_OK ||
+            curl_mime_data(part, indexes, CURL_ZERO_TERMINATED) != CURLE_OK)
+            goto error;
     }
     return true;
 error:

@@ -225,6 +225,42 @@ def build_cases():
         media="multipart/form-data",
     )
     add("message_reply_created", "/messages", "post", dict(data[1], reply_to=data[0]["id"]), 201)
+    add(
+        "message_spoiler_request",
+        "/messages",
+        "post",
+        {"channel_id": CHANNEL, "content": "", "spoiler_attachments": "[0,2]"},
+        request=True,
+        media="multipart/form-data",
+    )
+    spoiler_attachments = [
+        {
+            "id": str(UUID(int=70 + number)),
+            "mime_type": "image/png",
+            "original_file_name": f"fixture-{number}.png",
+            "size_bytes": 128,
+            "created_at": DATE,
+            "moderation_status": "clean",
+            "spoiler": number != 1,
+        }
+        for number in range(3)
+    ]
+    add(
+        "message_spoiler_created",
+        "/messages",
+        "post",
+        dict(data[0], content="", attachments=spoiler_attachments),
+        201,
+    )
+    add(
+        "message_spoiler_not_boolean",
+        "/messages",
+        "post",
+        dict(data[0], attachments=[dict(spoiler_attachments[0], spoiler="true")]),
+        201,
+        valid=False,
+        purpose="spoiler é booleano no Attachment",
+    )
     reaction_path = "/channels/{channel_id}/messages/{message_id}/reactions"
     for label, emoji in (
         ("unicode", {"unicode": "👍"}),

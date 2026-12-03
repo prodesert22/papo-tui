@@ -174,6 +174,8 @@ static bool alert_attachment(const json_t *preview, char output[TEXT_UTF8_BYTES]
         snprintf(label, sizeof(label), _("Vídeo"));
     else if (!strncmp(mime, "audio/", 6))
         snprintf(label, sizeof(label), _("Áudio"));
+    else if (json_is_true(json_object_get(preview, "attachment_spoiler")))
+        snprintf(label, sizeof(label), _("Arquivo com spoiler"));
     else if (name && *name) {
         char safe[TEXT_UTF8_BYTES];
         if (!alert_plain(name, safe))

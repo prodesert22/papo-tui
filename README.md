@@ -31,7 +31,7 @@ Papo TUI offers:
 - mentions, Unicode and server emoji, and GIF search on Wikimedia Commons;
 - a notification center, desktop notifications, sounds, unread indicators and
   per-channel muting;
-- file attachments, clipboard paste and attachment downloads;
+- file attachments and spoilers, clipboard paste and attachment downloads;
 - images, animated GIFs, video and audio playback with Kitty, Sixel or iTerm2
   graphics, a Chafa character fallback and a text-only mode;
 - voice calls over GStreamer WebRTC and Opus, with screen sharing;

@@ -155,8 +155,9 @@ has a nickname. A user whose username is unavailable appears as
 
 A system notification always says what the message carries. A message with
 attachments and no text shows **[Imagem]** (image), **[Vídeo]** (video),
-**[Áudio]** (audio), **[Arquivo: name]** (file) or **[2 anexos]** (two
-attachments) in place of the text, and after the text when there is both. A
+**[Áudio]** (audio), **[Arquivo: name]** (file), **[Arquivo com spoiler]** (file
+marked as a spoiler, without its name) or **[2 anexos]** (two attachments) in
+place of the text, and after the text when there is both. A
 reply starts with **Respondeu a você** (replied to you) when it answers one of
 your messages, **Respondeu a** and the author's name when that message is known,
 or just **Respondeu** (replied), followed by the text and attachment. Only the

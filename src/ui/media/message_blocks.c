@@ -715,6 +715,81 @@ static bool file_card(message_blocks *b, const char *key, const char *name, int6
     }
     return true;
 }
+/* What kind of file an attachment is, in a word; it never names the file. */
+static const char *attachment_kind(const char *mime, const char *name)
+{
+    return !strcmp(mime, "image/gif")                                          ? "GIF"
+           : g_str_has_prefix(mime, "image/") || attachment_is_svg(mime, name) ? _("Imagem")
+           : attachment_is_video(mime, name)                                   ? _("Vídeo")
+           : attachment_is_audio(mime, name)                                   ? _("Áudio")
+                                                                               : _("Anexo");
+}
+static int label_cells(const char *label)
+{
+    text_buffer buffer;
+    text_layout measured;
+    if (!text_decode(&buffer, label))
+        return 0;
+    text_measure(&buffer, 4096, &measured);
+    return measured.count ? measured.cells[measured.count - 1].column : 0;
+}
+static bool spoiler_region(message_blocks *b, size_t start, int width, int button_row, int button_x,
+                           int button_width, size_t index)
+{
+    message_spoiler_region *spoilers =
+        realloc(b->spoilers, (b->spoiler_count + 1) * sizeof(*spoilers));
+    if (!spoilers)
+        return false;
+    b->spoilers = spoilers;
+    b->spoilers[b->spoiler_count++] = (message_spoiler_region){.row = (int)start,
+                                                               .rows = (int)(b->count - start),
+                                                               .width = width,
+                                                               .button_row = button_row,
+                                                               .button_x = button_x,
+                                                               .button_width = button_width,
+                                                               .index = index};
+    return true;
+}
+/* A spoiler the reader has not shown: a card with the kind of file and its
+ * size, never its name or a preview, so nothing of it is downloaded. A click
+ * on the card, or Mostrar spoiler in the message menu, shows it. */
+static bool spoiler_card(message_blocks *b, const char *key, const char *kind, int64_t size,
+                         const char *moderation, size_t index, int width)
+{
+    int card_width = width > 56 ? 56 : width;
+    const char *label = _("[ Mostrar ]");
+    int button_width = label_cells(label);
+    bool button = button_width > 0 && card_width >= button_width + 16;
+    int button_x = button ? card_width - button_width - 2 : 0;
+    size_t start = b->count, row, end;
+    char icon_key[160], button_key[160], detail[160], size_text[48];
+    snprintf(icon_key, sizeof(icon_key), "%s:icon", key);
+    snprintf(button_key, sizeof(button_key), "%s:show", key);
+    if (!blank(b, true, true, false, 0))
+        return false;
+    row = b->count;
+    if (!column(b, row, icon_key, "▒", 2, 1, false, true, 0, &end) ||
+        !column(b, row, key, _("Spoiler"), 4, (button ? button_x - 1 : card_width - 2) - 4, true,
+                true, 0, &end))
+        return false;
+    if (button && !column(b, row, button_key, label, button_x, button_width, true, true, 0, &end))
+        return false;
+    message_file_size_label(size, size_text, sizeof(size_text));
+    if (!strcmp(moderation, "sensitive") || !strcmp(moderation, "blocked"))
+        snprintf(detail, sizeof(detail), _("%s · %s · Moderação: %s"), kind, size_text, moderation);
+    else
+        snprintf(detail, sizeof(detail), "%s · %s", kind, size_text);
+    size_t detail_row = b->count;
+    if (!column(b, detail_row, key, detail, 4, card_width - 6, false, true, 0, &end))
+        return false;
+    style(b, detail_row, true, false);
+    if (!blank(b, true, false, true, 0))
+        return false;
+    for (size_t r = start; r < b->count; ++r)
+        b->rows[r].card_width = card_width;
+    return spoiler_region(b, start, card_width, (int)row, button_x, button ? button_width : 0,
+                          index);
+}
 void message_reaction_label(chat_assets *assets, const json_t *emoji, char *label, size_t capacity)
 {
     const char *unicode = str(emoji, "unicode");
@@ -1266,28 +1341,36 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
         const char *name = *str(item, "original_file_name") ? str(item, "original_file_name")
                                                             : _("arquivo sem nome");
         const char *mime = str(item, "mime_type");
+        json_t *size = json_object_get(item, "size_bytes");
+        bool size_known = json_is_integer(size) && json_integer_value(size) >= 0;
+        bool hidden = history_spoiler_hidden(item);
         if (app_mode_get() == APP_MODE_ULTRALIGHT) {
-            const char *kind = !strcmp(mime, "image/gif") ? "GIF"
-                               : g_str_has_prefix(mime, "image/") || attachment_is_svg(mime, name)
-                                   ? _("Imagem")
-                               : attachment_is_video(mime, name) ? _("Vídeo")
-                               : attachment_is_audio(mime, name) ? _("Áudio")
-                                                                 : _("Anexo");
-            json_t *size = json_object_get(item, "size_bytes");
+            const char *kind = attachment_kind(mime, name);
+            /* A spoiler keeps its name to itself until it is shown. */
+            if (hidden)
+                name = _("Spoiler");
             size_t length = strlen(name);
             if (length > SIZE_MAX - 128)
                 goto error;
             char *description = malloc(length + 128);
             if (!description)
                 goto error;
-            if (json_is_integer(size) && json_integer_value(size) >= 0)
+            if (size_known)
                 snprintf(description, length + 128, "%s: %s · %lld bytes", kind, name,
                          (long long)json_integer_value(size));
             else
                 snprintf(description, length + 128, "%s: %s", kind, name);
+            size_t start = b->count;
             bool ok = text(b, key, description, width, false, false, 0);
             free(description);
-            if (!ok)
+            if (!ok || (hidden && !spoiler_region(b, start, width, 0, 0, 0, index)))
+                goto error;
+            continue;
+        }
+        if (hidden) {
+            if (!spoiler_card(b, key, attachment_kind(mime, name),
+                              size_known ? (int64_t)json_integer_value(size) : -1,
+                              str(item, "moderation_status"), index, width))
                 goto error;
             continue;
         }
@@ -1300,7 +1383,6 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
             continue;
         }
         if (!graphics || (!image && !video)) {
-            json_t *size = json_object_get(item, "size_bytes");
             if (!file_card(b, key, name,
                            json_is_integer(size) ? (int64_t)json_integer_value(size) : -1,
                            str(item, "moderation_status"), index, width))
@@ -1548,6 +1630,7 @@ void message_blocks_free(message_blocks *b)
     free(b->rows);
     free(b->media);
     free(b->files);
+    free(b->spoilers);
     memset(b, 0, sizeof(*b));
 }
 void message_row_draw(WINDOW *w, const message_row *row, int y, int x, int width, int pair,

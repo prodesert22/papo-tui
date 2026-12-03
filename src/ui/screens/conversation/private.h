@@ -55,7 +55,7 @@
 #define TABS_ROWS (COLS >= 80 ? 1 : 2)
 #define CONTENT_Y (TABS_ROWS + 1)
 /* Options of the message context menu. */
-#define MESSAGE_ACTIONS 11
+#define MESSAGE_ACTIONS 12
 
 enum {
     SERVER_TABS,
@@ -131,7 +131,7 @@ typedef struct {
 } cached_layout;
 /* PENDING_HIT covers an unconfirmed send and DISMISS_HIT its [x] button; their
  * index is the outbox operation. */
-enum { MESSAGE_HIT, REPLY_HIT, REACTION_HIT, DOWNLOAD_HIT, PENDING_HIT, DISMISS_HIT };
+enum { MESSAGE_HIT, REPLY_HIT, REACTION_HIT, DOWNLOAD_HIT, PENDING_HIT, DISMISS_HIT, SPOILER_HIT };
 /* A cell of the history in message coordinates: the line within the message,
  * counted from its first row, and the body column. Survives scrolling and
  * pages loaded before it. */

@@ -144,7 +144,11 @@ static json_t *reference_copy(const json_t *m)
     const char *content = s(m, "content");
     if (!*content) {
         json_t *attachment = json_array_get(json_object_get(m, "attachments"), 0);
-        content = attachment ? s(attachment, "original_file_name") : "[embed]";
+        /* A spoiler's name can give it away: replies show only that it is one. */
+        content = !attachment ? "[embed]"
+                  : json_is_true(json_object_get(attachment, "spoiler"))
+                      ? _("[Spoiler]")
+                      : s(attachment, "original_file_name");
     }
     size_t bytes = MIN(strlen(content), 1024U);
     while (bytes && !g_utf8_validate(content, (gssize)bytes, NULL))

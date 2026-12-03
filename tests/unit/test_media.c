@@ -527,6 +527,61 @@ static void file_card_layout(void)
     assert(strstr(label, "desconhecido"));
     json_decref(m);
 }
+static bool blocks_text(const message_blocks *b, const char *needle)
+{
+    for (size_t r = 0; r < b->count; ++r)
+        for (int c = 0; c < b->rows[r].count; ++c)
+            if (strstr(b->rows[r].segments[c].text, needle))
+                return true;
+    return false;
+}
+static void spoiler_cards(void)
+{
+    /* A hidden spoiler is a card with its kind and size: no name, no preview
+     * and no media item, so nothing of it is requested. A shown one is an
+     * ordinary attachment again. */
+    json_t *m = json_pack(
+        "{s:s,s:[{s:s,s:s,s:s,s:i,s:b,s:s},{s:s,s:s,s:s,s:i,s:b,s:b},{s:s,s:s,s:s,s:i,s:b}]}", "id",
+        "00000000-0000-4000-8000-000000000001", "attachments", "id",
+        "00000000-0000-4000-8000-000000000002", "mime_type", "image/png", "original_file_name",
+        "the-ending.png", "size_bytes", 1024, "spoiler", 1, "moderation_status", "sensitive", "id",
+        "00000000-0000-4000-8000-000000000003", "mime_type", "video/mp4", "original_file_name",
+        "shown.mp4", "size_bytes", 2048, "spoiler", 1, "_papo_revealed", 1, "id",
+        "00000000-0000-4000-8000-000000000004", "mime_type", "text/plain", "original_file_name",
+        "notes.txt", "size_bytes", 10, "spoiler", 0);
+    assert(m);
+    app_mode_set(APP_MODE_NORMAL);
+    for (int graphics = 0; graphics < 2; ++graphics) {
+        message_blocks b;
+        assert(message_blocks_build(&b, m, "Sender", "", 80, graphics != 0));
+        assert(!blocks_text(&b, "the-ending") && blocks_text(&b, "notes.txt"));
+        assert(blocks_text(&b, "Spoiler") && blocks_text(&b, "[ Mostrar ]"));
+        assert(blocks_text(&b, "Imagem · 1.00 KB · Moderação: sensitive"));
+        assert(b.spoiler_count == 1 && b.spoilers[0].index == 0);
+        const message_spoiler_region *s = &b.spoilers[0];
+        assert(s->rows == 4 && b.rows[s->row].card && s->button_width == 11);
+        assert(s->button_row == s->row + 1 && s->button_x + s->button_width < s->width);
+        assert(b.rows[s->button_row].segments[2].x == s->button_x);
+        for (size_t i = 0; i < b.media_count; ++i)
+            assert(strcmp(b.media[i].id, "00000000-0000-4000-8000-000000000002"));
+        assert(b.media_count == 1 && !strcmp(b.media[0].original_file_name, "shown.mp4"));
+        message_blocks_free(&b);
+    }
+    /* Too narrow for the button: the card still shows the spoiler on a click. */
+    message_blocks b;
+    assert(message_blocks_build(&b, m, "Sender", "", 20, false));
+    assert(b.spoiler_count == 1 && !b.spoilers[0].button_width && !blocks_text(&b, "the-ending"));
+    message_blocks_free(&b);
+    /* Ultralight writes a line without the name, which a click also shows. */
+    app_mode_set(APP_MODE_ULTRALIGHT);
+    assert(message_blocks_build(&b, m, "Sender", "", 80, false));
+    assert(blocks_text(&b, "Imagem: Spoiler · 1024 bytes") && !blocks_text(&b, "the-ending"));
+    assert(blocks_text(&b, "Vídeo: shown.mp4") && b.spoiler_count == 1 &&
+           !b.spoilers[0].button_width && b.spoilers[0].rows == 1);
+    message_blocks_free(&b);
+    app_mode_set(APP_MODE_NORMAL);
+    json_decref(m);
+}
 static void gallery_measure(void *context, const message_media *item, int available_width,
                             int *width, int *height)
 {
@@ -969,6 +1024,7 @@ int main(void)
     embed_author_unique();
     attachment_layout();
     file_card_layout();
+    spoiler_cards();
     image_gallery();
     embed_gallery();
     modal_geometry();

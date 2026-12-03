@@ -218,6 +218,18 @@ static void confirm_remove(view *ui)
     ui->remove_accept = false;
     bind_context(ui);
 }
+/* A spoiler hides the file from the others until they choose to see it. */
+static void toggle_spoiler(view *ui, int index)
+{
+    const GPtrArray *files = conversation_attachments(ui);
+    if (!files || index < 0 || (guint)index >= files->len)
+        return;
+    outbox *box = send_editor_outbox(ui->editor);
+    guint64 id = attachment_id(g_ptr_array_index(files, index));
+    bool marked = outbox_attachment_spoiler(box, ui->editor_channel, id);
+    if (!outbox_set_attachment_spoiler(box, ui->editor_channel, id, !marked) && marked)
+        ui->feedback = _("Nomes SPOILER_ são spoiler.");
+}
 bool conversation_attachments_key(view *ui, int type, uint32_t key)
 {
     if (file_picker_key(ui->files, type, key))
@@ -251,6 +263,10 @@ bool conversation_attachments_key(view *ui, int type, uint32_t key)
     if (ui->focus == ATTACHMENT_ROW) {
         if (enter) {
             confirm_remove(ui);
+            return true;
+        }
+        if (type == OK && key == ' ') {
+            toggle_spoiler(ui, ui->attachment_cursor);
             return true;
         }
         if (type == KEY_CODE_YES && (key == KEY_LEFT || key == KEY_RIGHT)) {
@@ -298,6 +314,8 @@ bool conversation_attachments_mouse(view *ui, const MEVENT *event)
                 conversation_set_focus(ui, ATTACHMENT_ROW);
                 if (conversation_hit(ui->attachment_remove_hits[i], x))
                     confirm_remove(ui);
+                else
+                    toggle_spoiler(ui, (int)i);
                 return true;
             }
     }
@@ -320,12 +338,20 @@ void conversation_attachments_draw_row(view *ui)
     int available = getmaxx(ui->attachment_bar) - 2;
     int close_width = text_label(NULL, 0, 0, 8, " 🗙]");
     int glyph_width = text_label(NULL, 0, 0, 4, "🗙");
+    /* A file marked as a spoiler shows the word before its name. */
+    const char *tag = _("SPOILER");
+    int tag_width = text_label(NULL, 0, 0, 16, tag) + 1;
+    outbox *box = send_editor_outbox(ui->editor);
     int widths[ATTACHMENT_LIMIT];
-    for (guint i = 0; i < files->len; ++i)
+    bool marked[ATTACHMENT_LIMIT];
+    for (guint i = 0; i < files->len; ++i) {
+        attachment_file *file = g_ptr_array_index(files, i);
+        marked[i] = outbox_attachment_spoiler(box, ui->editor_channel, attachment_id(file));
         widths[i] =
-            MIN(available, MIN(40, text_label(NULL, 0, 0, available,
-                                              attachment_name(g_ptr_array_index(files, i))) +
+            MIN(available, MIN(40, (marked[i] ? tag_width : 0) +
+                                       text_label(NULL, 0, 0, available, attachment_name(file)) +
                                        1 + close_width));
+    }
     int chosen = CLAMP(ui->attachment_cursor, 0, (int)files->len - 1);
     ui->attachment_first = CLAMP(ui->attachment_first, 0, chosen);
     for (;;) {
@@ -344,8 +370,17 @@ void conversation_attachments_draw_row(view *ui)
                  COLOR_PAIR(ui->focus == ATTACHMENT_ROW && (int)i == chosen ? THEME_FOCUSED
                                                                             : THEME_PANEL_MUTED));
         mvwaddch(ui->attachment_bar, row, x, '[');
-        text_label(ui->attachment_bar, row, x + 1, width - 1 - close_width,
-                   attachment_name(g_ptr_array_index(files, i)));
+        int name_x = x + 1, name_width = width - 1 - close_width;
+        if (marked[i] && name_width > 0) {
+            wattron(ui->attachment_bar, A_BOLD);
+            text_label(ui->attachment_bar, row, name_x, MIN(tag_width - 1, name_width), tag);
+            wattroff(ui->attachment_bar, A_BOLD);
+            name_x += tag_width;
+            name_width -= tag_width;
+        }
+        if (name_width > 0)
+            text_label(ui->attachment_bar, row, name_x, name_width,
+                       attachment_name(g_ptr_array_index(files, i)));
         text_label(ui->attachment_bar, row, x + width - close_width, close_width, " 🗙]");
         ui->attachment_hits[i] = (click_range){x, width};
         ui->attachment_remove_hits[i] = (click_range){x + width - close_width + 1, glyph_width};

@@ -83,11 +83,21 @@ typedef struct {
     int row, x, width;
     size_t index;
 } message_file_region;
+/* A spoiler attachment not shown yet: its card covers rows from row, and a
+ * click anywhere on them shows it. The [ Mostrar ] button, when the card has
+ * room for it (button_width > 0), sits at button_x on button_row. index is the
+ * position in the message's "attachments" array. */
+typedef struct {
+    int row, rows, width, button_row, button_x, button_width;
+    size_t index;
+} message_spoiler_region;
 typedef struct {
     message_reaction_region reactions[20];
     size_t reaction_count;
     message_file_region *files;
     size_t file_count;
+    message_spoiler_region *spoilers;
+    size_t spoiler_count;
     message_row *rows;
     size_t count, capacity;
     int height; /* Physical rows after wrapping image tiles. */

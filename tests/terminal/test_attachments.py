@@ -5,6 +5,7 @@ from test_context import main as test_main
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from wcwidth import wcswidth
 from history_mock import HistoryMock
@@ -116,6 +117,54 @@ class Attachments(unittest.TestCase):
                 self.assertEqual(server.message_count, 0)
             finally:
                 self.assertTrue(terminal.close())
+
+    def test_space_or_a_click_marks_spoilers_and_the_send_hides_them(self):
+        with tempfile.TemporaryDirectory() as folder, HistoryMock(count=0) as server:
+            paths = [Path(folder, name) for name in ("a.txt", "b.txt", "SPOILER_c.txt")]
+            for path in paths:
+                path.write_text(path.name)
+            terminal = self.open(server)
+            try:
+                for path in paths:
+                    self.add_file(terminal, path)
+                # The server marks a SPOILER_ name on its own: it starts marked.
+                self.wait(terminal, "[SPOILER SPOILER_c.txt 🗙]")
+                terminal.send("\x1b[Z")
+                self.wait(terminal, "Foco: Anexos")
+                terminal.send(" ")  # Space marks the selected file, the first one.
+                self.wait(terminal, "[SPOILER a.txt 🗙]")
+                terminal.send(" ")  # And unmarks it.
+                self.wait(terminal, "[a.txt 🗙]")
+                self.click(terminal, "b.txt")  # A click on the name marks it too.
+                self.wait(terminal, "[SPOILER b.txt 🗙]")
+                terminal.send("\x1bOC ")  # The SPOILER_ file cannot be unmarked.
+                self.wait(terminal, "Nomes SPOILER_ são spoiler.")
+                self.assertIn("[SPOILER SPOILER_c.txt 🗙]", self.screen(terminal))
+                terminal.send("\x1bOD\x1bOD ")
+                self.wait(terminal, "[SPOILER a.txt 🗙]")
+                terminal.send("\t")
+                self.wait(terminal, "Foco: Mensagem")
+                terminal.send("\n")
+                self.wait(terminal, "Mensagem confirmada")
+                request = next(r for r in server.requests if r[1].endswith("/messages"))
+                self.assertEqual(request[3]["spoiler_attachments"], "[0,1,2]")
+                self.assertEqual(
+                    [part["name"] for part in server.uploads[0]], [p.name for p in paths]
+                )
+                # The sender's own message hides them as well, without their names.
+                terminal.resize(40, 100)
+                self.settled(terminal, lambda: self.screen(terminal).count("[ Mostrar ]") == 3)
+                for path in paths:
+                    self.assertNotIn(path.name, self.screen(terminal))
+                self.assertNotIn("SPOILER a.txt", self.screen(terminal))
+            finally:
+                self.assertTrue(terminal.close())
+
+    def settled(self, terminal, predicate, seconds=8):
+        deadline = time.monotonic() + seconds
+        while not predicate() and time.monotonic() < deadline:
+            terminal.read(0.03)
+        self.assertTrue(predicate(), self.screen(terminal))
 
     def test_attachment_block_stays_between_history_and_editor(self):
         with tempfile.TemporaryDirectory() as folder, HistoryMock(count=4) as server:

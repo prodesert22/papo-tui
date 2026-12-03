@@ -135,6 +135,86 @@ class Downloads(support.MessageInteractions):
             finally:
                 self.assertTrue(terminal.close())
 
+    def test_a_spoiler_card_hides_the_file_until_a_click_shows_it(self):
+        files = [("the-ending.jar", CONTENT), ("plain.jar", CONTENT)]
+        with self.serve(attachments=files) as server:
+            server.messages[0]["attachments"][0]["spoiler"] = True
+            server.messages[0]["attachments"][1]["spoiler"] = False
+            terminal = self.open(server)
+            try:
+                self.wait(terminal, "[ Mostrar ]")
+                self.wait(terminal, "plain.jar")
+                screen = self.screen(terminal)
+                self.assertIn("Spoiler", screen)
+                self.assertIn("Anexo · 2.50 KB", screen)
+                self.assertNotIn("the-ending", screen)
+                self.assertEqual(screen.count("[ ↓ ]"), 1)
+                self.click(terminal, "[ Mostrar ]")
+                self.wait(terminal, "the-ending.jar")
+                self.settled(terminal, lambda: self.screen(terminal).count("[ ↓ ]") == 2)
+                self.assertNotIn("[ Mostrar ]", self.screen(terminal))
+                self.assertEqual(server.downloads, [])
+            finally:
+                self.assertTrue(terminal.close())
+
+    def test_a_shown_spoiler_stays_shown_through_updates_and_a_reload(self):
+        with self.serve(attachments=[("the-ending.jar", CONTENT)], mock=RealtimeMock) as server:
+            server.messages[0]["attachments"][0]["spoiler"] = True
+            terminal = self.open(server)
+            try:
+                self.wait(terminal, "Tempo real conectado")
+                self.click(terminal, "[ Mostrar ]")
+                self.wait(terminal, "the-ending.jar")
+                server.emit(
+                    {
+                        "type": "attachment_moderation_update",
+                        "channel_id": CHANNEL,
+                        "message_id": server.messages[0]["id"],
+                        "attachment_id": uuid(900),
+                        "status": "sensitive",
+                    }
+                )
+                self.wait(terminal, "Moderação: sensitive")
+                self.assertIn("the-ending.jar", self.screen(terminal))
+                # A reconnection reloads the conversation: the message arrives
+                # again from the server, still marked as a spoiler.
+                pages = sum("/messages" in r[1] for r in server.requests)
+                server.disconnect()
+                self.settled(
+                    terminal,
+                    lambda: sum("/messages" in r[1] for r in server.requests) > pages,
+                    seconds=15,
+                )
+                self.wait(terminal, "Tempo real conectado")
+                self.wait(terminal, "the-ending.jar")
+                self.assertNotIn("[ Mostrar ]", self.screen(terminal))
+            finally:
+                self.assertTrue(terminal.close())
+
+    def test_the_message_menu_shows_every_spoiler_of_the_message(self):
+        files = [("first-twist.bin", b"first"), ("second-twist.bin", b"second")]
+        with self.serve(attachments=files) as server:
+            for attachment in server.messages[0]["attachments"]:
+                attachment["spoiler"] = True
+            terminal = self.open(server)
+            try:
+                self.settled(terminal, lambda: self.screen(terminal).count("[ Mostrar ]") == 2)
+                self.assertIn("Anexo · 5 bytes", self.screen(terminal))
+                self.right_click(terminal, "Mensagem 0001")
+                self.click(terminal, "Mostrar spoilers")
+                self.wait(terminal, "first-twist.bin")
+                self.wait(terminal, "second-twist.bin")
+                self.assertNotIn("[ Mostrar ]", self.screen(terminal))
+                # Nothing is left to show: the menu no longer offers it.
+                self.right_click(terminal, "Mensagem 0001")
+                self.wait(terminal, "Baixar anexos")
+                self.assertNotIn("Mostrar spoiler", self.screen(terminal))
+                terminal.send("\x1b")
+                self.settled(terminal, lambda: "Baixar anexos" not in self.screen(terminal))
+                self.assertEqual(server.downloads, [])
+            finally:
+                self.assertTrue(terminal.close())
+
     def test_context_menu_download_uses_the_same_dialog(self):
         with tempfile.TemporaryDirectory() as folder, self.serve() as server:
             target = Path(folder, "menu.jar")

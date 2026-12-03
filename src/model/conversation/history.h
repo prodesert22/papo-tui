@@ -11,6 +11,8 @@
 /* Messages per history request; the server answers 30 when limit is absent. */
 #define HISTORY_PAGE_LIMIT 100
 #define HISTORY_BYTE_LIMIT (4U * 1024U * 1024U)
+/* Spoiler attachments a session remembers as shown. */
+#define HISTORY_REVEALED_LIMIT 4096
 
 typedef struct history history;
 typedef enum {
@@ -75,6 +77,14 @@ bool history_take_edit_result(history *h, char message[37], bool *success);
  * keeps the server's version; the UI shows this text over it meanwhile. */
 bool history_pending_edit(history *h, const char *message, const char **content);
 bool history_react(history *h, const char *message, const json_t *emoji, bool remove);
+/* Shows the spoiler attachments of a loaded message: the one at index of its
+ * "attachments", or every one with SIZE_MAX. Each stays shown, also when the
+ * message reloads, until this account's session on the server ends; nothing
+ * is sent to the server. Shown attachments carry "_papo_revealed": true.
+ * Returns whether one was hidden before. */
+bool history_reveal_spoilers(history *h, const char *message, size_t index);
+/* Whether an attachment of a message is a spoiler not shown yet. */
+bool history_spoiler_hidden(const json_t *attachment);
 void history_reactors_open(history *h, const char *message);
 void history_reactors_close(history *h);
 void history_reactors_more(history *h);

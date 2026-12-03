@@ -74,6 +74,7 @@ that do not report Ctrl+/ can reach global help through contextual help's
 | Ctrl+B outside the media player | Open pinned messages in the current conversation |
 | Ctrl+E in the editor | Choose an emoji |
 | Ctrl+O or Anexar | Choose files to attach |
+| Space on a pending attachment, or a click on its name | Mark or unmark it as a [spoiler](attachments.md#spoilers) |
 | Ctrl+V in a conversation | Paste copied files, an image, or text from the local clipboard |
 | Shift+Enter or Ctrl+O on a voice channel in the channel list | Open its message history |
 | Enter, → or a click on the voice channel of your call | Show that call instead of its messages; see [Call view](voice-calls.md#call-view) |
@@ -89,6 +90,7 @@ that do not report Ctrl+/ can reach global help through contextual help's
 | Shift+E during message navigation | Show who reacted |
 | Right-click a message | Open its context menu directly |
 | Click **[ ↓ ]** on an attachment card | Choose where to save that attachment |
+| Click a **Spoiler** card | Show that spoiler attachment |
 | Ctrl+Space, m / M in the channel list, or right-click a channel | Open channel mute and notification settings |
 | ↑ in the focused, empty editor | Edit your newest message in loaded history |
 | Enter while editing a message | Save the edit |

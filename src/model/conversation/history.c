@@ -37,11 +37,78 @@ static void cost_free(gpointer p)
     free(cost);
 }
 
+bool history_spoiler_hidden(const json_t *attachment)
+{
+    return json_is_true(json_object_get(attachment, "spoiler")) &&
+           !json_is_true(json_object_get(attachment, "_papo_revealed"));
+}
+
+/* A message that arrives again, from a page or an event, keeps the spoilers
+ * the reader already showed. */
+static void stamp_revealed(history *h, json_t *m)
+{
+    if (!h->revealed || !g_hash_table_size(h->revealed))
+        return;
+    size_t i;
+    json_t *attachment;
+    json_array_foreach(json_object_get(m, "attachments"), i, attachment)
+    {
+        const char *id = history_internal_str(attachment, "id");
+        if (id && history_spoiler_hidden(attachment) && g_hash_table_contains(h->revealed, id))
+            json_object_set_new(attachment, "_papo_revealed", json_true());
+    }
+}
+
+static void forget_revealed(history *h)
+{
+    g_queue_clear(&h->revealed_order);
+    if (h->revealed)
+        g_hash_table_remove_all(h->revealed);
+}
+
+static void remember_revealed(history *h, const char *id)
+{
+    if (!h->revealed)
+        h->revealed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    if (!h->revealed || !id || !history_uuid(id) || g_hash_table_contains(h->revealed, id))
+        return;
+    if (g_hash_table_size(h->revealed) >= HISTORY_REVEALED_LIMIT)
+        g_hash_table_remove(h->revealed, g_queue_pop_head(&h->revealed_order));
+    char *key = g_strdup(id);
+    g_hash_table_add(h->revealed, key);
+    g_queue_push_tail(&h->revealed_order, key);
+}
+
+bool history_reveal_spoilers(history *h, const char *message, size_t index)
+{
+    if (!h)
+        return false;
+    json_t *m = history_find_message(h, message);
+    json_t *attachments = json_object_get(m, "attachments");
+    bool revealed = false;
+    size_t i;
+    json_t *attachment;
+    json_array_foreach(attachments, i, attachment)
+    {
+        if ((index != SIZE_MAX && i != index) || !history_spoiler_hidden(attachment))
+            continue;
+        /* Shown now even if it cannot be remembered for a later reload. */
+        remember_revealed(h, history_internal_str(attachment, "id"));
+        revealed |= !json_object_set_new(attachment, "_papo_revealed", json_true());
+    }
+    if (revealed) {
+        history_internal_measure_message(h, m, true);
+        ++h->messages_revision;
+    }
+    return revealed;
+}
+
 message_cost *history_internal_measure_message(history *h, json_t *m, bool changed)
 {
     message_cost *cost = g_hash_table_lookup(h->costs, m);
     if (cost && !changed)
         return cost;
+    stamp_revealed(h, m);
     size_t bytes = json_dumpb(m, NULL, 0, JSON_COMPACT);
     if (!bytes)
         return NULL;
@@ -399,6 +466,9 @@ void history_destroy(history *h)
     json_decref(h->queried);
     json_decref(h->summary_ids);
     g_hash_table_destroy(h->costs);
+    forget_revealed(h);
+    if (h->revealed)
+        g_hash_table_destroy(h->revealed);
     history_internal_actions_destroy(h);
     free(h);
 }
@@ -1180,6 +1250,7 @@ bool history_poll(history *h)
         h->notification_queued = false;
         h->notification_channel[0] = h->notification_mode[0] = 0;
         h->context = auth_context_generation(h->auth);
+        forget_revealed(h); /* Another account, or a new session. */
         chat_assets_destroy(h->assets);
         h->assets = chat_assets_create();
         inbox_reset(h->inbox);

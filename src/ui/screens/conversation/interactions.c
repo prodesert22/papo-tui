@@ -11,6 +11,7 @@ enum {
     ADD_REACTION,
     REPLY,
     ORIGINAL,
+    SHOW_SPOILER,
     DOWNLOAD_ATTACHMENT,
     PIN_MESSAGE,
     VIEW_PROFILE,
@@ -40,7 +41,10 @@ void conversation_reply_label(view *ui, const char *id, int width, char *label, 
         const char *content = conversation_str(m, "content");
         if (!*content) {
             json_t *attachment = json_array_get(json_object_get(m, "attachments"), 0);
-            content = attachment ? conversation_str(attachment, "original_file_name") : "[embed]";
+            content = !attachment ? "[embed]"
+                      : json_is_true(json_object_get(attachment, "spoiler"))
+                          ? _("[Spoiler]")
+                          : conversation_str(attachment, "original_file_name");
         }
         snprintf(raw, sizeof(raw), "%s: %s", history_message_author(ui->model, m), content);
     } else
@@ -640,6 +644,16 @@ static bool action_allowed(view *ui, int action, const json_t *message)
     permissions *p = auth_permissions(ui->connections->items[ui->active_tab].auth);
     if (action == EDIT_MESSAGE || action == DELETE_MESSAGE)
         return permissions_message(p, message, action == EDIT_MESSAGE) == PERMISSION_ALLOWED;
+    if (action == SHOW_SPOILER) {
+        size_t index;
+        json_t *attachment;
+        json_array_foreach(json_object_get(message, "attachments"), index, attachment)
+        {
+            if (history_spoiler_hidden(attachment))
+                return true;
+        }
+        return false;
+    }
     if (action == DOWNLOAD_ATTACHMENT)
         return conversation_download_available(ui, message) &&
                history_permission(ui->model, PERMISSION_READ_CHANNEL) == PERMISSION_ALLOWED;
@@ -775,6 +789,8 @@ static void message_action(view *ui, int action)
         }
     } else if (action == ORIGINAL && *original)
         history_jump(ui->model, original);
+    else if (action == SHOW_SPOILER)
+        history_reveal_spoilers(ui->model, ui->selected_message, SIZE_MAX);
     else if (action == DOWNLOAD_ATTACHMENT)
         conversation_download_menu(ui, ui->selected_message);
     else if (action == VIEW_PROFILE)
@@ -1158,6 +1174,10 @@ bool conversation_interactions_mouse(view *ui, const MEVENT *event)
             conversation_download_start(ui, hit->id, (int)hit->index);
             return true;
         }
+        if (hit->kind == SPOILER_HIT) {
+            history_reveal_spoilers(ui->model, hit->id, hit->index);
+            return true;
+        }
         if (hit->kind == REACTION_HIT) {
             json_t *emoji = json_array_get(json_object_get(m, "reactions"), hit->index);
             if (!history_react(ui->model, hit->id, emoji, history_reaction_mine(m, emoji)))
@@ -1305,11 +1325,17 @@ void conversation_interactions_draw(view *ui)
                                                      : _("Remover servidor"));
         }
     } else if (ui->context_open) {
+        size_t spoilers = 0, index;
+        json_t *attachment;
+        json_array_foreach(
+            json_object_get(history_find_message(ui->model, ui->selected_message), "attachments"),
+            index, attachment) spoilers += history_spoiler_hidden(attachment);
         const char *labels[] = {
             _("Ver quem reagiu"),
             _("Adicionar reação"),
             _("Responder"),
             _("Ir para mensagem original"),
+            spoilers > 1 ? _("Mostrar spoilers") : _("Mostrar spoiler"),
             json_array_size(json_object_get(history_find_message(ui->model, ui->selected_message),
                                             "attachments")) > 1
                 ? _("Baixar anexos")

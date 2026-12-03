@@ -420,7 +420,10 @@ void inbox_observe_message(inbox *b, const json_t *message)
                             json_integer(json_array_size(attachments)));
         if (text_field(first, "mime_type", 127, false))
             json_object_set(preview, "attachment_mime", json_object_get(first, "mime_type"));
-        if (text_field(first, "original_file_name", 255, false))
+        /* A spoiler's name stays out of alerts; its kind of file is kept. */
+        if (json_is_true(json_object_get(first, "spoiler")))
+            json_object_set_new(preview, "attachment_spoiler", json_true());
+        else if (text_field(first, "original_file_name", 255, false))
             json_object_set(preview, "attachment_name",
                             json_object_get(first, "original_file_name"));
     }

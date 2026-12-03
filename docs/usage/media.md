@@ -18,7 +18,8 @@ large or unsupported image).
 ## Open media and play video
 
 Click a media preview to open it, or use Ctrl+J, select the message and media, then
-press Enter. In Normal mode, visible video attachments download automatically in the background
+press Enter. A spoiler has no preview until you show it; see
+[Spoilers](attachments.md#spoilers). In Normal mode, visible video attachments download automatically in the background
 to generate a static cover; they do not play or produce sound in the history.
 This consumes bandwidth even before you open the player. Opening the player
 reuses that same download, whether it is still running or already cached.
