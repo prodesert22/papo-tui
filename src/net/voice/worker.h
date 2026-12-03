@@ -22,6 +22,7 @@ typedef enum {
     PAD,
     DESCRIBED,
     WATCH,
+    ROUTES,
     FRAME_SIZE,
     SCREEN_MUTE,
     SHARE_START,
@@ -34,8 +35,9 @@ typedef struct {
     audio_config config;
     voice_offer_layout layout;
     unsigned slots, line;
-    int first_seq, width, height;
-    unsigned publisher; /* WATCH: stands for who is subscribed; 0 for unknown. */
+    int width, height;
+    unsigned publisher;                /* WATCH: stands for who is subscribed; 0 for unknown. */
+    guint32 routes[VOICE_VIDEO_SLOTS]; /* ROUTES: what each slot lets through; 0 for nothing. */
     bool flag;
     char *text, *type;
     json_t *ice;
@@ -71,14 +73,22 @@ typedef struct {
     GMutex gate_lock;
     bool boundary, keyframe_wait, have_timestamp;
     guint32 last_timestamp;
-    int first_seq, codec; /* codec: a voice_codec, 0 without a decoder. */
+    int codec; /* A voice_codec, 0 without a decoder. */
     uint64_t pending_generation;
     /* Whose stream the line carries, and whose is awaited: the gate learns of
      * a new occupant when its packets come, not when it is asked for, since a
      * subscription may be refused or land on the other line. */
     unsigned occupant, pending_occupant;
-    gint keyframe_asked; /* Atomic: voice_keyframe_due. */
-    gint generation;     /* Atomic: the generation of frames now produced. */
+    /* Servers that report their routes (papo-backend#57) stamp each packet
+     * with its route as the only CSRC. Once routed, the line lets through
+     * only route's packets (none while it is 0); admitted is the route the
+     * decoder was last given, so the first packet of another waits for a
+     * keyframe. Under gate_lock. */
+    bool routed;
+    guint32 route, admitted;
+    gint keyframe_wanted; /* Atomic: route's packets come and no keyframe yet. */
+    gint keyframe_asked;  /* Atomic: voice_keyframe_due. */
+    gint generation;      /* Atomic: the generation of frames now produced. */
     /* The time of the packet the generation began with. A decoder holds
      * pictures back, a card's several: one from before is not the new
      * screen's, whenever it comes out. Under gate_lock. */

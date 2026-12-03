@@ -31,9 +31,12 @@ def linux_steps():
 def rows(job):
     """(platform, arch) of each row a job's matrix runs."""
     matrix = WORKFLOW["jobs"][job]["strategy"]["matrix"]
+    include = matrix.get("include", [])
     if "arch" in matrix:
-        return {("linux", arch) for arch in matrix["arch"]}
-    return {(row["platform"], row["arch"]) for row in matrix["include"]}
+        # A list of architectures, with each runner's platform in include when it is not Linux.
+        platform = next((row["platform"] for row in include if "platform" in row), "linux")
+        return {(platform, arch) for arch in matrix["arch"]}
+    return {(row["platform"], row["arch"]) for row in include}
 
 
 class WorkflowParity(unittest.TestCase):
@@ -172,7 +175,7 @@ class WorkflowParity(unittest.TestCase):
         ]
         self.assertEqual(same(ours), same(package["steps"][1:]))
         build = next(step for step in package["steps"] if step.get("id") == "release-build")
-        self.assertEqual(build["env"], {"RELEASE_REF": "${{ inputs.ref }}"})
+        self.assertEqual(build["env"], {"RELEASE_VERSION": "${{ inputs.version }}"})
 
 
 class WindowsToolchain(unittest.TestCase):

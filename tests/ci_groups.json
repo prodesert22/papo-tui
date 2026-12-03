@@ -1,0 +1,14 @@
+{
+  "linux": [
+    {"id": "media", "parts": 2, "areas": ["media"]},
+    {"id": "conversations", "parts": 1, "areas": ["dms", "interactions", "history", "send", "search", "voice"]},
+    {"id": "notifications-emoji", "parts": 1, "areas": ["notifications", "emoji", "audio", "language", "ui", "text"]},
+    {"id": "servers-members", "parts": 1, "areas": ["members", "admin", "permissions", "servers", "profiles", "settings", "packaging"]},
+    {"id": "signin-network", "parts": 1, "areas": ["auth", "network", "realtime", "platform", "input", "harness", "contract"]}
+  ],
+  "windows": [
+    {"id": "members-settings", "parts": 1, "areas": ["members", "settings", "history", "send", "notifications"]},
+    {"id": "servers-permissions", "parts": 1, "areas": ["admin", "permissions", "profiles", "dms", "servers"]},
+    {"id": "messages-media", "parts": 1, "areas": ["interactions", "search", "media", "auth", "platform", "audio", "harness", "input", "language", "emoji", "packaging", "network", "ui", "voice", "text", "realtime", "contract"]}
+  ]
+}

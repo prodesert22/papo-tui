@@ -124,8 +124,17 @@ def schemas():
         "presence_activity": shape("presence_activity", {}, []),
         "heartbeat": shape("heartbeat", {}, []),
         "heartbeat_ack": shape("heartbeat_ack", {}, []),
+        # channel_id and peer_id come only with asynchronous voice signalling
+        # errors (papo-backend#57); replies to a client event carry neither.
         "error": shape(
-            "error", {"message": {"type": "string"}, "code": {"type": "string"}}, ["message"]
+            "error",
+            {
+                "message": {"type": "string"},
+                "code": {"type": "string"},
+                "channel_id": uuid(),
+                "peer_id": {"type": "string", "minLength": 1},
+            },
+            ["message"],
         ),
     }
     presence = {
@@ -160,10 +169,15 @@ def schemas():
         "properties": voice_state,
         "required": ["user_id", "muted", "camera_on", "screen_sharing"],
     }
+    # peer_id names one entry into a call, video_codec the room's codec
+    # (papo-backend#57). Both stay optional: older instances send neither.
+    peer_id = {"type": "string", "minLength": 1}
     values["voice_joined"] = shape(
         "voice_joined",
         {
             "channel_id": uuid(),
+            "peer_id": peer_id,
+            "video_codec": {"enum": ["vp8", "vp9", "h264"]},
             "members": {"type": "array", "items": voice_member},
             "active_speakers": {"type": "array", "items": uuid()},
         },
@@ -175,7 +189,9 @@ def schemas():
         ["channel_id", "user_id", "muted", "camera_on", "screen_sharing"],
     )
     values["voice_leave"] = shape(
-        "voice_leave", {"channel_id": uuid(), "user_id": uuid()}, ["channel_id", "user_id"]
+        "voice_leave",
+        {"channel_id": uuid(), "user_id": uuid(), "peer_id": peer_id},
+        ["channel_id", "user_id"],
     )
     values["active_speaker_update"] = shape(
         "active_speaker_update",
@@ -191,10 +207,38 @@ def schemas():
         },
         "required": ["track_id", "user_id"],
     }
+    revision = {"type": "integer", "minimum": 1}
     values["voice_audio_routes"] = shape(
         "voice_audio_routes",
-        {"channel_id": uuid(), "routes": {"type": "array", "items": route}},
+        {
+            "channel_id": uuid(),
+            "peer_id": peer_id,
+            "revision": revision,
+            "routes": {"type": "array", "items": route},
+        },
         ["channel_id", "routes"],
+    )
+    # Every instance that sends voice_video_routes names the peer, numbers the
+    # snapshot and stamps each route's packets with rtp_route_id as their CSRC.
+    video_route = {
+        "type": "object",
+        "properties": {
+            "track_id": {"type": "string"},
+            "user_id": uuid(),
+            "kind": {"enum": ["video", "screen"]},
+            "rtp_route_id": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+        },
+        "required": ["track_id", "user_id", "kind", "rtp_route_id"],
+    }
+    values["voice_video_routes"] = shape(
+        "voice_video_routes",
+        {
+            "channel_id": uuid(),
+            "peer_id": peer_id,
+            "revision": revision,
+            "routes": {"type": "array", "items": video_route},
+        },
+        ["channel_id", "peer_id", "revision", "routes"],
     )
     return values
 

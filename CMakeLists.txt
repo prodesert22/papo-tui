@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(
     papo_tui
-    VERSION 1.0.0
+    VERSION 1.0.2
     LANGUAGES C)
 # Pre-release label of this version (alpha.N, beta.N or rc.N); empty for a final release, such as
 # 1.0.0. With a label, the version reads 1.0.0-beta.3 and package managers order it before the final

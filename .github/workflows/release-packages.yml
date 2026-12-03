@@ -73,6 +73,8 @@ jobs:
           for file in dist/release.py dist/assemble.py dist/arch/verify.sh; do
             cp ".release-tooling/$file" "$file"
           done
+          # The version the tag names, checked once; the build step reads it as CI's does.
+          echo "RELEASE_VERSION=$(python3 dist/release.py "$RELEASE_REF" --require-head)" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -124,9 +126,7 @@ jobs:
             flatpak-v2-${{ matrix.arch }}-26.08-
       - name: Build, test and package Linux targets concurrently
         id: release-build
-        run: |
-          version="$(build/test-env/bin/python dist/release.py "$RELEASE_REF" --require-head)"
-          build/test-env/bin/python dist/ci_linux.py --arch "$BUILD_ARCH" --version "$version"
+        run: build/test-env/bin/python dist/ci_linux.py --arch "$BUILD_ARCH" --version "$RELEASE_VERSION"
       - uses: actions/cache/save@v4
         if: always() && !cancelled() && steps.release-cache.outcome == 'success' && steps.release-cache.outputs.cache-hit != 'true' && steps.release-build.outputs.dependencies-ready == 'true'
         with:
@@ -158,10 +158,18 @@ jobs:
             ~/.local/share/flatpak
             build/release-tasks/flatpak/source/.flatpak-builder/downloads
           key: ${{ steps.flatpak-cache.outputs.cache-primary-key }}
+      # The sources of the dependencies are kept with the run, never published with the release.
       - uses: actions/upload-artifact@v4
         with:
           name: packages-linux-${{ matrix.arch }}
-          path: build/artifacts/*
+          path: |
+            build/artifacts/*
+            !build/artifacts/*sources.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sources-linux-${{ matrix.arch }}
+          path: build/artifacts/*sources.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
@@ -171,7 +179,7 @@ jobs:
           path: |
             build/release-tasks/logs/*
             build/release-tasks/*/source/build/ci-logs/*
-            build/release-tasks/*/source/build/release/Testing/Temporary/**
+            build/release-tasks/*/source/build/*/Testing/Temporary/**
 
   windows:
     if: inputs.systems != 'linux'
@@ -249,7 +257,14 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: packages-windows-${{ matrix.arch }}
-          path: build/artifacts/*
+          path: |
+            build/artifacts/*
+            !build/artifacts/*sources.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sources-windows-${{ matrix.arch }}
+          path: build/artifacts/*sources.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()

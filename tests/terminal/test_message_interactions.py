@@ -343,8 +343,9 @@ class MessageInteractions(support.MessageInteractions):
                 self.click(terminal, "[☕ 2]")
                 self.wait(terminal, "[☕ 3]")
                 self.settled(terminal, lambda: len(server.reaction_calls) == 1)
-                # A reaction reloads the history, and a new one is refused until that ends:
-                # wait for the reload's read to reach the server, then for its redraw.
+                # A reaction reloads the history, and a new one is refused until that ends: wait
+                # for the reload's read to reach the server, then for the end of its notice, which
+                # the history clears once the reload has replaced it.
                 reacted = next(
                     i
                     for i, r in enumerate(server.requests)
@@ -358,7 +359,9 @@ class MessageInteractions(support.MessageInteractions):
                     ),
                     seconds=8,
                 )
-                terminal.read(0.5)
+                self.settled(
+                    terminal, lambda: "Recuperando canais" not in self.screen(terminal), seconds=8
+                )
                 self.click(terminal, "[☕ 3]")
                 self.wait(terminal, "[☕ 2]")
                 self.settled(terminal, lambda: len(server.reaction_calls) == 2)

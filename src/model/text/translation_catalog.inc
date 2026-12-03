@@ -438,6 +438,7 @@ static const translation_entry translation_entries[] = {
     {"", "Chamada conectada", NULL, {"Call connected", NULL}},
     {"", "Chamada de voz", NULL, {"Voice call", NULL}},
     {"", "Chamada encerrada: conexão ou sessão interrompida.", NULL, {"Call ended: connection or session interrupted.", NULL}},
+    {"", "Chamada encerrada: o canal de voz foi excluído.", NULL, {"Call ended: the voice channel was deleted.", NULL}},
     {"", "Chamada encerrada: permissão de voz removida.", NULL, {"Call ended: voice permission removed.", NULL}},
     {"", "Chat/Chamada", NULL, {"Chat/Call", NULL}},
     {"", "Chaveiro indisponível. A sessão fica apenas nesta execução.", NULL, {"Keyring unavailable. The session lasts only for this run.", NULL}},

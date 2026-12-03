@@ -7,6 +7,36 @@ full details are available in `releases/`.
 
 Upcoming changes are recorded in [Unreleased](releases/Unreleased.md).
 
+## [1.0.2]
+
+### Fixed
+
+- A voice call ending or failing to connect because of a late message about
+  an earlier call, on servers that identify each entry into a call.
+- Shared screens briefly showing pieces of the screen watched before, or
+  staying blank, on servers that report which screen each video slot carries.
+- An open media viewer or audio closing by itself, pictures and avatars being
+  downloaded again and the whole screen being redrawn, in the Debian and
+  Fedora packages among others.
+
+### Changed
+
+- A deleted voice channel ends your call with a notice that says so, and the
+  deletion of another voice channel no longer ends it.
+
+See the [full 1.0.2 release notes](releases/v1.0.2.md).
+
+## [1.0.1]
+
+### Fixed
+
+- Videos recorded with the phone held upright, or upside down, playing on
+  their side in the media viewer.
+- **[Renovar]** on the account screen disappearing, and ignoring clicks, while
+  the program was reading data in the background.
+
+See the [full 1.0.1 release notes](releases/v1.0.1.md).
+
 ## [1.0.0]
 
 ### Added

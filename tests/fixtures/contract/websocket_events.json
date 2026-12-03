@@ -167,6 +167,48 @@
     ]
   },
   {
+    "type": "voice_joined",
+    "channel_id": "00000000-0000-0000-0000-000000000003",
+    "peer_id": "00000000-0000-0000-0000-00000000000b",
+    "video_codec": "vp8",
+    "members": [],
+    "active_speakers": []
+  },
+  {
+    "type": "voice_audio_routes",
+    "channel_id": "00000000-0000-0000-0000-000000000003",
+    "peer_id": "00000000-0000-0000-0000-00000000000b",
+    "revision": 1,
+    "routes": [
+      {
+        "track_id": "papo-audio-0",
+        "user_id": "00000000-0000-0000-0000-000000000002",
+        "kind": "audio"
+      }
+    ]
+  },
+  {
+    "type": "voice_video_routes",
+    "channel_id": "00000000-0000-0000-0000-000000000003",
+    "peer_id": "00000000-0000-0000-0000-00000000000b",
+    "revision": 2,
+    "routes": [
+      {
+        "track_id": "papo-video-0",
+        "user_id": "00000000-0000-0000-0000-000000000002",
+        "kind": "screen",
+        "rtp_route_id": 4294967295
+      }
+    ]
+  },
+  {
+    "type": "voice_video_routes",
+    "channel_id": "00000000-0000-0000-0000-000000000003",
+    "peer_id": "00000000-0000-0000-0000-00000000000b",
+    "revision": 3,
+    "routes": []
+  },
+  {
     "type": "active_speaker_update",
     "channel_id": "00000000-0000-0000-0000-000000000003",
     "user_ids": [
@@ -177,6 +219,12 @@
     "type": "voice_leave",
     "channel_id": "00000000-0000-0000-0000-000000000003",
     "user_id": "00000000-0000-0000-0000-000000000002"
+  },
+  {
+    "type": "voice_leave",
+    "channel_id": "00000000-0000-0000-0000-000000000003",
+    "user_id": "00000000-0000-0000-0000-000000000001",
+    "peer_id": "00000000-0000-0000-0000-00000000000b"
   },
   {
     "type": "presence_activity"
@@ -191,6 +239,19 @@
     "type": "error",
     "message": "Erro sintético",
     "code": "fixture_error"
+  },
+  {
+    "type": "error",
+    "message": "sala de voz encerrada",
+    "code": "voice-room-closed",
+    "channel_id": "00000000-0000-0000-0000-000000000003"
+  },
+  {
+    "type": "error",
+    "message": "SDP inválido",
+    "code": "voice-invalid-sdp",
+    "channel_id": "00000000-0000-0000-0000-000000000003",
+    "peer_id": "00000000-0000-0000-0000-00000000000b"
   },
   {
     "type": "future_event",

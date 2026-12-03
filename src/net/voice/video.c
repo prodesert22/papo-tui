@@ -14,8 +14,10 @@
  * RGB frames of the size the application asks for. The server reuses a slot
  * for another publisher without renegotiating, so a gate in front of the
  * decoder drops what the slot still carries of its previous occupant and
- * waits for a keyframe of the new one (papo-backend#48 reports first_seq for
- * an exact boundary).
+ * waits for a keyframe of the new one. Servers that report their routes
+ * (papo-backend#57) stamp every packet of an assignment with its route as the
+ * only CSRC, which tells late and early packets apart exactly; with older
+ * ones, a new occupant is recognised by its RTP timestamps.
  *
  * Each line's decoder is a pipeline of its own, fed by the gate, and the line
  * itself ends in a sink that takes everything. A decoder that fails returns
@@ -62,7 +64,6 @@ void voice_video_init(voice_audio *a)
         video_slot *s = &a->video[i];
         g_mutex_init(&s->gate_lock);
         g_mutex_init(&s->frame_lock);
-        s->first_seq = -1;
         s->generation_from = GST_CLOCK_TIME_NONE;
     }
 }
@@ -186,18 +187,24 @@ static bool admit(video_slot *s, GstBuffer *buffer)
     if (!buffer || !gst_rtp_buffer_map(buffer, GST_MAP_READ, &rtp))
         return true;
     guint32 timestamp = gst_rtp_buffer_get_timestamp(&rtp);
-    guint16 sequence = gst_rtp_buffer_get_seq(&rtp);
     const guint8 *payload = gst_rtp_buffer_get_payload(&rtp);
     guint size = gst_rtp_buffer_get_payload_len(&rtp);
+    guint32 route = gst_rtp_buffer_get_csrc_count(&rtp) ? gst_rtp_buffer_get_csrc(&rtp, 0) : 0;
     g_mutex_lock(&s->gate_lock);
     bool key = voice_codec_keyframe((voice_codec)s->codec, payload, size);
     bool pass = true;
-    if (s->boundary) {
+    if (s->routed) {
+        /* Late packets of the slot's previous assignment and early ones of
+         * the next carry another route; none passes while there is none. */
+        if (!s->route || route != s->route)
+            pass = false;
+        else if (route != s->admitted) {
+            s->admitted = route;
+            s->keyframe_wait = true;
+        }
+    } else if (s->boundary) {
         gint32 delta = (gint32)(timestamp - s->last_timestamp);
-        bool previous = s->first_seq >= 0 ? (gint16)(sequence - (guint16)s->first_seq) < 0
-                                          : s->have_timestamp && delta > -SAME_STREAM_BEFORE &&
-                                                delta < SAME_STREAM_AFTER;
-        if (previous)
+        if (s->have_timestamp && delta > -SAME_STREAM_BEFORE && delta < SAME_STREAM_AFTER)
             pass = false;
         else {
             s->boundary = false;
@@ -212,8 +219,13 @@ static bool admit(video_slot *s, GstBuffer *buffer)
             s->keyframe_wait = false;
             g_atomic_int_set(&s->generation, (gint)s->pending_generation);
             s->generation_from = GST_BUFFER_PTS(buffer);
-        } else
+        } else {
             pass = false;
+            /* The server asked the publisher for one when the route began,
+             * but it may have come before the route was known here. */
+            if (s->routed)
+                g_atomic_int_set(&s->keyframe_wanted, 1);
+        }
     }
     g_mutex_unlock(&s->gate_lock);
     gst_rtp_buffer_unmap(&rtp);
@@ -539,11 +551,20 @@ static void demote(voice_audio *a, video_slot *s, const char *reason)
     }
     voice_worker_emit(a, json_pack("{s:s,s:i}", "type", "video_error", "slot", (int)s->index));
 }
+/* Asks the line's publisher for a keyframe, on its way through ask. */
+static void ask_keyframe(video_slot *s)
+{
+    if (s->pad)
+        gst_pad_send_event(
+            s->pad, gst_video_event_new_upstream_force_key_unit(GST_CLOCK_TIME_NONE, TRUE, 0));
+}
 void voice_video_poll(voice_audio *a)
 {
     gint64 now = g_get_monotonic_time();
     for (unsigned i = 0; i < VOICE_VIDEO_SLOTS; ++i) {
         video_slot *s = &a->video[i];
+        if (g_atomic_int_compare_and_exchange(&s->keyframe_wanted, 1, 0))
+            ask_keyframe(s);
         if (!s->decoder)
             continue;
         GstBus *bus = gst_element_get_bus(s->decoder);
@@ -579,10 +600,11 @@ void voice_video_command(voice_audio *a, const audio_command *c)
             /* The line's own occupant again continues its timestamps: taking
              * them for an earlier occupant's would cut its stream for good. */
             bool same = c->publisher && c->publisher == s->occupant;
-            s->boundary = !same;
-            s->keyframe_wait = same;
+            /* With routes, the subscription brings a route of its own, and
+             * its first keyframe begins the generation. */
+            s->boundary = !same && !s->routed;
+            s->keyframe_wait = same || s->routed;
             s->pending_occupant = c->publisher;
-            s->first_seq = c->first_seq;
             s->pending_generation = c->epoch;
             g_mutex_unlock(&s->gate_lock);
             /* The setting may have changed since the decoder was made, or
@@ -596,6 +618,14 @@ void voice_video_command(voice_audio *a, const audio_command *c)
                     voice_worker_emit(
                         a, json_pack("{s:s,s:i}", "type", "video_error", "slot", (int)i));
             }
+        }
+    } else if (c->kind == ROUTES) {
+        for (unsigned i = 0; i < VOICE_VIDEO_SLOTS; ++i) {
+            video_slot *s = &a->video[i];
+            g_mutex_lock(&s->gate_lock);
+            s->routed = true;
+            s->route = c->routes[i];
+            g_mutex_unlock(&s->gate_lock);
         }
     } else if (c->kind == FRAME_SIZE && c->slots < VOICE_VIDEO_SLOTS) {
         video_slot *s = &a->video[c->slots];
@@ -620,7 +650,9 @@ void voice_video_close(voice_audio *a)
         g_mutex_lock(&s->gate_lock);
         s->boundary = s->keyframe_wait = s->have_timestamp = false;
         s->occupant = s->pending_occupant = 0;
-        s->first_seq = -1;
+        s->routed = false;
+        s->route = s->admitted = 0;
+        g_atomic_int_set(&s->keyframe_wanted, 0);
         s->generation_from = GST_CLOCK_TIME_NONE;
         s->codec = 0;
         g_mutex_unlock(&s->gate_lock);

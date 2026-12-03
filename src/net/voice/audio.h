@@ -25,10 +25,6 @@ void voice_audio_destroy(voice_audio *audio);
 bool voice_audio_devices(voice_audio *audio);
 bool voice_audio_start(voice_audio *audio, uint64_t epoch, const audio_config *config,
                        const voice_offer_layout *layout, const json_t *ice, bool test_only);
-/* A new occupant is expected in every video slot: nothing the slots carried
- * before reaches the frames until a keyframe of another stream, or until the
- * sequence number first_seq when the server reports it (first_seq < 0 when
- * not). Later frames carry generation. */
 /* Starts sending the screen on a send-only video line in codec ("VP8", "VP9"
  * or "H264"): the capture runs apart from the call, so its failure ends only the
  * share ("share_error"). The worker then offers once the encoder has caps. */
@@ -47,13 +43,17 @@ bool voice_audio_share_sending(voice_audio *audio);
  * own output switch still applies on top. */
 bool voice_audio_screen_mute(voice_audio *audio, bool muted);
 /* A subscription to publisher is about to fill a video slot: frames carry
- * generation once its first keyframe arrives. What the slot still delivers of
- * an earlier occupant is told apart by first_seq (the server's first sequence
- * number, -1 when it gives none) or by its RTP timestamps, which a new
- * publisher does not continue. A slot that already carries publisher's stream
- * goes on with its timeline: only the wait for a keyframe applies. */
-bool voice_audio_watch(voice_audio *audio, uint64_t generation, int first_seq,
-                       const char *publisher);
+ * generation once its first keyframe arrives. Until the server reports its
+ * routes, what the slot still delivers of an earlier occupant is told apart by
+ * its RTP timestamps, which a new publisher does not continue; a slot that
+ * already carries publisher's stream goes on with its timeline, and only the
+ * wait for a keyframe applies. */
+bool voice_audio_watch(voice_audio *audio, uint64_t generation, const char *publisher);
+/* The server's routes (papo-backend#57): routes[slot] is the route ID whose
+ * packets the slot decodes, carried as their only CSRC, or 0 for none. From
+ * the first call on, each slot lets through only its route's packets, starting
+ * at a keyframe of each new route, which it asks for while it waits. */
+bool voice_audio_routes(voice_audio *audio, const uint32_t routes[VOICE_VIDEO_SLOTS]);
 /* Pixel size frames of slot are scaled to, letterboxed; 0 x 0 keeps 320x180. */
 bool voice_audio_frame_size(voice_audio *audio, unsigned slot, int width, int height);
 /* Counts frames decoded in slot; any thread may read it. */
