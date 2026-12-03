@@ -12,7 +12,7 @@ from test_context import main as test_main
 from terminal_support import ObservedScreen, PosixTerminal, TerminalStream
 from terminal_sync import FIRST_MARKER, MARKERS, Message, ProtocolError, SyncParser, marker
 
-POSIX = "POSIX pseudo-terminal reads"
+POSIX = "POSIX pseudo-terminal reads; ConPTY is not synchronized yet"
 
 # Output around the messages that must reach the screen unchanged: an OSC 8 hyperlink, an OSC 52
 # copy, a Kitty graphics transfer, a title and plain text with a lone Esc key echo.

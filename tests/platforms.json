@@ -221,5 +221,19 @@
         "PosixTerminalReads.test_only_a_resize_that_runs_out_of_time_is_counted": "POSIX resize signal; test_terminal_windows.py covers the ConPTY resize"
       }
     }
+  },
+  "tests/unit/test_terminal_sync.py": {
+    "skips": {
+      "windows": {
+        "SynchronizedTerminal.test_a_frame_written_in_pieces_is_never_read_halfway": "POSIX pseudo-terminal reads; ConPTY is not synchronized yet",
+        "SynchronizedTerminal.test_a_program_that_never_settles_fails_with_its_state": "POSIX pseudo-terminal reads; ConPTY is not synchronized yet",
+        "SynchronizedTerminal.test_a_resize_waits_for_the_frame_at_the_new_size": "POSIX pseudo-terminal reads; ConPTY is not synchronized yet",
+        "SynchronizedTerminal.test_markers_stay_out_of_pastes_and_unfinished_sequences": "POSIX pseudo-terminal reads; ConPTY is not synchronized yet",
+        "SynchronizedTerminal.test_opening_waits_for_the_first_frame_and_the_program_settled": "POSIX pseudo-terminal reads; ConPTY is not synchronized yet",
+        "SynchronizedTerminal.test_out_of_order_or_unasked_answers_and_nested_frames_fail": "POSIX pseudo-terminal reads; ConPTY is not synchronized yet",
+        "SynchronizedTerminal.test_read_waits_for_pending_work_except_what_a_fixture_withholds": "POSIX pseudo-terminal reads; ConPTY is not synchronized yet",
+        "SynchronizedTerminal.test_send_returns_after_the_acknowledged_frame_however_late": "POSIX pseudo-terminal reads; ConPTY is not synchronized yet"
+      }
+    }
   }
 }
