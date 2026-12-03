@@ -149,7 +149,9 @@ def collect_msys(package, destination):
     # The all-source archive includes exact upstream sources and packaging patches.
     complete = list(recipes[0].parent.glob("*.src.tar.*"))
     if not complete:
-        raise RuntimeError("MSYS2 did not produce a complete source archive")
+        # makepkg-mingw once ended without output or error here: name what it left behind.
+        found = sorted(path.name for path in recipes[0].parent.iterdir())
+        raise RuntimeError(f"MSYS2 did not produce a complete source archive for {base}: {found}")
     for source in complete:
         shutil.copy2(source, destination / source.name)
     remove_tree(work)
