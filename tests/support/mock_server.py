@@ -17,6 +17,31 @@ import websocket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+def spoiler_indexes(raw, count):
+    """The attachments a spoiler_attachments field marks, as papo-backend#63
+    reads it: absent, empty, null or [] marks none; anything but a JSON array
+    of integers within the uploaded attachments is invalid (None)."""
+    raw = (raw or "").strip()
+    if raw in ("", "null"):
+        return set()
+    try:
+        indexes = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(indexes, list) or any(
+        type(index) is not int or not 0 <= index < count for index in indexes
+    ):
+        return None
+    return set(indexes)
+
+
+def spoiler_name(name):
+    """papo-backend#63 also marks a file whose stored name starts with SPOILER_."""
+    name = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(c for c in name if ord(c) >= 32 and not 127 <= ord(c) < 160)
+    return name.strip().startswith("SPOILER_")
+
+
 class ChunkedBody:
     """Synthetic progressive response body for media streaming fixtures.
 
@@ -567,8 +592,12 @@ class MockServer:
                 if (
                     not content_type.startswith("multipart/form-data;")
                     or not {"channel_id", "content"} <= set(body)
-                    or set(body) - {"channel_id", "content", "reply_to"}
+                    or set(body) - {"channel_id", "content", "reply_to", "spoiler_attachments"}
                 ):
+                    self.respond(400)
+                    return
+                spoilers = spoiler_indexes(body.get("spoiler_attachments"), len(uploads))
+                if spoilers is None:
                     self.respond(400)
                     return
                 if not authorized(cookie):
@@ -606,6 +635,7 @@ class MockServer:
                             "original_file_name": upload["name"],
                             "mime_type": upload["mime"],
                             "size_bytes": len(upload["data"]),
+                            "spoiler": i in spoilers or spoiler_name(upload["name"]),
                         }
                         for i, upload in enumerate(uploads)
                     ],

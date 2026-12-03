@@ -558,6 +558,19 @@ int conversation_walk(view *ui, int first, bool paint, bool save, int *anchor)
                                              getbegx(ui->body) + 2 + r->indent + r->x + file->x, 1,
                                              file->width, file->index);
                 }
+                for (size_t k = 0; k < blocks->spoiler_count; ++k) {
+                    const message_spoiler_region *spoiler = &blocks->spoilers[k];
+                    if ((int)row < spoiler->row || (int)row >= spoiler->row + spoiler->rows)
+                        continue;
+                    int x = 2 + r->indent + r->x;
+                    if ((int)row == spoiler->button_row && spoiler->button_width)
+                        mvwchgat(ui->body, y, x + spoiler->button_x, spoiler->button_width, A_BOLD,
+                                 THEME_PANEL_ACTIVE, NULL);
+                    conversation_message_hit(ui, conversation_str(m, "id"), SPOILER_HIT,
+                                             getbegy(ui->body) + y, getbegx(ui->body) + x, 1,
+                                             MIN(spoiler->width, width - r->indent - r->x),
+                                             spoiler->index);
+                }
                 for (size_t k = 0; k < blocks->reaction_count; ++k) {
                     const message_reaction_region *reaction = &blocks->reactions[k];
                     if (reaction->row != (int)row)

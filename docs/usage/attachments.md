@@ -34,6 +34,46 @@ If access is revoked before sending, the files remain in the draft.
 Editing an existing message preserves that send draft; finish or cancel editing
 before adding files. Signing out or closing the application discards the attached files.
 
+## Spoilers
+
+A spoiler keeps a file hidden from the others until each of them chooses to see
+it, such as a picture that gives away the end of a film.
+
+**Mark a file as a spoiler.** Before sending, select the file in the pending
+attachments with Left/Right and press Space, or click its name. The file then
+shows as **[SPOILER filename 🗙]**; press Space or click it again to unmark it.
+A file whose name starts with `SPOILER_` (in capitals, as on Discord) is always
+sent as a spoiler, because the server marks it by its name; it starts marked
+and **Nomes SPOILER_ são spoiler.** (SPOILER_ names are spoilers) appears if
+you try to unmark it. The mark stays with the file in the draft and in a failed
+send that you retry. It is set only when the message is sent: editing the
+message later does not change it. A server without spoiler support receives the
+file as an ordinary attachment.
+
+**See a spoiler.** A spoiler appears in the history as a **▒ Spoiler** card
+with the kind of file and its size, such as `Imagem · 2.46 KB`, and a
+**[ Mostrar ]** (Show) button. Its name, preview, video cover and download
+button stay hidden, and nothing of the file is downloaded. A file whose name
+starts with `SPOILER_` is hidden the same way, even when the server did not
+mark it. Click the card, or choose **Mostrar spoiler** (Show spoiler) in the
+message menu, to show it; with several hidden spoilers the item reads
+**Mostrar spoilers** and shows all of them, including the message's
+[hidden text](formatting-and-links.md#hidden-text-spoilers). The file then
+appears as any other attachment. Your own spoilers are hidden the same way.
+Ultralight mode writes a spoiler as a line such as
+`Imagem: Spoiler · 2523 bytes`, which a click also shows.
+
+**Hide it again.** What you show stays shown while the conversation is open,
+also when it reloads. Choose **Ocultar spoiler** (Hide spoiler), or
+**Ocultar spoilers**, in the message menu to hide it again without leaving.
+Opening another conversation or another server tab and coming back hides every
+spoiler again, as does signing out.
+
+Replies to a message whose only content is a spoiler show **[Spoiler]** instead
+of the file name. **Baixar anexo** in the message menu still saves a hidden
+spoiler; its save dialog, and the list of **Baixar anexos**, then show the file
+name.
+
 ## Paste files and images
 
 **Ctrl+V** accepts files copied in a file manager, PNG/JPEG images (including

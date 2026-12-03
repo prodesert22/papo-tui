@@ -317,6 +317,10 @@ msgstr "%s is not responding."
 msgid "%s precisa de pelo menos uma tecla."
 msgstr "%s needs at least one key."
 
+#: src/ui/media/message_blocks.c
+msgid "%s · %s · Moderação: %s"
+msgstr "%s · %s · Moderation: %s"
+
 #: src/ui/screens/conversation/drawing.c
 msgid "%s · %s · microfone %s · áudio %s%s"
 msgstr "%s · %s · microphone %s · audio %s%s"
@@ -1088,6 +1092,10 @@ msgstr "Application"
 #: src/main.c
 msgid "Argumento desconhecido ou repetido. Use papo-tui --help.\n"
 msgstr "Unknown or repeated argument. Use papo-tui --help.\n"
+
+#: src/app/instances.c
+msgid "Arquivo com spoiler"
+msgstr "File marked as a spoiler"
 
 #: src/ui/components/updates.c
 msgid "Arquivo conferido. Salvando…"
@@ -3206,6 +3214,10 @@ msgid "Espaço"
 msgstr "Space"
 
 #: src/ui/components/help.c
+msgid "Espaço / clique no nome"
+msgstr "Space / click the name"
+
+#: src/ui/components/help.c
 msgid "Espaço no fim"
 msgstr "Space at the end"
 
@@ -4229,6 +4241,10 @@ msgstr "Newest first"
 msgid "Marcar como lido"
 msgstr "Mark as read"
 
+#: src/ui/components/help.c
+msgid "Marcar ou desmarcar o anexo selecionado como spoiler"
+msgstr "Mark or unmark the selected attachment as a spoiler"
+
 #: src/config/keymap.c src/ui/components/help.c
 msgid "Marcar ou desmarcar todos os anexos em Baixar anexos"
 msgstr "Mark or unmark every attachment in Baixar anexos"
@@ -4484,6 +4500,14 @@ msgstr "Show or hide the media's properties"
 #: src/ui/screens/inbox.c
 msgid "Mostrar prévia: inclui o texto da mensagem no aviso do sistema."
 msgstr "Show preview: includes the message's text in the system alert."
+
+#: src/ui/screens/conversation/interactions.c
+msgid "Mostrar spoiler"
+msgstr "Show spoiler"
+
+#: src/ui/screens/conversation/interactions.c
+msgid "Mostrar spoilers"
+msgstr "Show spoilers"
 
 #: src/config/key_binding.c
 msgid "Mouse %u"
@@ -4780,6 +4804,10 @@ msgstr "Name: "
 #: src/ui/components/settings.c
 msgid "Nomes"
 msgstr "Names"
+
+#: src/ui/screens/conversation/attachments.c
+msgid "Nomes SPOILER_ são spoiler."
+msgstr "SPOILER_ names are spoilers."
 
 #: src/ui/components/settings.c
 msgid "Nomes mostra cada emoji como :nome:, inclusive os do servidor, em vez de imagens."
@@ -5723,6 +5751,14 @@ msgstr "The username or password exceeded the client's limit."
 msgid "O usuário precisa ter pelo menos 3 caracteres."
 msgstr "The username needs at least 3 characters."
 
+#: src/ui/screens/conversation/interactions.c
+msgid "Ocultar spoiler"
+msgstr "Hide spoiler"
+
+#: src/ui/screens/conversation/interactions.c
+msgid "Ocultar spoilers"
+msgstr "Hide spoilers"
+
 #: src/ui/components/settings.c src/ui/input/profile_commands.c src/ui/screens/conversation/members.c
 msgid "Ocupado"
 msgstr "Busy"
@@ -6503,6 +6539,10 @@ msgstr "Scroll to load more · Esc close"
 msgid "Role para cima para carregar anteriores."
 msgstr "Scroll up to load earlier ones."
 
+#: src/ui/screens/conversation/attachments.c
+msgid "SPOILER"
+msgstr "SPOILER"
+
 #: src/net/auth/client.c
 msgid "Saindo da conta…"
 msgstr "Signing out…"
@@ -6950,6 +6990,10 @@ msgstr "Sounds"
 #: src/ui/screens/inbox.c
 msgid "Sons neste aparelho: toca os sons de notificação e de chamada de voz."
 msgstr "Sounds on this device: plays the notification and voice call sounds."
+
+#: src/ui/media/message_blocks.c
+msgid "Spoiler"
+msgstr "Spoiler"
 
 #: src/ui/components/settings.c
 msgid "Status"
@@ -7579,6 +7623,10 @@ msgstr "[ Connecting… ]"
 msgid "[ Entrar ]"
 msgstr "[ Sign in ]"
 
+#: src/ui/media/message_blocks.c
+msgid "[ Mostrar ]"
+msgstr "[ Show ]"
+
 #: src/ui/screens/login.c
 msgid "[ Sair da conta ]"
 msgstr "[ Sign out ]"
@@ -7886,6 +7934,10 @@ msgstr "[No more results]"
 #: src/ui/components/emoji_picker.c
 msgid "[Servidor]"
 msgstr "[Server]"
+
+#: src/model/conversation/interactions.c src/ui/screens/conversation/interactions.c
+msgid "[Spoiler]"
+msgstr "[Spoiler]"
 
 #: src/ui/screens/inbox.c
 msgid "[Todas as DMs]"

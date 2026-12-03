@@ -1326,6 +1326,18 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
 {
     /* All of a frame, from its first byte to its cursor, for the test executable. */
     test_sync_frame_begin();
-    draw_conversation(ui, auth, scope);
+    /* ncurses takes a new terminal size as soon as it notices the signal, also
+     * inside doupdate, before the loop reads its KEY_RESIZE. A frame laid out
+     * for the old size is then drawn again for the new one, so no frame ends
+     * at the new size showing the old layout over the cleared screen. */
+    for (int pass = 0; pass < 3; ++pass) {
+        if (ui->width != COLS || ui->height != LINES) {
+            conversation_layout(ui);
+            scope = DRAW_ALL;
+        }
+        draw_conversation(ui, auth, scope);
+        if (ui->width == COLS && ui->height == LINES)
+            break;
+    }
     test_sync_frame_end();
 }

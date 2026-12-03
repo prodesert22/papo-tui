@@ -65,6 +65,13 @@ const char *outbox_reply(outbox *box, const char *channel_id);
 const GPtrArray *outbox_attachments(outbox *box, const char *channel_id);
 bool outbox_add_attachment(outbox *box, const char *channel_id, attachment_file *file);
 bool outbox_remove_attachment(outbox *box, const char *channel_id, guint64 file_id);
+/* Whether a draft file goes as a spoiler: marked here, or named SPOILER_,
+ * which the server always marks (attachment_spoiler_name). The mark stays with
+ * the file in the draft and in a failed send's retry. */
+bool outbox_attachment_spoiler(outbox *box, const char *channel_id, guint64 file_id);
+/* False when the file is not in the draft, or when unmarking a SPOILER_ name. */
+bool outbox_set_attachment_spoiler(outbox *box, const char *channel_id, guint64 file_id,
+                                   bool spoiler);
 /* Accepted text, reply and files leave the draft at once (optimistic send).
  * Sends of a channel with one already queued or in flight wait behind it. */
 outbox_submit_result outbox_submit(outbox *box, const char *channel_id,

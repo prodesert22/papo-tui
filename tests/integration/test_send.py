@@ -40,6 +40,36 @@ class Sending(unittest.TestCase):
                 [p["data"] for p in server.uploads[0]], [b"\x00\xff\x1bBinary\r\n", b"second"]
             )
             self.assertEqual(server.sent_messages[0]["content"], "")
+            # Without a spoiler the request has no spoiler_attachments field.
+            request = next(r for r in server.requests if r[1].endswith("/messages"))
+            self.assertNotIn("spoiler_attachments", request[3])
+
+    def test_spoiler_marks_travel_with_the_files_and_their_retry(self):
+        with tempfile.TemporaryDirectory() as folder, MockServer("send-drop-once") as server:
+            names = ("plain.txt", "SPOILER_named.txt", "marked.png", "other.txt")
+            paths = [Path(folder, name) for name in names]
+            for path in paths:
+                path.write_text(path.name)
+            result = self.probe(
+                server,
+                "retry",
+                PAPO_SEND_TEXT="",
+                PAPO_SEND_FILES="\n".join(map(str, paths)),
+                PAPO_SEND_SPOILERS="2",
+            )
+            self.assertTrue(result["saved"])
+            # The SPOILER_ name is marked by the server anyway, so the draft
+            # shows it marked and refuses to unmark it.
+            self.assertEqual(result["draft_spoilers"], [False, True, True, False])
+            self.assertEqual(result["second_state"], CONFIRMED)
+            sends = [r[3] for r in server.requests if r[1].endswith("/messages")]
+            # The uncertain send and its explicit retry carry the same marks.
+            self.assertEqual([body.get("spoiler_attachments") for body in sends], ["[1,2]"] * 2)
+            self.assertEqual(
+                [a["spoiler"] for a in server.sent_messages[-1]["attachments"]],
+                [False, True, True, False],
+            )
+            self.assertEqual(result["draft_files"], 0)
 
     def test_attachment_added_after_uncertain_send_is_a_new_message(self):
         with tempfile.TemporaryDirectory() as folder, MockServer("send-drop") as server:

@@ -66,10 +66,26 @@ static void failures_and_cancellation(void)
     attachment_unref(file);
     g_bytes_unref(bytes);
 }
+/* The cases of papo-backend#63's TestHasSpoilerFileNamePrefix, plus the
+ * Windows separator and the Unicode spaces the server also trims. */
+static void spoiler_names(void)
+{
+    const char *marked[] = {"SPOILER_foto.png",     "SPOILER_",         "pasta/SPOILER_x.png",
+                            "C:\\a\\SPOILER_x.png", "  SPOILER_x.png",  "\u00a0SPOILER_x.png",
+                            "\tSPOILER_x.png",      "SPO\x01ILER_x.png"};
+    const char *plain[] = {"spoiler_photo.png", "Spoiler_x.png",  "SPOILER", "SPOILERx.png",
+                           "foto SPOILER_.png", "SPOILER_/x.png", "",        "SPOILER\xff_x"};
+    for (size_t i = 0; i < G_N_ELEMENTS(marked); ++i)
+        g_assert_true(attachment_spoiler_name(marked[i]));
+    for (size_t i = 0; i < G_N_ELEMENTS(plain); ++i)
+        g_assert_false(attachment_spoiler_name(plain[i]));
+    g_assert_false(attachment_spoiler_name(NULL));
+}
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/attachments/private-snapshot", private_snapshot);
     g_test_add_func("/attachments/failures-cancellation", failures_and_cancellation);
+    g_test_add_func("/attachments/spoiler-names", spoiler_names);
     return g_test_run();
 }

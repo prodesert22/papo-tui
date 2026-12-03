@@ -78,6 +78,11 @@ struct history {
     struct history_actions *actions;
     struct history_discovery *discovery;
     GHashTable *costs;
+    /* Attachment UUIDs whose spoiler the reader chose to show, for this
+     * account's session on this server; owned keys, oldest first in
+     * revealed_order (borrowed), bounded by HISTORY_REVEALED_LIMIT. */
+    GHashTable *revealed;
+    GQueue revealed_order;
     uint64_t cost_sequence, cost_sweep, maintenance, directory_used;
     void (*media_update)(void *, const json_t *);
     void *media_context;

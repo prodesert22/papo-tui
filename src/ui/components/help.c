@@ -177,6 +177,8 @@ static const help_row rows[] = {
     {HELP_EDITOR_BUTTONS, N_("← / →"), N_("Escolher um anexo ou um dos botões Anexar e Emojis")},
     {HELP_EDITOR_BUTTONS, N_("Enter"),
      N_("Abrir o botão selecionado ou a confirmação de remover anexo")},
+    {HELP_EDITOR_BUTTONS, N_("Espaço / clique no nome"),
+     N_("Marcar ou desmarcar o anexo selecionado como spoiler")},
     {HELP_EDITOR_BUTTONS, N_("{k:conversation.attach} / {k:conversation.emojis}"),
      N_("Anexar arquivos ou abrir o seletor de emojis")},
     {HELP_EDITOR_BUTTONS | HELP_SETTINGS_BUTTON, N_("Esc"), N_("Voltar ao editor ou ao histórico")},

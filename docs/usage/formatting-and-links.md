@@ -23,6 +23,8 @@ markers, and other people see the formatting in their own clients.
 | `1. item` or `1) item` | numbered items, counting from the first number |
 | `---` or `***` on a line of its own | a short **───** rule |
 | a block between two lines of ```` ``` ```` | a box with a darker background across the message width, holding the lines inside exactly as written |
+| `\|\|hidden text\|\|` | the text hidden as **▒** blocks until you show it; see [Hidden text (spoilers)](#hidden-text-spoilers) |
+| `spoiler: hidden text` at the start of a line, or `**spoiler:** hidden text` anywhere | the rest of that line hidden as **▒** blocks, without the `spoiler:` label |
 
 Line breaks and blank lines appear as you typed them. Put a backslash before a
 marker to show it as written, such as `\*not italic\*`. Markers without a
@@ -30,6 +32,29 @@ partner, such as a lone `**`, also stay as written. HTML tags, tables and
 indented text are shown as plain text, and nothing is downloaded for an image
 written as `![description](address)`: the history shows its description and
 address.
+
+## Hidden text (spoilers)
+
+Text between `||` and `||`, as on Discord, is a spoiler: the history shows a
+**▒** for each of its characters until you show it. A line that starts with
+`spoiler:` and a space, also after `>` or a list bullet, hides the rest of that
+line, and so does `**spoiler:**` and a space anywhere, which is how messages
+bridged from Discord write a Discord spoiler. The `spoiler:` label itself is
+never shown: once shown, only the text after the colon appears. `spoiler`
+matches in any case, a `spoiler:` in the middle of a sentence written without
+`**` stays as written, and nothing inside code or after a backslash, as in
+`\|\|`, is hidden.
+
+Click the hidden text to show the message's hidden text, or choose **Mostrar
+spoiler** (Show spoiler) in the message menu, which also shows its
+[spoiler attachments](attachments.md#spoilers). **Ocultar spoiler** (Hide
+spoiler) hides it again, and leaving the conversation hides it too. Formatting,
+links and mentions inside a spoiler appear once it is shown; while it is hidden
+its links open nothing and a GIF link inside it is not loaded. Replies, system
+notifications, the notification center and the pinned and search lists always
+show a spoiler as **▒▒▒▒▒**. **Copiar texto** (Copy text) copies the message as
+written, spoilers included; selecting hidden text with the mouse copies the
+blocks.
 
 Some lines change meaning, as in other Markdown editors. A line of `---` right
 below a text line makes that text a title, and a line right after a quote

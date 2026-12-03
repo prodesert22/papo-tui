@@ -98,6 +98,31 @@ int main(int argc, char **argv)
         }
         g_strfreev(files);
     }
+    /* Indexes of the draft files to mark as spoilers, then every file's state
+     * as the draft reports it before the send takes them. */
+    json_t *draft_spoilers = json_array();
+    const char *marks = g_getenv("PAPO_SEND_SPOILERS");
+    const GPtrArray *drafted = outbox_attachments(box, channel);
+    if (marks && drafted) {
+        gchar **indexes = g_strsplit(marks, ",", -1);
+        for (size_t i = 0; indexes[i]; ++i) {
+            guint64 index = g_ascii_strtoull(indexes[i], NULL, 10);
+            guint64 file =
+                index < drafted->len ? attachment_id(g_ptr_array_index(drafted, (guint)index)) : 0;
+            /* Marking twice is harmless; a SPOILER_ name refuses unmarking. */
+            saved &= outbox_set_attachment_spoiler(box, channel, file, true) &&
+                     outbox_set_attachment_spoiler(box, channel, file, true);
+        }
+        g_strfreev(indexes);
+    }
+    for (guint i = 0; drafted && i < drafted->len; ++i) {
+        guint64 file = attachment_id(g_ptr_array_index(drafted, i));
+        bool marked = outbox_attachment_spoiler(box, channel, file);
+        json_array_append_new(draft_spoilers, json_boolean(marked));
+        if (marked && outbox_set_attachment_spoiler(box, channel, file, false) &&
+            !outbox_set_attachment_spoiler(box, channel, file, true))
+            saved = false;
+    }
     outbox_submit_result submitted =
         !strcmp(mode, "read") ? OUTBOX_EMPTY : outbox_submit(box, channel, false, &id);
     /* An accepted send empties the draft; a new text of the same channel waits
@@ -273,6 +298,8 @@ int main(int argc, char **argv)
     json_object_set_new(result, "session", json_boolean(auth_has_session(session)));
     const GPtrArray *files = outbox_attachments(box, channel);
     json_object_set_new(result, "draft_files", json_integer(files ? files->len : 0));
+    json_object_set_new(result, "draft_spoilers", draft_spoilers);
+    draft_spoilers = NULL;
     json_object_set_new(result, "content", json_string(result_ready ? operation.content : ""));
     json_object_set_new(result, "operation_files",
                         json_integer(result_ready ? (json_int_t)operation.file_count : 0));
@@ -297,6 +324,7 @@ int main(int argc, char **argv)
     putchar('\n');
     json_decref(result);
 cleanup:
+    json_decref(draft_spoilers);
     json_decref(last_message);
     outbox_destroy(box);
     auth_destroy(session);

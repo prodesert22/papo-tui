@@ -643,17 +643,28 @@ class Members(unittest.TestCase):
                 self.drawer(terminal)
                 terminal.send("\x15")
                 self.click(terminal, "DMs")
-                self.wait(terminal, "Carol")
-                terminal.send("\x1bOH")
-                terminal.read(0.1)
 
                 def style(name):
                     row = next(
-                        i for i, line in enumerate(terminal.screen.display) if name in line[:24]
+                        (i for i, line in enumerate(terminal.screen.display) if name in line[:24]),
+                        None,
                     )
+                    if row is None:
+                        return None
                     cell = terminal.screen.buffer[row][2]
                     return cell.fg, cell.bg, cell.bold, cell.reverse
 
+                # A frame is drawn from the top, and Windows still reads it by
+                # pauses: wait for both rows before comparing them.
+                self.settled(terminal, lambda: style("Carol") and style("Bia"))
+                terminal.send("\x1bOH")
+                # Home selects Carol: the selected row is highlighted.
+                self.settled(
+                    terminal,
+                    lambda: (
+                        style("Carol") and style("Bia") and style("Carol")[1:] != style("Bia")[1:]
+                    ),
+                )
                 carol, bia = style("Carol"), style("Bia")
                 self.assertEqual(carol[0], bia[0])  # Both have the same role.
                 self.assertEqual(carol[0], "ff0000")

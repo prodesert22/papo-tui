@@ -21,6 +21,9 @@ typedef struct {
     char *text;
     uint64_t revision;
     GPtrArray *files;
+    /* Files of the draft marked as spoilers, by attachment_id. */
+    guint64 spoilers[ATTACHMENT_LIMIT];
+    unsigned spoiler_count;
 } draft;
 typedef struct {
     uint64_t id, generation, revision;
@@ -33,6 +36,7 @@ typedef struct {
     char *text;
     json_t *confirmed;
     GPtrArray *files;
+    uint32_t spoilers; /* Bit i: files[i] goes as a spoiler. */
     bool prefix_untouched, transmitted, cancelled;
 } operation;
 
@@ -371,6 +375,21 @@ bool outbox_add_attachment(outbox *box, const char *channel, attachment_file *fi
     g_ptr_array_add(item->files, attachment_ref(file));
     return true;
 }
+static bool draft_marked(const draft *item, guint64 id)
+{
+    for (unsigned i = 0; i < item->spoiler_count; ++i)
+        if (item->spoilers[i] == id)
+            return true;
+    return false;
+}
+static void draft_unmark(draft *item, guint64 id)
+{
+    for (unsigned i = 0; i < item->spoiler_count; ++i)
+        if (item->spoilers[i] == id) {
+            item->spoilers[i] = item->spoilers[--item->spoiler_count];
+            return;
+        }
+}
 bool outbox_remove_attachment(outbox *box, const char *channel, guint64 id)
 {
     if (!box || !valid_channel(channel) || !synchronize(box))
@@ -379,9 +398,51 @@ bool outbox_remove_attachment(outbox *box, const char *channel, guint64 id)
     for (guint i = 0; item && item->files && i < item->files->len; ++i)
         if (attachment_id(g_ptr_array_index(item->files, i)) == id) {
             g_ptr_array_remove_index(item->files, i);
+            draft_unmark(item, id);
             return true;
         }
     return false;
+}
+static const attachment_file *draft_file(const draft *item, guint64 id)
+{
+    for (guint i = 0; item && item->files && i < item->files->len; ++i)
+        if (attachment_id(g_ptr_array_index(item->files, i)) == id)
+            return g_ptr_array_index(item->files, i);
+    return NULL;
+}
+bool outbox_attachment_spoiler(outbox *box, const char *channel, guint64 id)
+{
+    if (!box || !valid_channel(channel) || !synchronize(box))
+        return false;
+    draft *item = find_draft(box, channel, false);
+    const attachment_file *file = draft_file(item, id);
+    return file && (draft_marked(item, id) || attachment_spoiler_name(attachment_name(file)));
+}
+bool outbox_set_attachment_spoiler(outbox *box, const char *channel, guint64 id, bool spoiler)
+{
+    if (!box || !valid_channel(channel) || !synchronize(box))
+        return false;
+    draft *item = find_draft(box, channel, false);
+    const attachment_file *file = draft_file(item, id);
+    if (!file || (!spoiler && attachment_spoiler_name(attachment_name(file))))
+        return false;
+    if (!spoiler)
+        draft_unmark(item, id);
+    else if (!draft_marked(item, id) && item->spoiler_count < ATTACHMENT_LIMIT)
+        item->spoilers[item->spoiler_count++] = id;
+    return true;
+}
+/* Bit i for files[i] that goes as a spoiler, marked or named SPOILER_. */
+static uint32_t draft_spoilers(const draft *item)
+{
+    uint32_t spoilers = 0;
+    for (guint i = 0; item && item->files && i < item->files->len && i < 32; ++i) {
+        const attachment_file *file = g_ptr_array_index(item->files, i);
+        if (draft_marked(item, attachment_id(file)) ||
+            attachment_spoiler_name(attachment_name(file)))
+            spoilers |= UINT32_C(1) << i;
+    }
+    return spoilers;
 }
 static GPtrArray *snapshot_files(const GPtrArray *files)
 {
@@ -404,7 +465,7 @@ static bool contains_files(const GPtrArray *draft_files, const GPtrArray *sent_f
 }
 
 static outbox_submit_result enqueue(outbox *box, const char *channel, const char *content,
-                                    const char *reply, const GPtrArray *files,
+                                    const char *reply, const GPtrArray *files, uint32_t spoilers,
                                     bool accept_duplicate, uint64_t *id)
 {
     bool nonempty;
@@ -457,6 +518,7 @@ static outbox_submit_result enqueue(outbox *box, const char *channel, const char
     memcpy(slot->channel, channel, strlen(channel) + 1);
     slot->text = snapshot;
     slot->files = file_copy;
+    slot->spoilers = spoilers;
     slot->prefix_untouched =
         editor && editor->text && !strncmp(editor->text, content, strlen(content));
     if (id)
@@ -503,7 +565,7 @@ outbox_submit_result outbox_submit(outbox *box, const char *channel, bool accept
     uint64_t accepted = 0;
     outbox_submit_result result =
         enqueue(box, channel, item && item->text ? item->text : "", item ? item->reply : "",
-                item ? item->files : NULL, accept_duplicate, &accepted);
+                item ? item->files : NULL, draft_spoilers(item), accept_duplicate, &accepted);
     if (result == OUTBOX_ACCEPTED) {
         /* The message appears in the history at once; its text, reply and files
          * leave the editor now and stay retryable in the operation. */
@@ -529,7 +591,7 @@ outbox_submit_result outbox_retry(outbox *box, uint64_t id, bool accept_duplicat
         return OUTBOX_CONFIRM_DUPLICATION;
     uint64_t accepted = 0;
     outbox_submit_result result = enqueue(box, item->channel, item->text, item->reply, item->files,
-                                          accept_duplicate, &accepted);
+                                          item->spoilers, accept_duplicate, &accepted);
     /* The retry replaces the failed entry instead of showing the text twice. */
     if (result == OUTBOX_ACCEPTED && (item = find_operation(box, id)))
         dispose_operation(item);
@@ -589,9 +651,9 @@ void outbox_poll(outbox *box)
         next->status = 403;
         return;
     }
-    if (next &&
-        auth_send_attachments(box->session, next->id, next->channel, next->text, next->reply,
-                              (attachment_file *const *)next->files->pdata, next->files->len)) {
+    if (next && auth_send_attachments(box->session, next->id, next->channel, next->text,
+                                      next->reply, (attachment_file *const *)next->files->pdata,
+                                      next->files->len, next->spoilers)) {
         next->state = OUTBOX_SENDING;
         box->active = next->id;
     }

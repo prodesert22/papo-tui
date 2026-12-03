@@ -233,6 +233,56 @@ class MediaTerminal(support.MediaTerminal):
             finally:
                 self.assertTrue(t.close())
 
+    def show_spoiler(self, terminal):
+        self.wait(terminal, "[ Mostrar ]")
+        for row, line in enumerate(terminal.screen.display):
+            if "[ Mostrar ]" in line:
+                terminal.click(row, wcswidth(line[: line.index("[ Mostrar ]")]) + 1)
+                return
+        self.fail("Missing [ Mostrar ]")
+
+    def attachment_requests(self, server):
+        return sum("/attachments/" in r[1] for r in server.requests)
+
+    def test_spoiler_media_is_neither_requested_nor_drawn_until_shown(self):
+        for protocol in protocols("sixel", "kitty", "iterm2"):
+            for mime, content in (("image/png", self.images["png"]), ("video/mp4", self.video)):
+                with (
+                    self.subTest(protocol=protocol, mime=mime),
+                    self.serve(content, mime, name="the-ending") as server,
+                ):
+                    server.messages[0]["attachments"][0]["spoiler"] = True
+                    t = self.open(server, protocol=protocol)
+                    try:
+                        self.wait(t, "[ Mostrar ]")
+                        # Even a video's automatic cover waits for the reader.
+                        t.read(1)
+                        self.assertEqual(self.attachment_requests(server), 0)
+                        self.assertEqual(t.stream.frames, [])
+                        self.assertNotIn("the-ending", "\n".join(t.screen.display))
+                        self.show_spoiler(t)
+                        self.wait_frames(t)
+                        self.assertTrue(
+                            any(r[1].endswith("/attachments/" + uuid(901)) for r in server.requests)
+                        )
+                        self.assertNotIn("[ Mostrar ]", "\n".join(t.screen.display))
+                    finally:
+                        self.assertTrue(t.close())
+
+    def test_spoiler_image_waits_for_the_reader_with_chafa_characters(self):
+        with self.serve(self.images["png"], "image/png", name="the-ending") as server:
+            server.messages[0]["attachments"][0]["spoiler"] = True
+            t = self.open(server, sixel=False)
+            try:
+                self.wait(t, "[ Mostrar ]")
+                t.read(1)
+                self.assertEqual(self.attachment_requests(server), 0)
+                self.show_spoiler(t)
+                self.settled(t, lambda: self.attachment_requests(server) == 1)
+                self.assertEqual(t.stream.frames, [])
+            finally:
+                self.assertTrue(t.close())
+
     def test_kitty_image_formats_use_graphics_pixels_and_delete_on_switch(self):
         for ext, mime in [
             ("png", "image/png"),

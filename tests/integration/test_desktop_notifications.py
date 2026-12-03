@@ -477,6 +477,21 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(body, "[2 anexos]")
             self.assertEqual(server.marked, [])
 
+    def test_spoilers_never_reach_the_notification(self):
+        with R8Mock(count=0) as server:
+            t = self.login(server)
+            t.send("\x1b[O")
+            body = self.alert_body(server, t, "Final: ||ele volta|| fim")
+            self.assertEqual(body, "Final: ▒▒▒▒▒ fim")
+            body = self.alert_body(server, t, "**spoiler:** o vilão é o pai", n=2)
+            self.assertEqual(body, "▒▒▒▒▒")
+            spoiler = dict(self.attachment("application/pdf", "fim.pdf"), spoiler=True)
+            body = self.alert_body(server, t, attachments=[spoiler], n=3)
+            self.assertEqual(body, "[Arquivo com spoiler]")
+            named = self.attachment("application/pdf", "SPOILER_fim.pdf")
+            body = self.alert_body(server, t, attachments=[named], n=4)
+            self.assertEqual(body, "[Arquivo com spoiler]")
+
     def test_text_with_attachments_keeps_both(self):
         with R8Mock(count=0) as server:
             t = self.login(server)

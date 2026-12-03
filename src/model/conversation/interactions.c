@@ -1,6 +1,7 @@
 #include "config/keymap.h"
 #include "model/conversation/discovery.h"
 #include "model/conversation/private.h"
+#include "model/text/spoiler.h"
 #include "model/text/translation.h"
 
 /* One auxiliary owner shares history's REST dispatcher. All JSON is owned here;
@@ -141,10 +142,17 @@ static json_t *reference_copy(const json_t *m)
         if (!author || json_object_set_new(copy, "external_author", author))
             goto fail;
     }
-    const char *content = s(m, "content");
+    /* Spoilers never reach a reply: neither the text they hide nor the name
+     * of a file marked as one. */
+    char *hidden = spoiler_hide(s(m, "content"));
+    if (!hidden)
+        goto fail;
+    const char *content = hidden;
     if (!*content) {
         json_t *attachment = json_array_get(json_object_get(m, "attachments"), 0);
-        content = attachment ? s(attachment, "original_file_name") : "[embed]";
+        content = !attachment                              ? "[embed]"
+                  : history_attachment_spoiler(attachment) ? _("[Spoiler]")
+                                                           : s(attachment, "original_file_name");
     }
     size_t bytes = MIN(strlen(content), 1024U);
     while (bytes && !g_utf8_validate(content, (gssize)bytes, NULL))
@@ -160,7 +168,9 @@ static json_t *reference_copy(const json_t *m)
         }
         offset = range.end;
     }
-    if (json_object_set_new(copy, "content", json_stringn(content, bytes)))
+    bool stored = !json_object_set_new(copy, "content", json_stringn(content, bytes));
+    g_free(hidden);
+    if (!stored)
         goto fail;
     return copy;
 fail:

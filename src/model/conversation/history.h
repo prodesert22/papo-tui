@@ -11,6 +11,8 @@
 /* Messages per history request; the server answers 30 when limit is absent. */
 #define HISTORY_PAGE_LIMIT 100
 #define HISTORY_BYTE_LIMIT (4U * 1024U * 1024U)
+/* Spoiler attachments a session remembers as shown. */
+#define HISTORY_REVEALED_LIMIT 4096
 
 typedef struct history history;
 typedef enum {
@@ -75,6 +77,24 @@ bool history_take_edit_result(history *h, char message[37], bool *success);
  * keeps the server's version; the UI shows this text over it meanwhile. */
 bool history_pending_edit(history *h, const char *message, const char **content);
 bool history_react(history *h, const char *message, const json_t *emoji, bool remove);
+/* Spoilers: attachments the sender marked (spoiler: true) or named SPOILER_,
+ * and the spoilers of a message's text (model/text/spoiler.h). They stay
+ * hidden until the reader shows them, and showing one lasts while the
+ * conversation stays open: leaving it, or this account's session ending,
+ * hides them again. Nothing is sent to the server. Shown ones carry
+ * "_papo_revealed" (attachments) or "_papo_text_revealed" (messages). */
+#define HISTORY_SPOILERS SIZE_MAX           /* Every spoiler of the message. */
+#define HISTORY_SPOILER_TEXT (SIZE_MAX - 1) /* The spoilers of its text. */
+/* Shows the attachment at that index of "attachments", the text or all of
+ * them; true when something was hidden. */
+bool history_reveal_spoilers(history *h, const char *message, size_t which);
+/* Hides again every spoiler of the message; true when one was shown. */
+bool history_hide_spoilers(history *h, const char *message);
+bool history_attachment_spoiler(const json_t *attachment);
+bool history_spoiler_hidden(const json_t *attachment);
+bool history_spoiler_shown(const json_t *attachment);
+bool history_text_spoilers(const json_t *message);
+bool history_text_hidden(const json_t *message);
 void history_reactors_open(history *h, const char *message);
 void history_reactors_close(history *h);
 void history_reactors_more(history *h);
