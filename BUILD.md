@@ -1155,8 +1155,10 @@ architectures into one directory, validate the complete release and create
 python dist/release.py v0.5.0 --assets build/artifacts
 ```
 
-This final check requires the complete asset set, including source archives;
-it rejects missing or extra artifacts. It does not publish a release. For a
+This final check requires the complete asset set, including the source archive
+`papo-tui-<version>-source.tar.gz`; it rejects missing or extra artifacts, so
+the dependency and Flatpak `*sources.tar.gz` archives, which are never
+published, must be left out. It does not publish a release. For a
 single local package, use its per-format commands above without this final
 all-platform check.
 
@@ -1180,27 +1182,66 @@ alongside them. This manual command does not validate release completeness.
 Prepare versions on `dev` and open a pull request to `main`. Release-preparation
 commit titles use English and start with `Release MAJOR.MINOR.PATCH: ...`.
 Update CMakeLists.txt, CHANGELOG.md and the complete versioned release notes,
-consolidating Unreleased and leaving it empty in the same commit. Release
-automation requires a push to main that increases the CMake version; published
-releases and existing tags are never replaced or moved.
+consolidating Unreleased and leaving it empty in the same commit.
 
-A pre-release such as **0.6.0-beta.1** is published from its tag instead of
+Before merging, rehearse the release on the pull request's branch:
+
+```sh
+gh workflow run release.yml --ref release-1.0.2
+```
+
+The rehearsal checks the version and its notes as the tag will, then runs the
+release's builds, tests and packages on every target, without creating a tag
+or a release. Merging into `main` releases nothing by itself. After the merge,
+sign an annotated tag on the merge commit and push it:
+
+```sh
+git switch main && git pull --ff-only
+git tag --sign v1.0.2 --message "Papo TUI 1.0.2"
+git push origin v1.0.2
+```
+
+The tag runs the Release workflow. It refuses a tag whose signature GitHub does
+not verify, a final tag whose commit is not on `main`, and a tag that differs
+from the CMake version or has no notes. It builds, tests and packages every
+target, then creates a **draft** release with the packages, the source archive
+and `SHA256SUMS`. The sources of the dependencies are never release assets: they
+stay in the run's `sources-*` artifacts, which expire, so keep a copy of them.
+A published release is never replaced.
+
+Build the Termux package from the tag (see [Termux](#termux-android-arm64)),
+setting `TERMUX_PKG_VERSION` and `TERMUX_PKG_SHA256` in the copied recipe to the
+tag and its archive,
+`https://codeload.github.com/prodesert22/papo-tui/tar.gz/refs/tags/v1.0.2`.
+Then sign the release on the machine that holds the release key:
+
+```sh
+dist/sign-release.sh v1.0.2 /path/to/termux-packages/output/papo-tui_1.0.2_aarch64.deb
+```
+
+It needs gh, Docker, Python 3 and gpg with the key's passphrase cached by
+gpg-agent. It downloads the draft into `build/sign-v1.0.2`, signs the DEBs with
+debsigs, the RPMs with rpmsign, the Flatpak commits, the Arch packages with a
+detached `.sig` and every file with an armored `.asc`, and writes `SHA256SUMS`
+and its signature. It then checks each signature, that signing changed nothing
+but signatures, that the x86_64 packages install and that the files are the
+release's set. It publishes nothing: it prints the two commands that replace the
+draft's files with the signed ones and publish the draft.
+
+A pre-release such as **0.6.0-beta.1** comes from its own branch instead of
 `main`. In CMakeLists.txt, keep the next version in `project(... VERSION 0.6.0)`
 and set `PAPO_VERSION_PRERELEASE` to `alpha.N`, `beta.N` or `rc.N`; leave it
 empty for the final release. Add `releases/v0.6.0-beta.1.md`, without a
 CHANGELOG.md entry and without emptying Unreleased, which the final release
-consolidates. Commit, push the branch, then push an annotated tag at that
-commit:
+consolidates. Commit, push the branch, then push a signed tag at that commit:
 
 ```sh
-git tag --annotate v0.6.0-beta.1 --message v0.6.0-beta.1
+git tag --sign v0.6.0-beta.1 --message "Papo TUI 0.6.0-beta.1"
 git push origin v0.6.0-beta.1
 ```
 
-The tag runs the same builds, tests and packages as a final release and
-publishes them as a GitHub pre-release that never becomes the latest release.
+The tag runs the same builds, tests and packages as a final release and drafts
+a GitHub pre-release, which publishing never makes the latest release.
 Package versions keep the label where each format orders it before the final
 version: `0.6.0~beta.1` in DEB and RPM, `0.6.0beta1` in the Arch package and
-`0.6.0-beta.1` in file names and `papo-tui --version`. A tag that does not
-match the CMake version, or has no notes, publishes nothing. Merging a
-pre-release version into `main` creates no tag.
+`0.6.0-beta.1` in file names and `papo-tui --version`.

@@ -17,6 +17,10 @@ on:
       release:
         type: boolean
         default: false
+      # The release's version, which the tag or the rehearsal's branch declares.
+      version:
+        type: string
+        default: ''
 env:
   PYTHONUTF8: '1'
   PYTHONIOENCODING: utf-8
@@ -33,7 +37,6 @@ jobs:
   # inputs: an image on Linux, an archive of C:\papo-ci on Windows. It is built and published only
   # when that tag does not exist yet; tools/ci.py uses the same tag on a developer's machine.
   toolchain:
-    if: ${{ !inputs.release || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) }}
     name: Toolchain (${{ matrix.platform }}, ${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -81,7 +84,6 @@ jobs:
         run: python tools/ci.py image --windows --push
   quality:
     needs: toolchain
-    if: ${{ !inputs.release || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -153,7 +155,6 @@ jobs:
 
   windows:
     needs: toolchain
-    if: ${{ !inputs.release || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) }}
     name: Build (windows, ${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -191,7 +192,7 @@ jobs:
       - name: ZIP, installer and installation lifecycle
         if: inputs.release
         env:
-          RELEASE_REF: ${{ inputs.ref }}
+          RELEASE_VERSION: ${{ inputs.version }}
         run: python tools/ci.py exec dist/windows/package-release.sh
       - uses: actions/upload-artifact@v4
         if: always()
@@ -203,18 +204,27 @@ jobs:
             build/**/coverage/*.html
             build/**/coverage/*.css
             build/**/coverage/*.xml
+      # The sources of the dependencies are kept with the run, never published with the release.
       - uses: actions/upload-artifact@v4
         if: inputs.release
         with:
           name: packages-windows-${{ matrix.arch }}
-          path: build/artifacts/*
+          path: |
+            build/artifacts/*
+            !build/artifacts/*sources.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: inputs.release
+        with:
+          name: sources-windows-${{ matrix.arch }}
+          path: build/artifacts/*sources.tar.gz
           if-no-files-found: error
 
   # A release builds, tests and packages each Linux target in its own container, started from
   # the host, instead of the parts above.
   package:
     needs: toolchain
-    if: ${{ inputs.release && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    if: ${{ inputs.release }}
     name: Package (linux, ${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -269,10 +279,8 @@ jobs:
       - name: Build, test and package Linux targets concurrently
         id: release-build
         env:
-          RELEASE_REF: ${{ inputs.ref }}
-        run: |
-          version="$(build/test-env/bin/python dist/release.py "$RELEASE_REF" --require-head)"
-          build/test-env/bin/python dist/ci_linux.py --arch "$BUILD_ARCH" --version "$version"
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: build/test-env/bin/python dist/ci_linux.py --arch "$BUILD_ARCH" --version "$RELEASE_VERSION"
       - uses: actions/cache/save@v4
         if: always() && !cancelled() && steps.release-cache.outcome == 'success' && steps.release-cache.outputs.cache-hit != 'true' && steps.release-build.outputs.dependencies-ready == 'true'
         with:
@@ -308,14 +316,22 @@ jobs:
         if: always()
         with:
           name: build-results-linux-${{ matrix.arch }}
+          # Named paths: the Flatpak build tree holds files only root can read.
           path: |
-            build/**/ci-logs/*
-            build/**/Testing/Temporary/**
             build/release-tasks/logs/*
+            build/release-tasks/*/source/build/ci-logs/*
+            build/release-tasks/*/source/build/*/Testing/Temporary/**
       - uses: actions/upload-artifact@v4
         with:
           name: packages-linux-${{ matrix.arch }}
-          path: build/artifacts/*
+          path: |
+            build/artifacts/*
+            !build/artifacts/*sources.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sources-linux-${{ matrix.arch }}
+          path: build/artifacts/*sources.tar.gz
           if-no-files-found: error
 
   instrumentation:

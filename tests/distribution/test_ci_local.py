@@ -172,7 +172,7 @@ class WorkflowParity(unittest.TestCase):
         ]
         self.assertEqual(same(ours), same(package["steps"][1:]))
         build = next(step for step in package["steps"] if step.get("id") == "release-build")
-        self.assertEqual(build["env"], {"RELEASE_REF": "${{ inputs.ref }}"})
+        self.assertEqual(build["env"], {"RELEASE_VERSION": "${{ inputs.version }}"})
 
 
 class WindowsToolchain(unittest.TestCase):
