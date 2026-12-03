@@ -1403,7 +1403,10 @@ static const console_symbol console_symbols[] = {
 
 static int symbol_order(const void *key, const void *entry)
 {
-    uint32_t a = *(const uint32_t *)key, b = *(const uint32_t *)entry;
+    /* Read through the entry's type: the analyzer of an optimized build sees
+     * glibc's inline bsearch, and a cast of the entry to its first field reads
+     * as an undefined value there. */
+    uint32_t a = *(const uint32_t *)key, b = ((const console_symbol *)entry)->from;
     return a < b ? -1 : a > b;
 }
 
