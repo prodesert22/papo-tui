@@ -317,13 +317,15 @@ bool history_restored_reading(const history *h, history_reading *reading)
 }
 
 /* The test executable waits for a read of the newest message the screen showed: the next pass
- * sends it, unless the two seconds between reads hold it back, which is scheduled work, or the
- * account's own request has not ended, which counts by itself. */
+ * sends it, unless the two seconds between reads hold it back, which is scheduled work, the
+ * account's own request has not ended, which counts by itself, or there is no session left to
+ * send it with. */
 static unsigned sync_read(const void *object)
 {
     const history *h = object;
     uint64_t now = 0;
-    return *h->read_visible && !auth_busy(h->auth) && net_now_ms(&now) && now >= h->read_after;
+    return *h->read_visible && auth_has_session(h->auth) && !auth_busy(h->auth) &&
+           net_now_ms(&now) && now >= h->read_after;
 }
 
 history *history_create(auth_client *auth)

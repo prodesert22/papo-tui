@@ -771,16 +771,20 @@ static bool collect(media_cache *c)
     }
     return changed;
 }
-/* The test executable waits for decoding and encoding tasks, and for media a frame asked for
- * that a free download slot picks up on a later pass. Media waiting for a busy slot, or for
- * its account's own request to end, waits for requests that count by themselves; the next
- * frame of an animation already on screen is playback, like a video's. Neither is waited for. */
+/* The test executable waits for decoding and encoding tasks still running, and for media a
+ * frame asked for that a free download slot picks up on a later pass. A finished task is
+ * collected by the next poll, before the next report; a cancelled one shows nothing. Media
+ * waiting for a busy slot, or for its account's own request to end, waits for requests that
+ * count by themselves, and without a session it is never fetched; the next frame of an
+ * animation already on screen is playback, like a video's. None of these is waited for. */
 static unsigned sync_work(const void *object)
 {
     const media_cache *c = object;
     unsigned work = 0, waiting = 0, free_slots = 0;
     for (const GList *l = c->tasks; l; l = l->next) {
         const task *t = l->data;
+        if (atomic_load(&t->done) || atomic_load(&t->cancelled))
+            continue;
         work += !(t->kind == TASK_ENCODE && t->variant && t->frames && t->frames->count > 1 &&
                   (t->variant->image.data || t->variant->image.revision));
     }
@@ -793,7 +797,7 @@ static unsigned sync_work(const void *object)
     }
     for (int i = 0; i < MEDIA_CACHE_DOWNLOADS; ++i)
         free_slots += !c->fetching[i];
-    if (auth_busy(c->auth))
+    if (auth_busy(c->auth) || !auth_has_session(c->auth))
         free_slots = 0;
     return work + (waiting < free_slots ? waiting : free_slots);
 }
