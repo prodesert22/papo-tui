@@ -585,11 +585,12 @@ class EmojiTerminal(support.EmojiTerminal):
                         t, lambda: (text_row, 40) in self.image_positions(t, protocol, (16, 16))
                     )
                     if protocol == "kitty":
-                        images = {
-                            int(p[b"i"])
-                            for p, pos in zip(t.stream.placements, t.stream.placement_positions)
-                            if pos in expected
-                        }
+                        # The icons shown there now: an earlier layout placed others, since
+                        # deleted, at the same cells.
+                        latest = {}
+                        for p, pos in zip(t.stream.placements, t.stream.placement_positions):
+                            latest[pos] = int(p[b"i"])
+                        images = {latest[pos] for pos in expected}
                         self.until(t, lambda: images <= t.stream.live_ids)
                     t.send("\x05\t\x1bOC")
                     self.wait(t, "1 emojis do servidor")

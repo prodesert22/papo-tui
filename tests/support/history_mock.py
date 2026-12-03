@@ -171,7 +171,9 @@ class HistoryMock(MockServer):
             cursor = query.get("last_id", [None])[0]
             if query.get("order") == ["asc"]:
                 self.newer_calls += 1
-                assert cursor and query["since"] == [STAMP]
+                # Like the backend's keyset: since is the time of the cursor message itself.
+                anchor = next((m for m in source if m["id"] == cursor), None)
+                assert cursor and query["since"] == [anchor["created_at"] if anchor else STAMP]
                 lower = int(cursor.split("-")[-1], 16) - (100 if channel == CHANNEL else 500)
                 if self.case == "newer-error" and self.newer_calls == 1:
                     return 503, None

@@ -77,11 +77,14 @@ class PosixTerminalReads(unittest.TestCase):
         self.addCleanup(receiver.close)
         self.addCleanup(sender.close)
         terminal = PosixTerminal.__new__(PosixTerminal)
+        terminal.sync = False
         terminal.master = receiver.fileno()
         terminal.output = bytearray()
         terminal.arrivals = []
         terminal.screen = ObservedScreen(40, 2)
         terminal.stream = TerminalStream(terminal.screen)
+        terminal._start_observing()
+        self.addCleanup(terminal.reader.stop)
         return terminal, sender
 
     def test_startup_waits_for_the_first_text_and_not_for_the_terminal_setup(self):

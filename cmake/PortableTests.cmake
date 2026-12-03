@@ -518,7 +518,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_terminal_title.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     ui
     notifications)
@@ -528,7 +528,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_mark_read_terminal.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     notifications
     dms)
@@ -538,7 +538,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_message_interactions.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     interactions)
 papo_add_test(
@@ -547,7 +547,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_discovery_terminal.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     search)
 papo_add_test(
@@ -556,7 +556,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_permissions.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     permissions)
 papo_add_test(
@@ -565,7 +565,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_members.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     members)
 papo_add_test(
@@ -574,7 +574,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_profile_edit.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     profiles)
 papo_add_test(
@@ -583,7 +583,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_password_terminal.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     auth)
 papo_add_test(
@@ -592,7 +592,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_user_settings_terminal.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     settings)
 papo_add_test(
@@ -601,7 +601,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_server_settings.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     admin)
 
@@ -611,5 +611,14 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/unit/test_terminal_stream.py
+    LABELS
+    harness)
+
+papo_add_test(
+    NAME
+    terminal-sync-unit
+    COMMAND
+    ${Python3_EXECUTABLE}
+    ${PROJECT_SOURCE_DIR}/tests/unit/test_terminal_sync.py
     LABELS
     harness)

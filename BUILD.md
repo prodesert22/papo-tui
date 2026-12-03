@@ -508,18 +508,29 @@ ctest --test-dir build/ci/release --output-on-failure -L '^area:voice$'
 python tools/quality.py
 ```
 
-A test's `send()` delivers input; it does not establish that rendering or a
-network operation has finished. The program writes a redraw in pieces, top rows
-first, so a test terminal's `read()` returns only when output has paused: the
-screen is then inspected between redraws, never halfway through one. `poll()`
-returns when its time is up and is only for measuring output while it flows, as
-the playback cadence checks do. `resize()` returns once the program has drawn at
-the new size. A new `Terminal` waits until the program has drawn its first
-screen, and fails after 5 seconds without one: ncurses sets the terminal up
-first, and that output shows nothing. A pause does not mean nothing else will come:
-an answer that arrives later draws again and can move what is on the screen, as
-a form does when the list beside it finishes loading, so wait for the state the
-next step depends on before reading a position or clicking. Shared terminal
+Terminal tests drive `papo-tui-test`, built with `BUILD_TESTING` and never
+installed: the same objects as `papo-tui` plus `src/app/test_sync.c`, which takes
+the place of the empty `test_sync_none.c` every other target gets. Started by the
+harness with `PAPO_TEST_SYNC=1` on a terminal, it writes private `OSC 7777`
+messages made of numbers only (`tests/support/terminal_sync.py`): when the first
+screen can be drawn, when each frame begins and ends, how many network requests
+and how much local work (worker tasks, media waiting for a download) are still
+running, and when the input before a marker was handled. `send()` and `click()`
+write the keys followed by a marker, a private character, and return after the
+program acknowledged it and settled. `resize()` waits for a frame at the new size.
+`read()` returns once every marker was acknowledged, no frame is half written and
+the work has finished, except the requests a fixture keeps waiting on purpose
+with `MockServer.withhold()` or `hold()`: the test decides when those answer.
+A wait that runs out fails with what the program last said, its output and its
+screen. Inside a paste, or after an unfinished escape sequence, no marker is sent;
+`send_raw()` types without a marker for tests of timing itself. `poll()` returns
+when its time is up and is only for measuring output while it flows, as the
+playback cadence checks do. Tests of the executable itself, `message-send-product`
+and Windows, where ConPTY is not synchronized yet, drive `papo-tui` with
+`sync=False`: `read()` then returns only when output has paused, which does not
+tell an answer still on its way from one that never comes, so wait for the state
+the next step depends on. `dist/package.py` refuses a package that contains
+`papo-tui-test` or an executable that knows `PAPO_TEST_SYNC`. Shared terminal
 helpers belong in `tests/support`, with explicit waits for visible state or
 mock events. Test
 modules must be importable without consuming arguments or starting services.
@@ -653,7 +664,7 @@ run's output and reports. The frozen copies and their build trees are in
 `sources`. Nothing is deleted automatically.
 
 `silent_timeouts` counts waits of the test harness that ran out without failing
-their test: `resize`, when the program did not redraw at the new size. The test
+their test: `resize`, when `papo-tui` did not redraw at the new size. The test
 then went on with a screen that was not ready, so look there first when it fails
 later. Each case's `result.json` lists its own.
 
