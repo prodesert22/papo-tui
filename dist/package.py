@@ -71,8 +71,19 @@ def payload_binary(stage):
     return matches[0]
 
 
+def no_test_signal(stage, binary):
+    """The tests' synchronization lives only in papo-tui-test, which is never installed: a
+    package with that executable, or an application that knows its variable, is refused."""
+    extra = sorted(str(p.relative_to(stage)) for p in stage.rglob("papo-tui-test*"))
+    if extra:
+        raise RuntimeError("Installation contains the test executable: " + ", ".join(extra))
+    if b"PAPO_TEST_SYNC" in binary.read_bytes():
+        raise RuntimeError(f"{binary.name} contains the tests' synchronization signal")
+
+
 def smoke(stage, version, architecture):
     binary = payload_binary(stage)
+    no_test_signal(stage, binary)
     if os.name == "nt":
         if (
             not (stage / "share/terminfo").is_dir()

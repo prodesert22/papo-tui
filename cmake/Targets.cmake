@@ -3,8 +3,12 @@ if(WIN32)
 else()
     set(PAPO_PLATFORM linux)
 endif()
-add_library(papo_platform src/platform/${PAPO_PLATFORM}/runtime.c src/platform/terminal_notify.c
-                          src/platform/install.c src/model/text/translation.c)
+# test_sync_none.c is the published program's synchronization with the test harness: none.
+# papo-tui-test (cmake/Tests.cmake) links src/app/test_sync.c first, so this one is never used
+# there; every other target gets it from here.
+add_library(
+    papo_platform src/platform/${PAPO_PLATFORM}/runtime.c src/platform/terminal_notify.c
+                  src/platform/install.c src/model/text/translation.c src/app/test_sync_none.c)
 target_include_directories(papo_platform PUBLIC src)
 target_link_libraries(papo_platform PUBLIC PkgConfig::GLIB)
 if(WIN32)
@@ -301,8 +305,9 @@ target_compile_definitions(
             PAPO_BACKEND_INSTALL_DIR="${CMAKE_INSTALL_FULL_BINDIR}/papo-backends")
 add_dependencies(papo_media papo-media-worker)
 target_compile_options(papo_media PRIVATE -Wall -Wextra -Wpedantic -Werror)
-add_executable(
-    papo-tui
+# The program's objects, compiled once for papo-tui and papo-tui-test (cmake/Tests.cmake).
+add_library(
+    papo_tui_objects OBJECT
     src/main.c
     src/ui/screens/login.c
     src/platform/${PAPO_PLATFORM}/terminal.c
@@ -340,14 +345,16 @@ add_executable(
     src/ui/components/help.c
     src/ui/components/quick_switcher.c
     src/ui/components/share_dialog.c)
-target_sources(papo-tui PRIVATE src/ui/components/file_picker.c)
-target_compile_definitions(papo-tui
+target_sources(papo_tui_objects PRIVATE src/ui/components/file_picker.c)
+target_compile_definitions(papo_tui_objects
                            PRIVATE PAPO_NATIVE_FILE_DIALOGS=$<BOOL:${PAPO_NATIVE_FILE_DIALOGS}>)
-target_link_libraries(papo-tui PRIVATE papo_media PkgConfig::FORM PkgConfig::NCURSES
-                                       PkgConfig::UNIBREAK)
+target_link_libraries(papo_tui_objects PUBLIC papo_media PkgConfig::FORM PkgConfig::NCURSES
+                                              PkgConfig::UNIBREAK)
+add_executable(papo-tui)
+target_link_libraries(papo-tui PRIVATE papo_tui_objects)
 add_dependencies(papo-tui papo_sound_player)
 
-foreach(target papo_auth papo-tui)
+foreach(target papo_auth papo_tui_objects)
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endforeach()
 if(PAPO_SANITIZERS)

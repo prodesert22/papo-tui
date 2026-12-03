@@ -1,6 +1,22 @@
 include(CTest)
 if(BUILD_TESTING)
+    # The program with the tests' synchronization (src/app/test_sync.h): the same objects as
+    # papo-tui, plus test_sync.c, which takes the place of papo_platform's empty one. It has no
+    # install rule, and dist/package.py refuses a package that contains it.
+    add_executable(papo-tui-test src/app/test_sync.c)
+    target_link_libraries(papo-tui-test PRIVATE papo_tui_objects)
+    target_compile_options(papo-tui-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_dependencies(papo-tui-test papo_sound_player)
     include(${PROJECT_SOURCE_DIR}/cmake/TestRegistry.cmake)
+    if(NOT WIN32)
+        # papo-tui-test's messages on a pseudo-terminal of its own: POSIX only, like the harness
+        # that reads them.
+        add_executable(test-sync-test tests/unit/test_test_sync.c src/app/test_sync.c)
+        target_include_directories(test-sync-test PRIVATE src)
+        target_link_libraries(test-sync-test PRIVATE PkgConfig::NCURSES)
+        target_compile_options(test-sync-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        papo_add_test(NAME test-sync-unit COMMAND test-sync-test LABELS harness)
+    endif()
     include(${PROJECT_SOURCE_DIR}/cmake/PortableTests.cmake)
 endif()
 if(BUILD_TESTING AND WIN32)
@@ -827,6 +843,7 @@ if(BUILD_TESTING)
         text-test
         tests/unit/test_text.c
         src/ui/input/text.c
+        src/app/test_sync_none.c
         src/ui/input/shortcuts.c
         src/ui/input/mouse.c
         src/model/text/mentions.c

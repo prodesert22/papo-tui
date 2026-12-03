@@ -1,3 +1,4 @@
+#include "app/test_sync.h"
 #include "config/keymap.h"
 #include "model/conversation/private.h"
 #include "model/text/translation.h"
@@ -315,6 +316,16 @@ bool history_restored_reading(const history *h, history_reading *reading)
     return true;
 }
 
+/* The test executable waits for a read of the newest message the screen showed: the next pass
+ * sends it, unless the two seconds between reads hold it back, which is scheduled work, or the
+ * account's own request has not ended, which counts by itself. */
+static unsigned sync_read(const void *object)
+{
+    const history *h = object;
+    uint64_t now = 0;
+    return *h->read_visible && !auth_busy(h->auth) && net_now_ms(&now) && now >= h->read_after;
+}
+
 history *history_create(auth_client *auth)
 {
     history *h = calloc(1, sizeof(*h));
@@ -344,6 +355,7 @@ history *history_create(auth_client *auth)
     }
     h->epoch = auth_ws_epoch(auth);
     history_internal_status(h, _("Carregando canais…"));
+    test_sync_watch(h, NULL, sync_read);
     return h;
 }
 
@@ -359,6 +371,7 @@ void history_destroy(history *h)
 {
     if (!h)
         return;
+    test_sync_forget(h);
     voice_destroy(h->voice);
     save_reads(h);
     history_internal_members_destroy(h);

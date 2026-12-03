@@ -1,3 +1,4 @@
+#include "app/test_sync.h"
 #include "app/update.h"
 #include "model/text/translation.h"
 #include "ui/components/tabs.h"
@@ -626,7 +627,7 @@ static void draw_topic(view *ui, int y, int x, int width, const char *topic, con
     draw_pictured(ui, ui->body, y, x, width, topic, scope);
 }
 
-void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
+static void draw_conversation(view *ui, auth_client *auth, draw_scope scope)
 {
     json_t *channel = history_channel(ui->model, history_selected(ui->model));
     char conversation[2200];
@@ -1320,4 +1321,11 @@ void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
     /* doupdate may visit every message while painting. Expose only the final
      * caret, after curses and direct graphics output have completed. */
     curs_set(caret ? 1 : 0);
+}
+void conversation_draw(view *ui, auth_client *auth, draw_scope scope)
+{
+    /* All of a frame, from its first byte to its cursor, for the test executable. */
+    test_sync_frame_begin();
+    draw_conversation(ui, auth, scope);
+    test_sync_frame_end();
 }

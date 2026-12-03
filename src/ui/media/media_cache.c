@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "ui/media/media_cache.h"
+#include "app/test_sync.h"
 #include "model/text/translation.h"
 #include "net/clock.h"
 #include "platform/runtime.h"
@@ -770,6 +771,32 @@ static bool collect(media_cache *c)
     }
     return changed;
 }
+/* The test executable waits for decoding and encoding tasks, and for media a frame asked for
+ * that a free download slot picks up on a later pass. Media waiting for a busy slot, or for
+ * its account's own request to end, waits for requests that count by themselves; the next
+ * frame of an animation already on screen is playback, like a video's. Neither is waited for. */
+static unsigned sync_work(const void *object)
+{
+    const media_cache *c = object;
+    unsigned work = 0, waiting = 0, free_slots = 0;
+    for (const GList *l = c->tasks; l; l = l->next) {
+        const task *t = l->data;
+        work += !(t->kind == TASK_ENCODE && t->variant && t->frames && t->frames->count > 1 &&
+                  (t->variant->image.data || t->variant->image.revision));
+    }
+    GHashTableIter it;
+    gpointer value;
+    g_hash_table_iter_init(&it, c->resources);
+    while (g_hash_table_iter_next(&it, NULL, &value)) {
+        const media_resource *r = value;
+        waiting += r->wanted && r->state == RESOURCE_NEW;
+    }
+    for (int i = 0; i < MEDIA_CACHE_DOWNLOADS; ++i)
+        free_slots += !c->fetching[i];
+    if (auth_busy(c->auth))
+        free_slots = 0;
+    return work + (waiting < free_slots ? waiting : free_slots);
+}
 media_cache *media_cache_create(auth_client *auth)
 {
     media_cache *c = calloc(1, sizeof(*c));
@@ -781,6 +808,7 @@ media_cache *media_cache_create(auth_client *auth)
     c->resources = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, resource_destroy);
     c->next = shared.caches;
     shared.caches = c;
+    test_sync_watch(c, NULL, sync_work);
     return c;
 }
 void media_cache_invalidate(media_cache *c, auth_media_kind kind, const char *id)
@@ -833,6 +861,7 @@ void media_cache_destroy(media_cache *c)
 {
     if (!c)
         return;
+    test_sync_forget(c);
     media_cache_reset(c);
     /* Normal logout/reset only cancels. Teardown waits before destroying the
      * temp directories and worker publication contexts. */
