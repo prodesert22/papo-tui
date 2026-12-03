@@ -7,6 +7,23 @@ full details are available in `releases/`.
 
 Upcoming changes are recorded in [Unreleased](releases/Unreleased.md).
 
+## [1.0.3]
+
+### Added
+
+- Spoilers: files marked as spoilers or named `SPOILER_`, and text between
+  `||` or after a `spoiler:` label, stay hidden until you show them, and leave
+  the conversation or **Ocultar spoiler** hides them again. Space or a click
+  marks the files you send, on a Papo server with spoiler support.
+
+### Fixed
+
+- A GIF link playing only when it was the last thing in the message.
+
+1.0.3 also brings the fixes and changes of 1.0.2, whose packages were not
+published.
+See the [full 1.0.3 release notes](releases/v1.0.3.md).
+
 ## [1.0.2]
 
 ### Fixed
