@@ -3,6 +3,7 @@
 #include "net/clock.h"
 #include "net/voice/audio.h"
 #include <glib.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 struct voice_client {
@@ -25,6 +26,19 @@ struct voice_client {
     char watch_target[37], watch_server[37];
     bool watch_live;
     int watch_op, watch_slot;
+    /* papo-backend#57: the server's name for this entry into the call, from
+     * voice_joined; the events meant for it carry it. Empty before it is
+     * known and with instances that name none. */
+    char peer[65];
+    /* The last voice_video_routes applied: its revision and, for each slot,
+     * the publisher whose screen it carries and the route its packets are
+     * stamped with (0 for none). routes_known once one came: the watched
+     * slot is then the one its route names, and the worker lets through only
+     * that route (routes_sent, told once routes_told). */
+    bool routes_known, routes_told;
+    uint64_t routes_revision;
+    char route_user[VOICE_VIDEO_SLOTS][37];
+    uint32_t route_id[VOICE_VIDEO_SLOTS], routes_sent[VOICE_VIDEO_SLOTS];
     unsigned watch_attempts;
     uint64_t watch_until, watch_next, watch_generation, watch_seen[VOICE_VIDEO_SLOTS];
     voice_watch_state watch_state;
@@ -239,6 +253,11 @@ static void fake_drop(voice_client *v)
     voice_frame_free(v->fake);
     v->fake = NULL;
 }
+/* The slot synthetic frames come on: the one the routes name, else the first. */
+static int fake_slot(const voice_client *v)
+{
+    return v->routes_known && v->watch_slot >= 0 ? v->watch_slot : 0;
+}
 static void fake_frame(voice_client *v, uint64_t now)
 {
     if (!fake_media() || !*v->watch_server || v->watch_op == WATCH_UNSUBSCRIBING ||
@@ -265,8 +284,11 @@ static void fake_frame(voice_client *v, uint64_t now)
         left = (int)((v->fake_revision * (unsigned)band / 2) % (unsigned)MAX(1, width - band));
     for (int y = 0; y < height; ++y)
         memset(pixels + ((gsize)y * width + left) * 3, 255, (gsize)band * 3);
-    *frame = (voice_frame){
-        .width = width, .height = height, .generation = v->watch_generation, .rgb = pixels};
+    *frame = (voice_frame){.width = width,
+                           .height = height,
+                           .slot = (unsigned)fake_slot(v),
+                           .generation = v->watch_generation,
+                           .rgb = pixels};
     fake_drop(v);
     v->fake = frame;
     ++v->fake_revision;
@@ -274,7 +296,7 @@ static void fake_frame(voice_client *v, uint64_t now)
 }
 static uint64_t frame_revision(voice_client *v, unsigned slot)
 {
-    return fake_media() ? (slot ? 0 : v->fake_revision)
+    return fake_media() ? ((int)slot == fake_slot(v) ? v->fake_revision : 0)
                         : voice_audio_frame_revision(v->audio, slot);
 }
 /* The call that carried the subscriptions is gone with them. */
@@ -293,6 +315,11 @@ static void watch_reset(voice_client *v)
     v->listen_until = v->listen_next = v->listen_refused = 0;
     v->video_codec[0] = 0;
     v->video_slots = 0;
+    v->routes_known = v->routes_told = false;
+    v->routes_revision = 0;
+    memset(v->route_user, 0, sizeof(v->route_user));
+    memset(v->route_id, 0, sizeof(v->route_id));
+    memset(v->routes_sent, 0, sizeof(v->routes_sent));
     changed |= v->share_state != VOICE_SHARE_IDLE;
     v->share_state = VOICE_SHARE_IDLE;
     v->share_announced = v->share_started = v->share_capturing = v->share_offered = false;
@@ -324,6 +351,7 @@ static void idle(voice_client *v)
     v->state = VOICE_IDLE;
     v->deadline = 0;
     v->channel[0] = 0;
+    v->peer[0] = 0;
     v->pending[0] = 0;
     v->pending_until = 0;
     json_array_clear(v->outgoing);
@@ -469,6 +497,7 @@ static bool begin(voice_client *v, const char *channel)
     json_array_clear(v->outgoing);
     v->state = VOICE_ICE;
     snprintf(v->channel, sizeof(v->channel), "%s", channel);
+    v->peer[0] = 0;
     v->pending[0] = 0;
     v->pending_until = 0;
     v->context = auth_context_generation(v->auth);
@@ -761,6 +790,78 @@ static void listen_poll(voice_client *v, uint64_t now)
     v->listen_until = now + WATCH_SETTLE_MS;
     v->listen_refused = now + WATCH_FRAME_MS;
 }
+/* With routes known, the watched slot is the one whose route carries the
+ * watched screen, and the worker lets through that route alone: whatever the
+ * other slots still carry, and what came before the route on this one, never
+ * reaches the frames. The worker is told only of a change. */
+static void routes_apply(voice_client *v)
+{
+    if (!v->routes_known)
+        return;
+    uint32_t pass[VOICE_VIDEO_SLOTS] = {0};
+    int slot = -1;
+    for (unsigned i = 0; i < VOICE_VIDEO_SLOTS; ++i)
+        if (*v->watch_server && v->route_id[i] && !strcmp(v->route_user[i], v->watch_server)) {
+            pass[i] = v->route_id[i];
+            if (slot < 0)
+                slot = (int)i;
+        }
+    if (slot != v->watch_slot) {
+        v->watch_slot = slot;
+        ++v->revision;
+    }
+    if (v->routes_told && !memcmp(pass, v->routes_sent, sizeof(pass)))
+        return;
+    if (fake_media() || voice_audio_routes(v->audio, pass)) {
+        memcpy(v->routes_sent, pass, sizeof(pass));
+        v->routes_told = true;
+    }
+}
+/* papo-backend#57: which publisher's camera or screen each video slot carries
+ * and the route its packets are stamped with. A snapshot replaces the
+ * previous one, and one older than the last applied came late. Only screens
+ * are watched: a camera's slot carries nothing to show. */
+static bool video_routes(voice_client *v, const json_t *event)
+{
+    const json_t *revision = json_object_get(event, "revision"),
+                 *routes = json_object_get(event, "routes");
+    if (!json_is_integer(revision) || json_integer_value(revision) < 1 || !json_is_array(routes) ||
+        json_array_size(routes) > 64)
+        return false;
+    uint64_t number = (uint64_t)json_integer_value(revision);
+    if (v->routes_known && number < v->routes_revision)
+        return true;
+    char users[VOICE_VIDEO_SLOTS][37] = {{0}};
+    uint32_t ids[VOICE_VIDEO_SLOTS] = {0};
+    size_t i;
+    json_t *route;
+    json_array_foreach(routes, i, route)
+    {
+        const json_t *id = json_object_get(route, "rtp_route_id");
+        const char *track = str(route, "track_id"), *kind = str(route, "kind"),
+                   *user = str(route, "user_id");
+        unsigned slot;
+        char extra;
+        if (!json_is_integer(id) || json_integer_value(id) < 1 ||
+            json_integer_value(id) > (json_int_t)UINT32_MAX || !uuid(user) ||
+            (strcmp(kind, "video") && strcmp(kind, "screen")) ||
+            sscanf(track, "papo-video-%u%c", &slot, &extra) != 1)
+            return false;
+        /* A slot this call has no line for brings nothing here. */
+        if (slot < VOICE_VIDEO_SLOTS && !strcmp(kind, "screen")) {
+            ids[slot] = (uint32_t)json_integer_value(id);
+            snprintf(users[slot], sizeof(users[slot]), "%s", user);
+        }
+    }
+    memcpy(v->route_user, users, sizeof(users));
+    memcpy(v->route_id, ids, sizeof(ids));
+    v->routes_known = true;
+    v->routes_revision = number;
+    voice_audio_diagnostic("video routes revision %llu: %zu", (unsigned long long)number,
+                           json_array_size(routes));
+    routes_apply(v);
+    return true;
+}
 static void watch_poll(voice_client *v, uint64_t now)
 {
     if (active != v || v->state != VOICE_CONNECTED)
@@ -771,6 +872,7 @@ static void watch_poll(voice_client *v, uint64_t now)
         v->watch_state = VOICE_WATCH_IDLE;
         ++v->revision;
     }
+    routes_apply(v);
     fake_frame(v, now);
     bool frame = false;
     for (unsigned slot = 0; slot < VOICE_VIDEO_SLOTS; ++slot) {
@@ -780,6 +882,11 @@ static void watch_poll(voice_client *v, uint64_t now)
         v->watch_seen[slot] = seen;
         if (!*v->watch_server || v->watch_op == WATCH_UNSUBSCRIBING)
             continue;
+        if (v->routes_known) {
+            /* The routes name the slot; the others let nothing through. */
+            frame |= (int)slot == v->watch_slot;
+            continue;
+        }
         if (v->watch_slot < 0)
             v->watch_slot = (int)slot;
         if ((int)slot == v->watch_slot)
@@ -815,7 +922,7 @@ static void watch_poll(voice_client *v, uint64_t now)
         return;
     /* Everything the slots still carry from another publisher is cut at this
      * boundary; a slot that already carries this one goes on from where it was. */
-    if (!voice_audio_watch(v->audio, ++v->watch_generation, -1, v->watch_target) ||
+    if (!voice_audio_watch(v->audio, ++v->watch_generation, v->watch_target) ||
         !watch_send(v, "track_subscribe", v->watch_target)) {
         watch_failed(v, now);
         return;
@@ -836,6 +943,7 @@ static void watch_poll(voice_client *v, uint64_t now)
     }
     json_decref(publisher);
     v->watch_slot = -1;
+    routes_apply(v); /* What the slots let through goes with the new generation. */
     v->watch_op = WATCH_SUBSCRIBING;
     v->watch_until = now + WATCH_FRAME_MS;
     v->watch_state = VOICE_WATCH_WAITING;
@@ -849,6 +957,24 @@ static bool speakers(voice_client *v, const char *channel, const json_t *ids)
     json_t *id;
     json_array_foreach(ids, i, id) if (!uuid(json_string_value(id))) return false;
     return json_object_set(v->speakers, channel, (json_t *)ids) == 0;
+}
+/* papo-backend#57: an event meant for one entry into a call names it. One
+ * that names another, such as an earlier call on this connection, is not for
+ * this one; instances that name none keep the behaviour from before. */
+static bool other_peer(const voice_client *v, const json_t *event)
+{
+    const json_t *id = json_object_get(event, "peer_id");
+    return id && (!*v->peer || !json_is_string(id) || strcmp(json_string_value(id), v->peer));
+}
+/* Whether the user's voice_leave in this call's channel ends this entry. */
+static bool own_leave(const voice_client *v, const json_t *event)
+{
+    if (v->state == VOICE_IDLE || v->state == VOICE_ICE)
+        return false; /* Nothing was joined yet. */
+    if (!json_object_get(event, "peer_id") || *v->peer)
+        return !other_peer(v, event);
+    /* Left before voice_joined named the entry: this is the confirmation. */
+    return v->state == VOICE_LEAVING;
 }
 bool voice_event(voice_client *v, const json_t *event)
 {
@@ -910,9 +1036,15 @@ bool voice_event(voice_client *v, const json_t *event)
         if (!strcmp(channel, v->channel) && !strcmp(user, auth_user_id(v->auth)))
             v->server_muted = json_is_true(value);
     } else if (!strcmp(type, "voice_leave")) {
+        bool own = !strcmp(channel, v->channel) && !strcmp(user, auth_user_id(v->auth)),
+             ends = own && own_leave(v, event);
+        /* Another entry of this user left, an earlier one or another
+         * device's: this one stays in the call and among its members. */
+        if (own && !ends && v->state > VOICE_ICE && v->state < VOICE_FAILED)
+            return true;
         if (!member(v, channel, user, false))
             return false;
-        if (!strcmp(channel, v->channel) && !strcmp(user, auth_user_id(v->auth)))
+        if (ends)
             idle(v);
     } else if (!strcmp(type, "active_speaker_update")) {
         if (!speakers(v, channel, json_object_get(event, "user_ids")))
@@ -920,8 +1052,11 @@ bool voice_event(voice_client *v, const json_t *event)
     } else if (!strcmp(type, "voice_joined")) {
         if (v->state != VOICE_JOINING || strcmp(channel, v->channel))
             return true;
-        const json_t *members = json_object_get(event, "members");
-        if (!json_is_array(members) || json_array_size(members) > 4096 ||
+        const json_t *members = json_object_get(event, "members"),
+                     *peer = json_object_get(event, "peer_id");
+        const char *name = json_string_value(peer);
+        if ((peer && (!name || !*name || strlen(name) >= sizeof(v->peer))) ||
+            !json_is_array(members) || json_array_size(members) > 4096 ||
             json_object_set_new(v->rooms, channel, json_array()) < 0)
             return false;
         size_t i;
@@ -941,6 +1076,7 @@ bool voice_event(voice_client *v, const json_t *event)
         }
         if (!speakers(v, channel, json_object_get(event, "active_speakers")))
             return false;
+        snprintf(v->peer, sizeof(v->peer), "%s", name ? name : "");
         v->server_muted = v->requested_muted = true;
         if (fake_media()) {
             v->engine = true;
@@ -966,7 +1102,8 @@ bool voice_event(voice_client *v, const json_t *event)
         voice_audio_screen_mute(v->audio, !screen_output);
         v->state = VOICE_NEGOTIATING;
     } else if (!strcmp(type, "voice_offer") || !strcmp(type, "voice_answer")) {
-        if (strcmp(channel, v->channel) || !v->engine || v->state == VOICE_LEAVING)
+        if (strcmp(channel, v->channel) || !v->engine || v->state == VOICE_LEAVING ||
+            other_peer(v, event))
             return true;
         if (!voice_audio_description(v->audio, !strcmp(type, "voice_offer") ? "offer" : "answer",
                                      str(event, "sdp")))
@@ -984,7 +1121,7 @@ bool voice_event(voice_client *v, const json_t *event)
         }
         json_array_clear(v->early_remote);
     } else if (!strcmp(type, "voice_ice_candidate")) {
-        if (strcmp(channel, v->channel) || !v->engine)
+        if (strcmp(channel, v->channel) || !v->engine || other_peer(v, event))
             return true;
         json_t *index = json_object_get(event, "sdp_mline_index");
         json_int_t line = json_integer_value(index);
@@ -1002,7 +1139,17 @@ bool voice_event(voice_client *v, const json_t *event)
                                str(event, "message"));
         if (active != v)
             return true;
-        if (v->state == VOICE_LEAVING && !strcmp(str(event, "code"), "voice-not-found"))
+        /* Asynchronous errors name their call (papo-backend#57): another
+         * channel's or an earlier entry's is not this call's. */
+        if ((json_object_get(event, "channel_id") && strcmp(channel, v->channel)) ||
+            other_peer(v, event))
+            return true;
+        if (*channel && !strcmp(str(event, "code"), "voice-room-closed")) {
+            /* The channel was deleted: the server has already ended the call. */
+            idle(v);
+            snprintf(v->notice, sizeof(v->notice),
+                     _("Chamada encerrada: o canal de voz foi excluído."));
+        } else if (v->state == VOICE_LEAVING && !strcmp(str(event, "code"), "voice-not-found"))
             idle(v);
         else if (watch_error(v, str(event, "code")) || share_refused(v, str(event, "code")))
             return true;
@@ -1014,21 +1161,10 @@ bool voice_event(voice_client *v, const json_t *event)
     } else if (!strcmp(type, "voice_audio_routes"))
         return true; /* Slot IDs are not stable identities; UI uses the server's speaker IDs. */
     else if (!strcmp(type, "voice_video_routes")) {
-        /* papo-backend#48: the slot that carries the watched screen. */
-        if (strcmp(channel, v->channel) || !*v->watch_server)
+        if (strcmp(channel, v->channel) || !v->engine || other_peer(v, event))
             return true;
-        size_t i;
-        json_t *route;
-        json_array_foreach(json_object_get(event, "routes"), i, route)
-        {
-            unsigned slot;
-            if (!strcmp(str(route, "user_id"), v->watch_server) &&
-                !strcmp(str(route, "kind"), "screen") &&
-                sscanf(str(route, "track_id"), "papo-video-%u", &slot) == 1 &&
-                slot < VOICE_VIDEO_SLOTS)
-                v->watch_slot = (int)slot;
-        }
-        return true;
+        if (!video_routes(v, event))
+            return false;
     } else
         return !strncmp(type, "voice_", 6);
     ++v->revision;

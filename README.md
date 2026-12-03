@@ -281,7 +281,7 @@ Report problems in the [issue tracker](https://github.com/prodesert22/papo-tui/i
 
 ## Releases and license
 
-[Changelog](CHANGELOG.md) · [Full release notes](releases/v1.0.1.md) ·
+[Changelog](CHANGELOG.md) · [Full release notes](releases/v1.0.2.md) ·
 [All releases](https://github.com/prodesert22/papo-tui/releases)
 
 Original code is licensed under [MIT](LICENSE). Bundled libraries and data

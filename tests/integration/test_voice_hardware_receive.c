@@ -395,7 +395,7 @@ static void finish(call *c)
 /* The server's part of watching someone: forwarding from a keyframe once subscribed. */
 static void watch_red(call *c, int epoch)
 {
-    g_assert(voice_audio_watch(c->audio, epoch, -1, "red"));
+    g_assert(voice_audio_watch(c->audio, epoch, "red"));
     g_usleep(50000); /* No observable end: the worker takes the command before the packets. */
     forward(c->peer, "red-valve", true);
     keyframe(c->peer, "red-enc");
@@ -424,7 +424,7 @@ static void card(call *c)
     /* A new occupant is expected: the previous one's packets, which continue its timestamps, never
      * reach the frames. The card's decoder still holds two pictures of that occupant; they would
      * come out behind the next keyframe, and are not the new screen's. */
-    g_assert(voice_audio_watch(c->audio, 5, -1, "other"));
+    g_assert(voice_audio_watch(c->audio, 5, "other"));
     g_usleep(100000);
     voice_frame_free(voice_audio_take_frame(c->audio, 0));
     c->seen = voice_audio_frame_revision(c->audio, 0);

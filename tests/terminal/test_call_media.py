@@ -68,7 +68,9 @@ class CallMedia(unittest.TestCase):
                 self.assertIn(event.get("kind"), ("screen", "screen_audio"))
                 self.assertNotEqual(event.get("publisher_id"), SELF)
 
-    def open(self, helper, server, protocol, size=(40, 220), mode=None, audio=None, extra=None):
+    def open(
+        self, helper, server, protocol, size=(40, 220), mode=None, audio=None, extra=None, peer=None
+    ):
         """Join the voice call with two members sharing and show its call view."""
         # The call connects here, and its sounds go to the null output,
         # recorded in this log: a host without a sound card would otherwise
@@ -126,6 +128,8 @@ class CallMedia(unittest.TestCase):
             dict(
                 type="voice_joined",
                 channel_id=VOICE,
+                # papo-backend#57 names the entry into the call.
+                **({} if peer is None else dict(peer_id=peer)),
                 active_speakers=[],
                 members=[
                     dict(
@@ -1147,6 +1151,85 @@ class CallMedia(unittest.TestCase):
                 self.wait(t, "[Entrar na chamada]")
                 t.read(1.0)
                 self.assertEqual(self.tracks(server), [])
+            finally:
+                self.assertTrue(t.close())
+                helper.doCleanups()
+                helper.tearDown()
+
+    def answer_routes(self, server, state, peer):
+        """Answer each screen subscription change as a server that reports its
+        routes does (papo-backend#57), on the second slot. A late snapshot and
+        one of an earlier entry follow each; applied, they would take the
+        route away."""
+        changes = [
+            e
+            for e in server.ws_messages
+            if e.get("type") in ("track_subscribe", "track_unsubscribe")
+            and e.get("kind") == "screen"
+        ]
+        for change in changes[state["answered"] :]:
+            if change["type"] == "track_subscribe":
+                state["routed"] = change["publisher_id"]
+            elif change["publisher_id"] == state["routed"]:
+                state["routed"] = None
+            state["revision"] += 2
+            route = dict(
+                track_id="papo-video-1",
+                user_id=state["routed"],
+                kind="screen",
+                rtp_route_id=state["revision"],
+            )
+            for snapshot in (
+                (peer, state["revision"], [route] if state["routed"] else []),
+                (peer, state["revision"] - 1, []),
+                ("peer-earlier", state["revision"] + 100, []),
+            ):
+                server.emit(
+                    dict(
+                        type="voice_video_routes",
+                        channel_id=VOICE,
+                        peer_id=snapshot[0],
+                        revision=snapshot[1],
+                        routes=snapshot[2],
+                    )
+                )
+        state["answered"] = len(changes)
+
+    def test_thumbnails_follow_the_routes_of_this_entry(self):
+        with RealtimeMock() as server:
+            helper = media.MediaTerminal()
+            t = self.open(helper, server, None, peer="peer-current")
+            try:
+                # From its first snapshot on, the server's routes alone say
+                # which slot carries a screen.
+                server.emit(
+                    dict(
+                        type="voice_video_routes",
+                        channel_id=VOICE,
+                        peer_id="peer-current",
+                        revision=1,
+                        routes=[],
+                    )
+                )
+                state = dict(answered=0, revision=1, routed=None)
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline and not (
+                    len(self.tracks(server)) >= 4 and self.coloured_cells(t) > 40
+                ):
+                    self.answer_routes(server, state, "peer-current")
+                    t.read(0.03)
+                self.assertEqual(
+                    self.tracks(server)[:4],
+                    [
+                        ("track_subscribe", SHARERS[0]),
+                        ("track_unsubscribe", SHARERS[0]),
+                        ("track_subscribe", SHARERS[1]),
+                        ("track_unsubscribe", SHARERS[1]),
+                    ],
+                )
+                self.assertGreater(self.coloured_cells(t), 40, self.screen(t))
+                self.assert_one_at_a_time(server)
+                self.assertFalse(any(e.get("type") == "voice_leave" for e in server.ws_messages))
             finally:
                 self.assertTrue(t.close())
                 helper.doCleanups()

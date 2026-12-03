@@ -7,6 +7,23 @@ full details are available in `releases/`.
 
 Upcoming changes are recorded in [Unreleased](releases/Unreleased.md).
 
+## [1.0.2]
+
+### Fixed
+
+- A voice call ending or failing to connect because of a late message about
+  an earlier call, on servers that identify each entry into a call.
+- Shared screens briefly showing pieces of the screen watched before, or
+  staying blank, on servers that report which screen each video slot carries.
+
+### Changed
+
+- A deleted voice channel ends your call with a notice that says so, and the
+  deletion of another voice channel no longer ends it.
+
+1.0.2 also brings the fixes of 1.0.1, whose packages were not published.
+See the [full 1.0.2 release notes](releases/v1.0.2.md).
+
 ## [1.0.1]
 
 ### Fixed

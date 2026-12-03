@@ -3,6 +3,7 @@
 from test_context import main as test_main
 
 import json
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -12,6 +13,10 @@ from history_mock import HistoryMock, CHANNEL, VOICE, uuid
 from realtime_mock import RealtimeMock
 from r8_mock import R8Mock
 from terminal_support import Terminal, voice_supported, wait_for_screen
+
+SELF = uuid(1)
+# Entries into a call (papo-backend#57): the server names each voice_join.
+EARLIER, FIRST, SECOND = (f"peer-{n}" for n in ("earlier", "first", "second"))
 
 
 class VoiceRealtimeMock(RealtimeMock):
@@ -669,6 +674,156 @@ class VoiceConversation(unittest.TestCase):
                 any(e.get("type") == "voice_join" for e in server.ws_messages), server.ws_messages
             )
 
+    def connected_login(self, server):
+        """Log in to a client whose calls connect without WebRTC or devices."""
+        # Its sounds go to the null output, recorded in this log: a host
+        # without a sound card would otherwise write errors over the screen.
+        sounds = tempfile.TemporaryDirectory(prefix="papo-voice-sounds-")
+        self.addCleanup(sounds.cleanup)
+        t = self.login(
+            server,
+            environment={
+                "PAPO_VOICE_FAKE_MEDIA": "1",
+                "PAPO_SOUND_LOG": str(Path(sounds.name) / "sounds.log"),
+            },
+        )
+        self.require_voice(t)
+        t.resize(30, 200)
+        self.wait(t, "♪ voz")
+        return t
+
+    def joined(self, peer):
+        return dict(
+            type="voice_joined",
+            channel_id=VOICE,
+            peer_id=peer,
+            video_codec="vp8",
+            members=[dict(user_id=SELF, muted=True, camera_on=False, screen_sharing=False)],
+            active_speakers=[],
+        )
+
+    def leaves(self, server):
+        return sum(e.get("type") == "voice_leave" for e in server.ws_messages)
+
+    def ended(self, t):
+        screen = self.screen(t)
+        return "[Sair da chamada]" not in screen and "[Cancelar conexão]" not in screen
+
+    def test_events_of_an_earlier_entry_leave_the_call_alone(self):
+        with RealtimeMock() as server:
+            t = self.connected_login(server)
+            self.assertTrue(self.join_call(t, server), (server.ws_messages, self.screen(t)))
+            # Before voice_joined names this entry, the user's leave belongs to
+            # another one (here another device's): the join goes on.
+            server.emit(dict(type="voice_leave", channel_id=VOICE, user_id=SELF, peer_id=EARLIER))
+            server.emit(self.joined(FIRST))
+            self.wait(t, "[Sair da chamada]")
+            # Late events of the earlier entry and an error about another
+            # channel's call are not this call's.
+            for event in (
+                dict(type="voice_leave", channel_id=VOICE, user_id=SELF, peer_id=EARLIER),
+                dict(
+                    type="error",
+                    message="SDP inválido",
+                    code="voice-invalid-sdp",
+                    channel_id=VOICE,
+                    peer_id=EARLIER,
+                ),
+                dict(
+                    type="error",
+                    message="sala de voz encerrada",
+                    code="voice-room-closed",
+                    channel_id=CHANNEL,
+                ),
+            ):
+                server.emit(event)
+            t.read(1.0)  # Negative temporal assertion: the events above change nothing.
+            self.assertIn("[Sair da chamada]", self.screen(t))
+            self.assertNotIn("Negociação recusada", self.screen(t))
+            self.assertEqual(self.leaves(server), 0, server.ws_messages)
+            # This entry's leave confirms the user's.
+            self.cancel_call(t)
+            self.assertTrue(self.wait_event(t, server, "voice_leave"), server.ws_messages)
+            server.emit(dict(type="voice_leave", channel_id=VOICE, user_id=SELF, peer_id=FIRST))
+            wait_for_screen(t, lambda: self.ended(t), "The call did not end")
+            # Joining again makes another entry: the first one's late leave
+            # and errors leave it alone.
+            self.assertTrue(self.join_call(t, server), (server.ws_messages, self.screen(t)))
+            server.emit(self.joined(SECOND))
+            self.wait(t, "[Sair da chamada]")
+            server.emit(dict(type="voice_leave", channel_id=VOICE, user_id=SELF, peer_id=FIRST))
+            server.emit(
+                dict(
+                    type="error",
+                    message="SDP inválido",
+                    code="voice-invalid-sdp",
+                    channel_id=VOICE,
+                    peer_id=FIRST,
+                )
+            )
+            t.read(1.0)  # Negative temporal assertion, as above.
+            self.assertIn("[Sair da chamada]", self.screen(t))
+            self.assertEqual(self.leaves(server), 1, server.ws_messages)
+            # The call's channel is deleted: the server has ended the call, and
+            # the client says so without asking to leave.
+            server.emit(
+                dict(
+                    type="error",
+                    message="sala de voz encerrada",
+                    code="voice-room-closed",
+                    channel_id=VOICE,
+                )
+            )
+            self.wait(t, "Chamada encerrada: o canal de voz foi excluído.")
+            self.assertTrue(self.ended(t), self.screen(t))
+            t.read(0.5)
+            self.assertEqual(self.leaves(server), 1, server.ws_messages)
+
+    def test_losing_connect_voice_ends_the_call_once_the_server_confirms(self):
+        with RealtimeMock() as server:
+            server.owner_id = "00000000-0000-4000-8000-000000000099"
+            role = uuid(30)
+            server.user_roles = [dict(id=role, color="#ffffff")]
+            server.roles = [dict(id=role, name="Membro", color="#ffffff", permissions={})]
+            voice = next(c for c in server.channels if c["type"] == "voice")
+
+            def allow(connect):
+                voice["permissions"] = [
+                    dict(
+                        role_id=role,
+                        permissions=dict(
+                            read_channel=True,
+                            send_messages=True,
+                            delete_messages=False,
+                            connect_voice=connect,
+                        ),
+                    )
+                ]
+
+            allow(True)
+            t = self.connected_login(server)
+            self.assertTrue(self.join_call(t, server), (server.ws_messages, self.screen(t)))
+            server.emit(self.joined(FIRST))
+            self.wait(t, "[Sair da chamada]")
+            with server.lock:
+                allow(False)
+            server.emit(
+                dict(
+                    type="channel_update",
+                    channel_id=VOICE,
+                    name=voice["name"],
+                    position=voice["position"],
+                )
+            )
+            self.assertTrue(self.wait_event(t, server, "voice_leave"), server.ws_messages)
+            # papo-backend#59: the leave reaches the connection that was in the
+            # call even without connect_voice, and ends the call at once.
+            asked = time.monotonic()
+            server.emit(dict(type="voice_leave", channel_id=VOICE, user_id=SELF, peer_id=FIRST))
+            wait_for_screen(t, lambda: self.ended(t), "The call did not end")
+            self.assertLess(time.monotonic() - asked, 3.0)  # Not the 5 s wait for a reply.
+            self.wait(t, "Chamada encerrada: permissão de voz removida.")
+
     def join_call(self, t, server):
         """Click the voice channel once and wait for the join request."""
 
@@ -709,8 +864,8 @@ class VoiceConversation(unittest.TestCase):
             t.read(0.03)
         self.assertIn(text, self.screen(t))
 
-    def login(self, server, *, cleanup=True):
-        t = Terminal()
+    def login(self, server, *, cleanup=True, environment=None):
+        t = Terminal(environment=environment)
         if cleanup:
             self.addCleanup(lambda: self.assertTrue(t.close()))
         t.send(server.url + "\tjosé\tSynthetic!123\n")

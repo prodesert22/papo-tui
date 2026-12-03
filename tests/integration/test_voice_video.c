@@ -3,7 +3,9 @@
  * stream names the Papo server uses and forwards video only while a valve is
  * open, as the server forwards a slot only while it is subscribed. Changing a
  * slot's occupant keeps the SSRC and the sequence numbers and moves the RTP
- * timestamps, as the server's slot reuse does. The first argument names the
+ * timestamps, as the server's slot reuse does. A server that reports its
+ * routes (papo-backend#57) also stamps each packet with its slot's route as
+ * the only CSRC; the last part plays one. The first argument names the
  * server's codec: VP8 without one. */
 #define GST_USE_UNSTABLE_API
 #include "net/voice/audio.h"
@@ -65,6 +67,30 @@ static gint red_state, red_keyframes;
 static guint16 red_sequence;
 static gint64 red_keyframe = -1; /* The RTP timestamp of the last one counted. */
 static bool red_started;
+static gint red_route; /* The CSRC the red sender's packets carry; 0 for none. */
+/* buffer again with route as its only CSRC, as the server forwards a slot's
+ * packets once it reports routes. Takes buffer. */
+static GstBuffer *stamped(GstBuffer *buffer, guint32 route)
+{
+    GstRTPBuffer from = GST_RTP_BUFFER_INIT, to = GST_RTP_BUFFER_INIT;
+    if (!gst_rtp_buffer_map(buffer, GST_MAP_READ, &from))
+        return buffer;
+    guint size = gst_rtp_buffer_get_payload_len(&from);
+    GstBuffer *copy = gst_rtp_buffer_new_allocate(size, 0, 1);
+    g_assert(gst_rtp_buffer_map(copy, GST_MAP_WRITE, &to));
+    gst_rtp_buffer_set_marker(&to, gst_rtp_buffer_get_marker(&from));
+    gst_rtp_buffer_set_payload_type(&to, gst_rtp_buffer_get_payload_type(&from));
+    gst_rtp_buffer_set_seq(&to, gst_rtp_buffer_get_seq(&from));
+    gst_rtp_buffer_set_timestamp(&to, gst_rtp_buffer_get_timestamp(&from));
+    gst_rtp_buffer_set_ssrc(&to, gst_rtp_buffer_get_ssrc(&from));
+    gst_rtp_buffer_set_csrc(&to, 0, route);
+    memcpy(gst_rtp_buffer_get_payload(&to), gst_rtp_buffer_get_payload(&from), size);
+    gst_rtp_buffer_unmap(&to);
+    gst_rtp_buffer_unmap(&from);
+    gst_buffer_copy_into(copy, buffer, GST_BUFFER_COPY_FLAGS | GST_BUFFER_COPY_TIMESTAMPS, 0, -1);
+    gst_buffer_unref(buffer);
+    return copy;
+}
 static gboolean relay_one(GstBuffer **buffer, guint index, gpointer data)
 {
     (void)index;
@@ -90,10 +116,12 @@ static gboolean relay_one(GstBuffer **buffer, guint index, gpointer data)
             g_atomic_int_inc(&red_keyframes);
     }
     gst_rtp_buffer_unmap(&rtp);
+    guint32 route = (guint32)g_atomic_int_get(&red_route);
     if (!forwarded) {
         gst_buffer_unref(*buffer);
         *buffer = NULL; /* Removes it from the list. */
-    }
+    } else if (route)
+        *buffer = stamped(*buffer, route);
     return TRUE;
 }
 static GstPadProbeReturn relay(GstPad *pad, GstPadProbeInfo *info, gpointer data)
@@ -309,7 +337,7 @@ int main(int argc, char **argv)
 
     /* Watching: the slot's frames come at the default thumbnail size. */
     uint64_t seen[2] = {0, 0};
-    g_assert(voice_audio_watch(audio, 1, -1, "red"));
+    g_assert(voice_audio_watch(audio, 1, "red"));
     g_usleep(50000);
     forward(peer, "red-valve", true);
     keyframe(peer, "red-enc");
@@ -342,7 +370,7 @@ int main(int argc, char **argv)
      * given up as lost while nothing came. */
     g_atomic_int_set(&red_state, RED_UNSUBSCRIBED);
     g_usleep(1500000); /* Longer than a jitter buffer waits for a packet. */
-    g_assert(voice_audio_watch(audio, 2, -1, "red"));
+    g_assert(voice_audio_watch(audio, 2, "red"));
     g_usleep(50000);
     gint keyframes_sent = g_atomic_int_get(&red_keyframes);
     g_atomic_int_set(&red_state, RED_AWAITS_KEYFRAME);
@@ -363,9 +391,9 @@ int main(int argc, char **argv)
      * the line keeps its occupant, who is shown again when asked for. */
     forward(peer, "red-valve", false);
     g_usleep(300000);
-    g_assert(voice_audio_watch(audio, 3, -1, "refused"));
+    g_assert(voice_audio_watch(audio, 3, "refused"));
     g_usleep(100000);
-    g_assert(voice_audio_watch(audio, 4, -1, "red"));
+    g_assert(voice_audio_watch(audio, 4, "red"));
     g_usleep(50000);
     forward(peer, "red-valve", true);
     keyframe(peer, "red-enc");
@@ -382,7 +410,7 @@ int main(int argc, char **argv)
 
     /* A new occupant is expected: the previous one's packets, which continue
      * its timestamps, never reach the frames. */
-    g_assert(voice_audio_watch(audio, 5, -1, "other"));
+    g_assert(voice_audio_watch(audio, 5, "other"));
     g_usleep(100000);
     voice_frame_free(voice_audio_take_frame(audio, 0));
     seen[0] = voice_audio_frame_revision(audio, 0);
@@ -417,6 +445,100 @@ int main(int argc, char **argv)
     g_assert_cmpint(colour(frame), ==, 'b');
     voice_frame_free(frame);
 
+    /* The server reports its routes from here on (papo-backend#57): each slot
+     * lets through only its route's packets, and a slot without one nothing,
+     * not even the second line's unstamped packets. */
+    g_atomic_int_set(&red_route, 0x1001);
+    pattern(peer, "red", 4 /* red */);
+    g_assert(voice_audio_watch(audio, 6, "red"));
+    const uint32_t first[VOICE_VIDEO_SLOTS] = {0x1001, 0};
+    g_assert(voice_audio_routes(audio, first));
+    g_usleep(400000); /* What the second line had on its way is decoded. */
+    voice_frame_free(voice_audio_take_frame(audio, 1));
+    seen[1] = voice_audio_frame_revision(audio, 1);
+    forward(peer, "red-valve", true);
+    keyframe(peer, "red-enc");
+    frame = NULL;
+    deadline = g_get_monotonic_time() + 6000000;
+    while (g_get_monotonic_time() < deadline && (!frame || frame->generation != 6)) {
+        voice_frame_free(frame);
+        frame = next_frame(audio, 0, &seen[0], 1000000);
+    }
+    g_assert_nonnull(frame);
+    g_assert_cmpuint(frame->generation, ==, 6);
+    g_assert_cmpint(colour(frame), ==, 'r');
+    voice_frame_free(frame);
+    g_assert_cmpuint(voice_audio_frame_revision(audio, 1), ==, seen[1]);
+
+    /* The next assignment's packets, its first keyframe among them, come
+     * before its route is reported: none reaches the frames, and once the
+     * route is known the slot asks for the keyframe it missed. */
+    pattern(peer, "red", 6 /* blue */);
+    g_atomic_int_set(&red_route, 0x2002);
+    keyframe(peer, "red-enc");
+    g_usleep(400000); /* The last packets of 0x1001 are decoded. */
+    voice_frame_free(voice_audio_take_frame(audio, 0));
+    seen[0] = voice_audio_frame_revision(audio, 0);
+    g_usleep(700000); /* Negative temporal assertion: about ten frames of 0x2002. */
+    g_assert_cmpuint(voice_audio_frame_revision(audio, 0), ==, seen[0]);
+    gint keyframes_before = g_atomic_int_get(&red_keyframes);
+    g_assert(voice_audio_watch(audio, 7, "other"));
+    const uint32_t second[VOICE_VIDEO_SLOTS] = {0x2002, 0};
+    g_assert(voice_audio_routes(audio, second));
+    frame = next_frame(audio, 0, &seen[0], 6000000); /* The test asks for no keyframe. */
+    g_assert_nonnull(frame);
+    g_assert_cmpuint(frame->generation, ==, 7);
+    g_assert_cmpint(colour(frame), ==, 'b');
+    voice_frame_free(frame);
+    g_assert_cmpint(g_atomic_int_get(&red_keyframes), >, keyframes_before);
+
+    /* Late packets of the previous assignment go on from the same SSRC,
+     * sequence numbers and timestamps, which timestamps alone would admit:
+     * their route keeps them out. The current route then goes on. */
+    pattern(peer, "red", 4 /* red */);
+    g_atomic_int_set(&red_route, 0x1001);
+    g_usleep(400000);
+    voice_frame_free(voice_audio_take_frame(audio, 0));
+    seen[0] = voice_audio_frame_revision(audio, 0);
+    g_usleep(700000); /* Negative temporal assertion: about ten frames of 0x1001. */
+    g_assert_cmpuint(voice_audio_frame_revision(audio, 0), ==, seen[0]);
+    pattern(peer, "red", 6 /* blue */);
+    g_atomic_int_set(&red_route, 0x2002);
+    frame = NULL;
+    deadline = g_get_monotonic_time() + 6000000;
+    while (g_get_monotonic_time() < deadline && (!frame || colour(frame) != 'b')) {
+        voice_frame_free(frame);
+        frame = next_frame(audio, 0, &seen[0], 1000000);
+    }
+    g_assert_nonnull(frame);
+    g_assert_cmpuint(frame->generation, ==, 7);
+    g_assert_cmpint(colour(frame), ==, 'b');
+    voice_frame_free(frame);
+
+    /* The server gives the same assignment another route (as when a new
+     * SSRC of the session would collide with it): the screen goes on in the
+     * same generation from a keyframe of the new route. */
+    const uint32_t rotated[VOICE_VIDEO_SLOTS] = {0x3003, 0};
+    g_assert(voice_audio_routes(audio, rotated));
+    g_atomic_int_set(&red_route, 0x3003);
+    g_usleep(200000);
+    voice_frame_free(voice_audio_take_frame(audio, 0));
+    seen[0] = voice_audio_frame_revision(audio, 0);
+    frame = next_frame(audio, 0, &seen[0], 6000000);
+    g_assert_nonnull(frame);
+    g_assert_cmpuint(frame->generation, ==, 7);
+    g_assert_cmpint(colour(frame), ==, 'b');
+    voice_frame_free(frame);
+
+    /* An empty snapshot leaves no route: the slot lets nothing through. */
+    const uint32_t none[VOICE_VIDEO_SLOTS] = {0, 0};
+    g_assert(voice_audio_routes(audio, none));
+    g_usleep(400000);
+    voice_frame_free(voice_audio_take_frame(audio, 0));
+    seen[0] = voice_audio_frame_revision(audio, 0);
+    g_usleep(700000); /* Negative temporal assertion: about ten frames of 0x3003. */
+    g_assert_cmpuint(voice_audio_frame_revision(audio, 0), ==, seen[0]);
+
     /* That stream is still on its own line: the next offer, which describes
      * every line from what it carries, is made. On the microphone's line the
      * picture would make it fail, and with it sharing after watching. */
@@ -448,7 +570,7 @@ int main(int argc, char **argv)
     g_usleep(200000);
     g_assert_null(voice_audio_take_frame(audio, 0));
     g_assert_null(voice_audio_take_frame(audio, 1));
-    printf("%s: screen frames, sizes, slot occupant boundary and second slot verified.\n",
+    printf("%s: screen frames, sizes, slot occupant boundary, second slot and routes verified.\n",
            codec_tested->name);
 
     gst_element_set_state(peer, GST_STATE_NULL);
