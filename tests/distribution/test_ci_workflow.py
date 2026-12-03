@@ -87,6 +87,9 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(set(chosen), wanted, (job, arch))
             test = next(step for step in WORKFLOW["jobs"][job]["steps"] if is_test(step))
             self.assertIn('--group "$GROUP"', test["run"], job)
+            # Windows runs PowerShell by default, where $GROUP is not the environment variable.
+            if job == "windows":
+                self.assertEqual(test.get("shell"), "bash")
         linux = next(step for step in WORKFLOW["jobs"]["linux"]["steps"] if is_test(step))
         self.assertIn('--shard "$PART/$PARTS"', linux["run"])
         # A release packages each Windows architecture once, in one group's job.
