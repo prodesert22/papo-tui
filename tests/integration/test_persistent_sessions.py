@@ -658,7 +658,7 @@ class Persistence(unittest.TestCase):
 
             def slow(method, path, body):
                 if path.endswith("/auth/whoami"):
-                    release.wait(5)
+                    second.withhold(5, release)
                 return route(method, path, body)
 
             second.api_handler = slow

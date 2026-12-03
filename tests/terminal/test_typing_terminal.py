@@ -30,7 +30,7 @@ class TypingServer(RealtimeMock):
                 return 503, None
             users = [dict(self.users[id]) for id in body["ids"] if id in self.users]
             if self.summary_delay:
-                time.sleep(self.summary_delay)
+                self.withhold(self.summary_delay)
             return 200, users
         return super().route(method, path, body)
 

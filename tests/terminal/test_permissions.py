@@ -79,7 +79,7 @@ class PermissionsTerminal(unittest.TestCase):
             def delayed(method, path, body):
                 if method == "GET" and path.endswith("/roles") and not entered.is_set():
                     entered.set()
-                    release.wait(15)
+                    server.withhold(15, release)
                 return route(method, path, body)
 
             try:

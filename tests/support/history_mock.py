@@ -156,7 +156,7 @@ class HistoryMock(MockServer):
                 ]
             )
             if self.case == "slow":
-                time.sleep(0.4)
+                self.withhold(0.4)
             if self.case in ("forbidden", "removed", "limited", "failure"):
                 return {"forbidden": 403, "removed": 404, "limited": 429, "failure": 500}[
                     self.case

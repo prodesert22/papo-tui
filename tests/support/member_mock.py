@@ -1,7 +1,6 @@
 """Synthetic member APIs. No development-instance observations or credentials."""
 
 import copy
-import time
 from urllib.parse import parse_qs, urlsplit
 
 from history_mock import STAMP, uuid
@@ -81,7 +80,7 @@ class MemberMock(R8Mock):
             user_id, action = resource.split("/")[-2:]
             self.member_calls.append((method, user_id, action, copy.deepcopy(body)))
             if self.member_delay:
-                time.sleep(self.member_delay)
+                self.withhold(self.member_delay)
             if self.member_status:
                 return self.member_status, None
             user = next((u for u in self.members if u["id"] == user_id), None)

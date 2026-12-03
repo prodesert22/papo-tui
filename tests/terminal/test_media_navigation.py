@@ -9,7 +9,6 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
-import time
 import unittest
 
 from wcwidth import wcswidth
@@ -126,7 +125,7 @@ class MediaNavigation(unittest.TestCase):
             t = self.helper.open(server, protocol="kitty")
             try:
                 self.helper.wait_frames(t)
-                time.sleep(1.5)
+                server.withhold(1.5)
                 t.read(0.3)
                 self.assertFalse(any(r[1].endswith("/video") for r in server.requests))
             finally:

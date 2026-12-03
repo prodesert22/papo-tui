@@ -943,7 +943,7 @@ class EmojiTerminal(support.EmojiTerminal):
                 def delayed(method, path, body):
                     if blocked in path:
                         entered.set()
-                        release.wait(20)
+                        s.withhold(20, release)
                     return route(method, path, body)
 
                 s.api_handler = delayed
@@ -1168,7 +1168,7 @@ class EmojiTerminal(support.EmojiTerminal):
                     reads.append(body["ids"])
                     if len(reads) > 1:
                         started.set()
-                        release.wait(8)
+                        s.withhold(8, release)
                         return 200, {
                             "profiles": [
                                 {
@@ -1391,7 +1391,7 @@ class EmojiTerminal(support.EmojiTerminal):
                         active += 1
                         peak = max(peak, active)
                         reads += 1
-                    release.wait(6)
+                    s.withhold(6, release)
                     with lock:
                         active -= 1
                     return 200, self.png, None, None, "image/png"
@@ -1443,7 +1443,7 @@ class EmojiTerminal(support.EmojiTerminal):
                     with lock:
                         reads += 1
                         active += 1
-                    release.wait(6)
+                    s.withhold(6, release)
                     with lock:
                         active -= 1
                     return 200, self.png, None, None, "image/png"
@@ -1489,7 +1489,7 @@ class EmojiTerminal(support.EmojiTerminal):
                 if "/webhooks/" in path and path.endswith("/avatar"):
                     if path.endswith(slow):
                         started.set()
-                        release.wait(6)
+                        s.withhold(6, release)
                     return 200, self.png, None, None, "image/png"
                 return route(method, path, body)
 

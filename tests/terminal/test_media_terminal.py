@@ -611,7 +611,7 @@ class MediaTerminal(support.MediaTerminal):
                         return 200, dict(updated=1)
                     if "/attachments/" in path:
                         requested.set()
-                        release.wait(5)
+                        server.withhold(5, release)
                     return original(method, path, body)
 
                 server.api_handler = route
@@ -693,7 +693,7 @@ class MediaTerminal(support.MediaTerminal):
                             and "order=asc" in path
                             and "/messages?" in path
                         ):
-                            time.sleep(0.8)
+                            server.withhold(0.8)
                             return 503, None
                         if method == "GET" and path.split("?")[0].endswith("/pinned"):
                             return 200, dict(
