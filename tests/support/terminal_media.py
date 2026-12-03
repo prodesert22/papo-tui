@@ -304,7 +304,7 @@ class MediaTerminal(unittest.TestCase):
         def route(method, path, body):
             if "/attachments/" in path or "/embeds/" in path:
                 if slow:
-                    s.stopping.wait(2)
+                    s.withhold(2, s.stopping)
                 if embed:
                     return 200, {
                         "id": uuid(902),

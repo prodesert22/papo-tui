@@ -77,11 +77,14 @@ class PosixTerminalReads(unittest.TestCase):
         self.addCleanup(receiver.close)
         self.addCleanup(sender.close)
         terminal = PosixTerminal.__new__(PosixTerminal)
+        terminal.sync = False
         terminal.master = receiver.fileno()
         terminal.output = bytearray()
         terminal.arrivals = []
         terminal.screen = ObservedScreen(40, 2)
         terminal.stream = TerminalStream(terminal.screen)
+        terminal._start_observing()
+        self.addCleanup(terminal.reader.stop)
         return terminal, sender
 
     def test_startup_waits_for_the_first_text_and_not_for_the_terminal_setup(self):
@@ -159,6 +162,9 @@ class PosixTerminalReads(unittest.TestCase):
             while not playing.wait(0.005):
                 sender.sendall(b".")
 
+        # The output already flows when the read starts: on a busy runner, the writer may first
+        # run after the read's own time, which would end the read before any output.
+        sender.sendall(b".")
         writer = threading.Thread(target=video)
         writer.start()
         self.addCleanup(writer.join)

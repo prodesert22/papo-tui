@@ -63,12 +63,43 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("inputs.release", jobs["package"]["if"])
         self.assertNotIn("!inputs.release", jobs["package"]["if"])
 
-    def test_split_jobs_run_every_part(self):
-        """A missing part would leave its tests unrun while the gate stays green."""
-        parts = int(WORKFLOW["jobs"]["linux"]["env"]["PARTS"])
-        for arch in {row["arch"] for row in matrix_rows("linux")}:
-            chosen = sorted(row["part"] for row in matrix_rows("linux") if row["arch"] == arch)
-            self.assertEqual(chosen, list(range(1, parts + 1)), arch)
+    def test_split_jobs_run_every_group_and_part(self):
+        """A missing group or part would leave its tests unrun while the gate stays green."""
+        groups = json.loads((ROOT / "tests/ci_groups.json").read_text(encoding="utf-8"))
+        for job, platform in (("linux", "linux"), ("windows", "windows")):
+            rows = matrix_rows(job)
+            wanted = {
+                (group["id"], part, group["parts"])
+                for group in groups[platform]
+                for part in range(1, group["parts"] + 1)
+            }
+            for arch in {row["arch"] for row in rows}:
+                chosen = [
+                    (
+                        row["tests"]["group"],
+                        row["tests"].get("part", 1),
+                        row["tests"].get("parts", 1),
+                    )
+                    for row in rows
+                    if row["arch"] == arch
+                ]
+                self.assertEqual(len(chosen), len(set(chosen)), (job, arch))
+                self.assertEqual(set(chosen), wanted, (job, arch))
+            test = next(step for step in WORKFLOW["jobs"][job]["steps"] if is_test(step))
+            self.assertIn('--group "$GROUP"', test["run"], job)
+            # Windows runs PowerShell by default, where $GROUP is not the environment variable.
+            if job == "windows":
+                self.assertEqual(test.get("shell"), "bash")
+        linux = next(step for step in WORKFLOW["jobs"]["linux"]["steps"] if is_test(step))
+        self.assertIn('--shard "$PART/$PARTS"', linux["run"])
+        # A release packages each Windows architecture once, in one group's job.
+        for arch in {row["arch"] for row in matrix_rows("windows")}:
+            packaging = [
+                row
+                for row in matrix_rows("windows")
+                if row["arch"] == arch and row["tests"].get("package")
+            ]
+            self.assertEqual(len(packaging), 1, arch)
         rows = matrix_rows("instrumentation")
         for variant in {row["variant"] for row in rows}:
             mine = [row for row in rows if row["variant"] == variant]
@@ -76,9 +107,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(
                 sorted(row["part"] for row in mine), list(range(1, mine[0]["parts"] + 1)), variant
             )
-        for name in ("linux", "instrumentation"):
-            test = next(step for step in WORKFLOW["jobs"][name]["steps"] if is_test(step))
-            self.assertIn('--shard "$PART/$PARTS"', test["run"], name)
+        test = next(step for step in WORKFLOW["jobs"]["instrumentation"]["steps"] if is_test(step))
+        self.assertIn('--shard "$PART/$PARTS"', test["run"])
 
     def test_final_gate_rejects_failure_cancellation_and_unexpected_skips(self):
         gate = WORKFLOW["jobs"]["required"]["steps"][0]["run"]

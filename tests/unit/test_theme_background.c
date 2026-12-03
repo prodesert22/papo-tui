@@ -4,6 +4,7 @@
 #undef NDEBUG
 #include <assert.h>
 #include <glib.h>
+#include <string.h>
 
 int main(void)
 {
@@ -44,5 +45,31 @@ int main(void)
     assert(theme_set_palette(THEME_PALETTE_LIGHT) && !theme_set_palette(THEME_PALETTE_LIGHT));
     assert(theme_get_palette() == THEME_PALETTE_LIGHT);
     assert(theme_set_palette(THEME_PALETTE_DARK));
+
+    /* Equal accessibility settings are no change, whatever lies in the padding between the
+     * fields: a change restarts the media and draws the whole screen again. */
+    accessibility_config defaults, padded;
+    accessibility_default(&defaults);
+    theme_set_access(&defaults);
+    memset(&padded, 0xa5, sizeof(padded));
+    padded.contrast = defaults.contrast;
+    padded.colorblind = defaults.colorblind;
+    padded.cues = defaults.cues;
+    padded.roles = defaults.roles;
+    padded.screen_reader = defaults.screen_reader;
+    padded.text_symbols = defaults.text_symbols;
+    padded.emoji_names = defaults.emoji_names;
+    padded.ascii_borders = defaults.ascii_borders;
+    padded.visual_alert = defaults.visual_alert;
+    padded.notices = defaults.notices;
+    padded.mouse_off = defaults.mouse_off;
+    padded.confirm_exit = defaults.confirm_exit;
+    /* The struct does have padding, so this case compares different bytes. */
+    assert(memcmp(&padded, &defaults, sizeof(padded)));
+    assert(accessibility_equal(&padded, &defaults));
+    assert(!theme_set_access(&padded));
+    padded.cues = !padded.cues;
+    assert(!accessibility_equal(&padded, &defaults));
+    assert(theme_set_access(&padded) && !theme_set_access(&padded));
     return 0;
 }

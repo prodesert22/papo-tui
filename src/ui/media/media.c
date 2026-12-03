@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "ui/media/media.h"
+#include "app/test_sync.h"
 #include "config/app_mode.h"
 #include "config/hardware_acceleration.h"
 #include "config/player_volume.h"
@@ -368,6 +369,19 @@ static bool native_media(const message_media *item)
     return item->full_width || !strcmp(item->role, "attachment") || !strcmp(item->role, "image");
 }
 
+/* The test executable waits for a modal opening its picture or video: the player's own work.
+ * While the video still downloads, the wait is the download's, which counts by itself. */
+static unsigned sync_loading(const void *object)
+{
+    const media_view *v = object;
+    if (v->modal != MODAL_LOADING)
+        return 0;
+    const media_resource *resource = v->modal_entry >= 0 && v->modal_entry < CACHE_COUNT
+                                         ? v->cache[v->modal_entry].resource
+                                         : NULL;
+    return !media_resource_progress(resource, NULL, NULL);
+}
+
 media_view *media_view_create(auth_client *auth)
 {
     media_view *v = calloc(1, sizeof(*v));
@@ -385,6 +399,7 @@ media_view *media_view_create(auth_client *auth)
     g_cond_init(&v->wake);
     atomic_init(&v->active, 0);
     atomic_init(&v->player_idle, true);
+    test_sync_watch(v, NULL, sync_loading);
     return v;
 }
 /* Retires the worker's player and drops controls not yet delivered. */
@@ -541,6 +556,7 @@ void media_view_destroy(media_view *v)
 {
     if (!v)
         return;
+    test_sync_forget(v);
     g_mutex_lock(&v->lock);
     v->stopping = true;
     atomic_store(&v->active, 0);

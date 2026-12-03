@@ -194,6 +194,9 @@ class WindowsTerminalReads(unittest.TestCase):
             while not playing.wait(0.005):
                 sender.sendall(b".")
 
+        # The output already flows when the read starts: on a busy runner, the writer may first
+        # run after the read's own time, which would end the read before any output.
+        sender.sendall(b".")
         writer = threading.Thread(target=video)
         writer.start()
         self.addCleanup(writer.join)

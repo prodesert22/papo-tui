@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "ui/media/graphics.h"
+#include "app/test_sync.h"
 #include "config/app_mode.h"
 #include "net/clock.h"
 #include "platform/runtime.h"
@@ -242,6 +243,8 @@ int graphics_terminal_input(uint32_t *key)
     static uint64_t started;
     /* Rest of an overlong OSC reply, dropped up to its terminator. */
     static bool skipping;
+    /* Every event loop reads here after drawing: the test executable reports to its harness. */
+    test_sync_flush();
     for (;;) {
         uint64_t now = 0;
         net_now_ms(&now);

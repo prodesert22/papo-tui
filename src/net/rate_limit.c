@@ -105,6 +105,22 @@ int net_rate_try_acquire(void)
     return request_budget_take(&global_budget, now) ? 1 : 0;
 }
 
+bool net_rate_admits_soon(void)
+{
+    uint64_t now;
+    if (!monotonic_now(&now))
+        return true;
+    request_budget budget = global_budget; /* Looked at, never spent. */
+    defaults(&budget);
+    if (!budget.initialized)
+        return true;
+    if (now < budget.blocked_until || now < budget.updated)
+        return false;
+    refill(&budget, now);
+    long double missing = 1 - budget.credit;
+    return missing <= 0 || missing / budget.requests_per_second <= 0.25L;
+}
+
 void net_rate_defer(unsigned seconds)
 {
     uint64_t now;

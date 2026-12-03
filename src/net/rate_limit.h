@@ -35,6 +35,10 @@ bool net_rate_configure(double requests_per_second, unsigned burst);
  * reset it. Returns 1 when admitted, 0 when queued, -1 on clock failure. */
 int net_rate_try_acquire(void);
 void net_rate_defer(unsigned seconds);
+/* Whether a queued request gets its turn within 250 ms: not during a Retry-After deferral nor
+ * under a budget slower than that. The tests' synchronization (app/test_sync.h) waits only for
+ * requests that will run soon; a longer wait is scheduled, like a retry timer. */
+bool net_rate_admits_soon(void);
 /* Parses a bounded Retry-After header value, with the shared fallback/cap. */
 unsigned net_rate_retry_after(const char *value, size_t length);
 

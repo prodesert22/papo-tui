@@ -562,6 +562,14 @@ class DistributionTests(unittest.TestCase):
                 struct.pack_into("<H", header, 18, 62)
                 worker.write_bytes(header)
                 package.smoke(stage, "test", "x86_64")
+                # The test executable and its signal never reach a package.
+                (stage / "bin/papo-tui-test").write_bytes(header)
+                with self.assertRaisesRegex(RuntimeError, "contains the test executable"):
+                    package.smoke(stage, "test", "x86_64")
+                (stage / "bin/papo-tui-test").unlink()
+                (stage / "bin/papo-tui").write_bytes(bytes(header) + b"\0PAPO_TEST_SYNC\0")
+                with self.assertRaisesRegex(RuntimeError, "synchronization signal"):
+                    package.smoke(stage, "test", "x86_64")
 
     def test_a_linux_package_takes_va_api_from_the_system_and_keeps_the_cards_plugin_apart(self):
         with tempfile.TemporaryDirectory() as directory:

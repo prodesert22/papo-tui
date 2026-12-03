@@ -316,17 +316,30 @@ apart from native builds; reports go to each build's `ci-logs`. Options after
 builds a coverage tree of its own in `build/toolchain/<arch>/analysis` and runs
 Clang's static analyzer on it.
 
-On GitHub, a pull request runs `linux-release` in six parts on each Linux
-architecture and `linux-sanitizers` in two, each part on its own runner with
-the same 4 CPUs and 4 concurrent tests, so the Linux jobs finish in a few
-minutes instead of a quarter of an hour. A part builds the variant and runs
-every sixth (or second) scenario in name order, starting at its own number, so
-each part takes a slice of every suite. A local run without `--shard` runs all
-of them; to repeat what one part ran, pass the same `--shard K/N`:
+On GitHub, a pull request runs `linux-release` and `windows-release` in groups
+of feature areas on each architecture, each group on its own runner with the
+same 4 CPUs and 4 concurrent tests, so the jobs finish in a few minutes instead
+of a quarter of an hour. `tests/ci_groups.json` lists the groups of each
+platform and the areas of `tests/areas.json` each one runs, chosen so the jobs
+last about as long; a group that takes longer runs in parts, such as Linux's
+`media` in two. A test of several areas runs in the first group, in the order of
+the file, that lists one of them, so every test runs in exactly one job. Each
+job builds the variant and runs its group: its name says which, as in
+**Linux (x86_64, conversations)** or **Build (windows, aarch64, messages-media)**.
+`linux-sanitizers` runs in two parts, every second scenario in name order.
+
+A local run without `--group` runs every test; to repeat what one job ran, pass
+its group, and its part when the group has several:
 
 ```sh
-python3 tools/ci.py run linux-release --stage test -- --shard 3/6
+python3 tools/ci.py run linux-release --stage test -- --group conversations
+python3 tools/ci.py run linux-release --stage test -- --group media --shard 2/2
+python3 tools/ci.py run windows-release --stage test -- --group messages-media
 ```
+
+When the balance of the groups drifts, move areas between them in
+`tests/ci_groups.json`; `tests/distribution` checks that each area belongs to
+one group of each platform and that the workflow runs every group and part.
 
 The image's name ends in a hash of the files it is built from. They are listed
 in `IMAGE_INPUTS` in `tools/ci.py`: the Dockerfile in `dist/ci/`, the system
@@ -495,18 +508,29 @@ ctest --test-dir build/ci/release --output-on-failure -L '^area:voice$'
 python tools/quality.py
 ```
 
-A test's `send()` delivers input; it does not establish that rendering or a
-network operation has finished. The program writes a redraw in pieces, top rows
-first, so a test terminal's `read()` returns only when output has paused: the
-screen is then inspected between redraws, never halfway through one. `poll()`
-returns when its time is up and is only for measuring output while it flows, as
-the playback cadence checks do. `resize()` returns once the program has drawn at
-the new size. A new `Terminal` waits until the program has drawn its first
-screen, and fails after 5 seconds without one: ncurses sets the terminal up
-first, and that output shows nothing. A pause does not mean nothing else will come:
-an answer that arrives later draws again and can move what is on the screen, as
-a form does when the list beside it finishes loading, so wait for the state the
-next step depends on before reading a position or clicking. Shared terminal
+Terminal tests drive `papo-tui-test`, built with `BUILD_TESTING` and never
+installed: the same objects as `papo-tui` plus `src/app/test_sync.c`, which takes
+the place of the empty `test_sync_none.c` every other target gets. Started by the
+harness with `PAPO_TEST_SYNC=1` on a terminal, it writes private `OSC 7777`
+messages made of numbers only (`tests/support/terminal_sync.py`): when the first
+screen can be drawn, when each frame begins and ends, how many network requests
+and how much local work (worker tasks, media waiting for a download) are still
+running, and when the input before a marker was handled. `send()` and `click()`
+write the keys followed by a marker, a private character, and return after the
+program acknowledged it and settled. `resize()` waits for a frame at the new size.
+`read()` returns once every marker was acknowledged, no frame is half written and
+the work has finished, except the requests a fixture keeps waiting on purpose
+with `MockServer.withhold()` or `hold()`: the test decides when those answer.
+A wait that runs out fails with what the program last said, its output and its
+screen. Inside a paste, or after an unfinished escape sequence, no marker is sent;
+`send_raw()` types without a marker for tests of timing itself. `poll()` returns
+when its time is up and is only for measuring output while it flows, as the
+playback cadence checks do. Tests of the executable itself, `message-send-product`
+and Windows, where ConPTY is not synchronized yet, drive `papo-tui` with
+`sync=False`: `read()` then returns only when output has paused, which does not
+tell an answer still on its way from one that never comes, so wait for the state
+the next step depends on. `dist/package.py` refuses a package that contains
+`papo-tui-test` or an executable that knows `PAPO_TEST_SYNC`. Shared terminal
 helpers belong in `tests/support`, with explicit waits for visible state or
 mock events. Test
 modules must be importable without consuming arguments or starting services.
@@ -640,7 +664,7 @@ run's output and reports. The frozen copies and their build trees are in
 `sources`. Nothing is deleted automatically.
 
 `silent_timeouts` counts waits of the test harness that ran out without failing
-their test: `resize`, when the program did not redraw at the new size. The test
+their test: `resize`, when `papo-tui` did not redraw at the new size. The test
 then went on with a screen that was not ready, so look there first when it fails
 later. Each case's `result.json` lists its own.
 
@@ -1155,8 +1179,10 @@ architectures into one directory, validate the complete release and create
 python dist/release.py v0.5.0 --assets build/artifacts
 ```
 
-This final check requires the complete asset set, including source archives;
-it rejects missing or extra artifacts. It does not publish a release. For a
+This final check requires the complete asset set, including the source archive
+`papo-tui-<version>-source.tar.gz`; it rejects missing or extra artifacts, so
+the dependency and Flatpak `*sources.tar.gz` archives, which are never
+published, must be left out. It does not publish a release. For a
 single local package, use its per-format commands above without this final
 all-platform check.
 
@@ -1180,27 +1206,66 @@ alongside them. This manual command does not validate release completeness.
 Prepare versions on `dev` and open a pull request to `main`. Release-preparation
 commit titles use English and start with `Release MAJOR.MINOR.PATCH: ...`.
 Update CMakeLists.txt, CHANGELOG.md and the complete versioned release notes,
-consolidating Unreleased and leaving it empty in the same commit. Release
-automation requires a push to main that increases the CMake version; published
-releases and existing tags are never replaced or moved.
+consolidating Unreleased and leaving it empty in the same commit.
 
-A pre-release such as **0.6.0-beta.1** is published from its tag instead of
+Before merging, rehearse the release on the pull request's branch:
+
+```sh
+gh workflow run release.yml --ref release-1.0.2
+```
+
+The rehearsal checks the version and its notes as the tag will, then runs the
+release's builds, tests and packages on every target, without creating a tag
+or a release. Merging into `main` releases nothing by itself. After the merge,
+sign an annotated tag on the merge commit and push it:
+
+```sh
+git switch main && git pull --ff-only
+git tag --sign v1.0.2 --message "Papo TUI 1.0.2"
+git push origin v1.0.2
+```
+
+The tag runs the Release workflow. It refuses a tag whose signature GitHub does
+not verify, a final tag whose commit is not on `main`, and a tag that differs
+from the CMake version or has no notes. It builds, tests and packages every
+target, then creates a **draft** release with the packages, the source archive
+and `SHA256SUMS`. The sources of the dependencies are never release assets: they
+stay in the run's `sources-*` artifacts, which expire, so keep a copy of them.
+A published release is never replaced.
+
+Build the Termux package from the tag (see [Termux](#termux-android-arm64)),
+setting `TERMUX_PKG_VERSION` and `TERMUX_PKG_SHA256` in the copied recipe to the
+tag and its archive,
+`https://codeload.github.com/prodesert22/papo-tui/tar.gz/refs/tags/v1.0.2`.
+Then sign the release on the machine that holds the release key:
+
+```sh
+dist/sign-release.sh v1.0.2 /path/to/termux-packages/output/papo-tui_1.0.2_aarch64.deb
+```
+
+It needs gh, Docker, Python 3 and gpg with the key's passphrase cached by
+gpg-agent. It downloads the draft into `build/sign-v1.0.2`, signs the DEBs with
+debsigs, the RPMs with rpmsign, the Flatpak commits, the Arch packages with a
+detached `.sig` and every file with an armored `.asc`, and writes `SHA256SUMS`
+and its signature. It then checks each signature, that signing changed nothing
+but signatures, that the x86_64 packages install and that the files are the
+release's set. It publishes nothing: it prints the two commands that replace the
+draft's files with the signed ones and publish the draft.
+
+A pre-release such as **0.6.0-beta.1** comes from its own branch instead of
 `main`. In CMakeLists.txt, keep the next version in `project(... VERSION 0.6.0)`
 and set `PAPO_VERSION_PRERELEASE` to `alpha.N`, `beta.N` or `rc.N`; leave it
 empty for the final release. Add `releases/v0.6.0-beta.1.md`, without a
 CHANGELOG.md entry and without emptying Unreleased, which the final release
-consolidates. Commit, push the branch, then push an annotated tag at that
-commit:
+consolidates. Commit, push the branch, then push a signed tag at that commit:
 
 ```sh
-git tag --annotate v0.6.0-beta.1 --message v0.6.0-beta.1
+git tag --sign v0.6.0-beta.1 --message "Papo TUI 0.6.0-beta.1"
 git push origin v0.6.0-beta.1
 ```
 
-The tag runs the same builds, tests and packages as a final release and
-publishes them as a GitHub pre-release that never becomes the latest release.
+The tag runs the same builds, tests and packages as a final release and drafts
+a GitHub pre-release, which publishing never makes the latest release.
 Package versions keep the label where each format orders it before the final
 version: `0.6.0~beta.1` in DEB and RPM, `0.6.0beta1` in the Arch package and
-`0.6.0-beta.1` in file names and `papo-tui --version`. A tag that does not
-match the CMake version, or has no notes, publishes nothing. Merging a
-pre-release version into `main` creates no tag.
+`0.6.0-beta.1` in file names and `papo-tui --version`.

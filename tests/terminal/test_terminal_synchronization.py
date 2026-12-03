@@ -26,11 +26,13 @@ class TerminalSynchronization(unittest.TestCase):
         def deferred_send(terminal, value):
             # Input delivery succeeds, but its frame is only observed by an
             # explicit wait. Increasing send()'s fixed sleep cannot fix this.
-            with patch.object(terminal, "read"):
+            # No marker goes with it: the program would confirm it, and waiting
+            # for that would observe the frame.
+            with patch.object(terminal, "read"), patch.object(terminal, "sync", False):
                 send(terminal, value)
 
         def deferred_resize(terminal, rows, columns):
-            with patch.object(terminal, "read"):
+            with patch.object(terminal, "read"), patch.object(terminal, "sync", False):
                 resize(terminal, rows, columns)
 
         for chunk_size in (None, 7):

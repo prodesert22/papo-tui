@@ -1,3 +1,4 @@
+#include "app/test_sync.h"
 #include "model/text/translation.h"
 #include "net/auth/private.h"
 #include "net/tls.h"
@@ -141,6 +142,17 @@ bool auth_internal_user_login(auth_client *client)
     return result;
 }
 
+/* The test executable waits for this client's REST request, running or about to get its turn,
+ * and for its WebSocket while it connects; an open WebSocket is not pending work. */
+static unsigned sync_requests(const void *object)
+{
+    const auth_client *client = object;
+    ws_state socket = client->websocket ? ws_get_state(client->websocket) : WS_IDLE;
+    bool soon = net_rate_admits_soon();
+    return (client->attached || (client->queued && soon)) +
+           (socket == WS_CONNECTING || (socket == WS_QUEUED && soon));
+}
+
 auth_client *auth_create(void)
 {
     /* Jitter needs variation across processes; it is not secret material. */
@@ -199,6 +211,7 @@ auth_client *auth_create(void)
 #undef SET
     ws_observe(client->websocket, auth_internal_permissions_observe, client);
     snprintf(client->message, sizeof(client->message), _("Preencha os dados para entrar."));
+    test_sync_watch(client, sync_requests, NULL);
     return client;
 }
 
@@ -353,6 +366,7 @@ void auth_destroy(auth_client *client)
 {
     if (!client)
         return;
+    test_sync_forget(client);
     auth_internal_detach(client);
     ws_destroy(client->websocket);
     auth_internal_forget_inputs(client);

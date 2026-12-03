@@ -300,7 +300,7 @@ class Mentions(unittest.TestCase):
                     and urlsplit(path).path.endswith("/users")
                     and "last_id=" in path
                 ):
-                    time.sleep(0.4)
+                    s.withhold(0.4)
                 return route(method, path, body)
 
             s.api_handler = delayed_page

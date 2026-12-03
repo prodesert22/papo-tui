@@ -469,7 +469,7 @@ class RealtimeTerminal(unittest.TestCase):
                         "edited_at": STAMP,
                     }
                 )
-                time.sleep(0.4)
+                server.withhold(0.4)
 
             server.message_hook = created
             terminal = self.open(server)

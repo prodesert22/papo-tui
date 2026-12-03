@@ -759,7 +759,7 @@ class AppModes(unittest.TestCase):
                                 and "order=asc" in path
                                 and "/messages?" in path
                             ):
-                                time.sleep(0.8)
+                                server.withhold(0.8)
                                 return 503, None
                             if method == "GET" and path.split("?")[0].endswith("/pinned"):
                                 return 200, dict(
@@ -956,7 +956,7 @@ class AppModes(unittest.TestCase):
 
             def route(method, path, body):
                 if "order=asc" in path and "/messages?" in path:
-                    time.sleep(0.8)
+                    server.withhold(0.8)
                     return 503, None
                 if method == "GET" and path.split("?")[0].endswith("/pinned"):
                     return 200, dict(

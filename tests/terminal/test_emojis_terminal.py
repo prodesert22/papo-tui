@@ -585,11 +585,12 @@ class EmojiTerminal(support.EmojiTerminal):
                         t, lambda: (text_row, 40) in self.image_positions(t, protocol, (16, 16))
                     )
                     if protocol == "kitty":
-                        images = {
-                            int(p[b"i"])
-                            for p, pos in zip(t.stream.placements, t.stream.placement_positions)
-                            if pos in expected
-                        }
+                        # The icons shown there now: an earlier layout placed others, since
+                        # deleted, at the same cells.
+                        latest = {}
+                        for p, pos in zip(t.stream.placements, t.stream.placement_positions):
+                            latest[pos] = int(p[b"i"])
+                        images = {latest[pos] for pos in expected}
                         self.until(t, lambda: images <= t.stream.live_ids)
                     t.send("\x05\t\x1bOC")
                     self.wait(t, "1 emojis do servidor")
@@ -943,7 +944,7 @@ class EmojiTerminal(support.EmojiTerminal):
                 def delayed(method, path, body):
                     if blocked in path:
                         entered.set()
-                        release.wait(20)
+                        s.withhold(20, release)
                     return route(method, path, body)
 
                 s.api_handler = delayed
@@ -1168,7 +1169,7 @@ class EmojiTerminal(support.EmojiTerminal):
                     reads.append(body["ids"])
                     if len(reads) > 1:
                         started.set()
-                        release.wait(8)
+                        s.withhold(8, release)
                         return 200, {
                             "profiles": [
                                 {
@@ -1391,7 +1392,7 @@ class EmojiTerminal(support.EmojiTerminal):
                         active += 1
                         peak = max(peak, active)
                         reads += 1
-                    release.wait(6)
+                    s.withhold(6, release)
                     with lock:
                         active -= 1
                     return 200, self.png, None, None, "image/png"
@@ -1443,7 +1444,7 @@ class EmojiTerminal(support.EmojiTerminal):
                     with lock:
                         reads += 1
                         active += 1
-                    release.wait(6)
+                    s.withhold(6, release)
                     with lock:
                         active -= 1
                     return 200, self.png, None, None, "image/png"
@@ -1489,7 +1490,7 @@ class EmojiTerminal(support.EmojiTerminal):
                 if "/webhooks/" in path and path.endswith("/avatar"):
                     if path.endswith(slow):
                         started.set()
-                        release.wait(6)
+                        s.withhold(6, release)
                     return 200, self.png, None, None, "image/png"
                 return route(method, path, body)
 

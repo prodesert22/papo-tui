@@ -47,6 +47,8 @@ typedef struct {
 
 void accessibility_default(accessibility_config *config);
 bool accessibility_valid(const accessibility_config *config);
+/* Field by field: the padding between fields holds whatever a copy left there. */
+bool accessibility_equal(const accessibility_config *a, const accessibility_config *b);
 /* config.json "accessibility": {"contrast": "default|high|none", "colorblind":
  * bool, "cues": bool, "role_colors": "original|adjusted|off"}; from version 12
  * also "screen_reader": bool, "symbols": "icons|text", "message_emoji":

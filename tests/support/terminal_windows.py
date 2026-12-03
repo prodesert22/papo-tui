@@ -71,9 +71,15 @@ class WindowsTerminal:
         environment=None,
         allow_local_http=True,
         unset_environment=(),
+        sync=None,
     ):
         # Imported lazily: test_terminal defines the shared pyte observer first.
-        from terminal_support import BINARY, ObservedScreen, TerminalStream
+        from terminal_support import BINARY, ObservedScreen, TerminalStream, synchronized_binary
+
+        self.sync = synchronized_binary() if sync is None else sync
+        if self.sync:
+            # Never a silent return to observing by silence: ConPTY is not synchronized yet.
+            raise NotImplementedError("ConPTY synchronization is not implemented; use sync=False")
 
         self.configuration = tempfile.TemporaryDirectory(prefix="papo-conpty-")
         # Copies count from here: what the clipboard held before belongs to no one here.

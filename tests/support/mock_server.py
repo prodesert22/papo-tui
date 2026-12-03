@@ -134,6 +134,9 @@ class MockServer:
         self.stopping = threading.Event()
         self.holds = []  # Every HeldAnswer, whether its request came or not.
         self.holds_guard = threading.Lock()
+        # Requests this fixture keeps waiting on purpose: {key: (event, deadline)}.
+        self.withholding = {}
+        self.withholding_guard = threading.Lock()
         self.client_cleanup = ExitStack()
         outer = self
 
@@ -169,7 +172,7 @@ class MockServer:
                 outer.wait_for_release(self.command, self.path)
                 if isinstance(body, ChunkedBody):
                     if body.hold is not None:
-                        body.hold.wait(15)
+                        outer.withhold(15, body.hold)
                     self.send_response(status)
                     self.send_header("Content-Type", content_type or "application/octet-stream")
                     if body.content_length:
@@ -184,7 +187,7 @@ class MockServer:
                     try:
                         for index, piece in enumerate(body.pieces):
                             if index:
-                                time.sleep(body.delay)
+                                outer.withhold(body.delay)
                             if body.content_length:
                                 self.wfile.write(piece)
                             else:
@@ -249,7 +252,9 @@ class MockServer:
                     self.serve_websocket()
                 elif self.path.endswith("/health"):
                     if outer.scenario in ("slow-health", "timeout"):
-                        outer.stopping.wait(0.6 if outer.scenario == "slow-health" else 16)
+                        outer.withhold(
+                            0.6 if outer.scenario == "slow-health" else 16, outer.stopping
+                        )
                     if outer.scenario == "no-health":
                         self.respond(404)
                     elif outer.scenario == "unavailable":
@@ -269,7 +274,7 @@ class MockServer:
                         self.respond(429, retry_after=retry_after)
                         return
                     if outer.scenario == "slow":
-                        time.sleep(0.6)
+                        outer.withhold(0.6)
                     if outer.scenario == "invalid":
                         self.respond(200, [])
                     elif outer.scenario == "oversized":
@@ -303,8 +308,8 @@ class MockServer:
                         # arrives, and a refusal that came at once was acted on first, three
                         # times in three with the acknowledgement held back 0.3 s, and now
                         # and then on a busy machine without that.
-                        outer.heartbeat_acknowledged.wait(10)
-                        time.sleep(1)
+                        outer.withhold(10, outer.heartbeat_acknowledged)
+                        outer.withhold(1)
                     other = other_account(self.headers.get("Cookie"))
                     if other is not None:
                         self.respond(
@@ -450,7 +455,7 @@ class MockServer:
                         # Windows can oversleep 1ms g_usleep() calls by a full
                         # scheduler quantum, so leave enough time for the probe
                         # to switch channels while this refresh is outstanding.
-                        time.sleep(1.5)
+                        outer.withhold(1.5)
                     other = other_account(cookie)
                     if other is not None:
                         # Rotates that account's cookie only.
@@ -571,9 +576,9 @@ class MockServer:
                     return
                 scenario = outer.scenario
                 if scenario == "send-delayed":
-                    outer.stopping.wait(0.3)
+                    outer.withhold(0.3, outer.stopping)
                 if scenario == "send-held":
-                    outer.send_release.wait(10)
+                    outer.withhold(10, outer.send_release)
                 codes = {
                     "send-validation": 400,
                     "send-auth": 401,
@@ -610,9 +615,9 @@ class MockServer:
                 if outer.message_hook:
                     outer.message_hook(message)
                 if scenario == "send-cancel":
-                    outer.stopping.wait()
+                    outer.withhold(until=outer.stopping)
                 if scenario == "send-timeout":
-                    outer.stopping.wait(16)
+                    outer.withhold(16, outer.stopping)
                 if scenario == "send-drop" or (
                     scenario == "send-drop-once" and outer.message_count == 1
                 ):
@@ -629,7 +634,7 @@ class MockServer:
 
             def serve_websocket(self):
                 if outer.scenario == "ws-slow":
-                    time.sleep(0.6)
+                    outer.withhold(0.6)
                 if outer.scenario == "ws-unauthorized" or not authorized(
                     self.headers.get("Cookie")
                 ):
@@ -772,6 +777,35 @@ class MockServer:
             self.holds.append(held)
         return held
 
+    def withhold(self, seconds=None, until=None):
+        """Keep the request being handled waiting on purpose: for seconds, or until the event
+        until is set, whichever comes first. Returns whether until was set.
+
+        The synchronized harness waits for the program to finish what it started, except for
+        the answers a fixture keeps back like this: the test decides when those come. A wait
+        stops counting the moment until is set, before this thread wakes, so a test that
+        releases an answer and then reads always waits for the program to show it."""
+        event = until if until is not None else threading.Event()
+        key = object()
+        deadline = None if seconds is None else time.monotonic() + seconds
+        with self.withholding_guard:
+            self.withholding[key] = (event, deadline)
+        try:
+            return event.wait(seconds)
+        finally:
+            with self.withholding_guard:
+                del self.withholding[key]
+
+    @property
+    def withheld(self):
+        """How many requests this fixture is keeping waiting on purpose right now."""
+        now = time.monotonic()
+        with self.withholding_guard:
+            return sum(
+                not event.is_set() and (deadline is None or now < deadline)
+                for event, deadline in self.withholding.values()
+            )
+
     def wait_for_release(self, method, path):
         path = path.partition("?")[0]
         with self.holds_guard:
@@ -788,7 +822,7 @@ class MockServer:
             if held is None:
                 return
             held.reached.set()
-        if not held.released.wait(held.seconds):
+        if not self.withhold(held.seconds, held.released):
             raise AssertionError(f"{method} {path} was held for {held.seconds} s and not released")
 
     def release_answers(self):

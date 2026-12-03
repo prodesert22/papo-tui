@@ -436,8 +436,10 @@ class ChannelPreferences(HistoryTerminal):
                     lambda: "[Comunidade]" in t.screen.display[0],
                     "Read channel kept a server activity badge",
                 )
+                # The client never marks the notification itself; the backend marks it with
+                # the channel's read (AGENTS.md, rule 13), which has finished by now.
                 self.assertEqual(server.marked, [])
-                self.assertFalse(server.notifications[0]["read"])
+                self.assertTrue(server.notifications[0]["read"])
                 t.click(5, 4)
                 fresh = server.message(4)
                 server.messages.append(fresh)

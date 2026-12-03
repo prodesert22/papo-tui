@@ -815,6 +815,12 @@ disabled:
                _("Não foi possível abrir o estado privado. A sessão fica apenas nesta execução."));
     return s;
 }
+/* Field by field: the padding between fields holds whatever a copy left there. */
+static bool state_equal(const public_state *a, const public_state *b)
+{
+    return !strcmp(a->url, b->url) && !strcmp(a->account, b->account) &&
+           a->provider == b->provider && a->allowed == b->allowed && a->revision == b->revision;
+}
 bool session_slot_poll(session_slot *s, auth_client *active)
 {
     if (!s)
@@ -889,7 +895,7 @@ bool session_slot_poll(session_slot *s, auth_client *active)
     if (s->context)
         start_operation(s);
 #endif
-    return memcmp(&before, &s->state, sizeof(before)) || restoring != s->restore ||
+    return !state_equal(&before, &s->state) || restoring != s->restore ||
            available != s->available || strcmp(before_notice, s->notice);
 }
 bool session_slot_busy(const session_slot *s)

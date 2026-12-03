@@ -260,7 +260,7 @@ class HistoryTerminal(support.HistoryTerminal):
                 def route(method, path, body):
                     if "/channels/" + OTHER + "/messages" in path:
                         pending.set()
-                        server.stopping.wait(0.5)
+                        server.withhold(0.5, server.stopping)
                     return parent(method, path, body)
 
                 server.api_handler = route
@@ -441,7 +441,7 @@ class HistoryTerminal(support.HistoryTerminal):
             def delayed_page(method, path, body):
                 if "/messages?" in path and "last_id=" in path:
                     started.set()
-                    release.wait()
+                    server.withhold(until=release)
                 return route(method, path, body)
 
             server.api_handler = delayed_page
@@ -521,7 +521,7 @@ class HistoryTerminal(support.HistoryTerminal):
             def delayed_forward(method, path, body):
                 if "/messages?order=asc" in path:
                     started.set()
-                    release.wait(8)
+                    server.withhold(8, release)
                 return route(method, path, body)
 
             server.api_handler = delayed_forward

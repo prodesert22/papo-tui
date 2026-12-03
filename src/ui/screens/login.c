@@ -3,6 +3,7 @@
 #endif
 #include "ui/screens/login.h"
 #include "app/session_store.h"
+#include "app/test_sync.h"
 #include "app/update.h"
 #include "config/app_mode.h"
 #include "model/text/translation.h"
@@ -715,7 +716,7 @@ static bool extra_available(auth_client *client)
     return !auth_busy(client);
 }
 
-static void draw(login_ui *ui, auth_client *client)
+static void draw_login(login_ui *ui, auth_client *client)
 {
     /* Painting positions must not appear as the focused input's caret. */
     curs_set(0);
@@ -965,6 +966,13 @@ static void draw(login_ui *ui, auth_client *client)
         caret = true;
     doupdate();
     curs_set(caret ? 1 : 0);
+}
+static void draw(login_ui *ui, auth_client *client)
+{
+    /* All of a frame, from its first byte to its cursor, for the test executable. */
+    test_sync_frame_begin();
+    draw_login(ui, client);
+    test_sync_frame_end();
 }
 
 static void select_focus(login_ui *ui, int selected)

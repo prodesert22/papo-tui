@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "ui/input/text.h"
+#include "app/test_sync.h"
 #include "model/text/emoji_catalog.h"
 #include "model/text/markdown.h"
 #include "model/text/translation.h"
@@ -1249,6 +1250,9 @@ int text_read_raw(uint32_t *key)
     } else if (type != ERR)
         high = 0;
 #endif
+    /* The test executable's markers are not keys; papo-tui has none (app/test_sync.h). */
+    if (type == OK && test_sync_marker(*key))
+        return ERR;
     return type;
 }
 

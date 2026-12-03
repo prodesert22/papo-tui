@@ -7,7 +7,6 @@ import json
 import os
 import re
 import threading
-import time
 from pathlib import Path
 import unittest
 
@@ -202,7 +201,7 @@ class Members(unittest.TestCase):
 
             def route(method, path, body):
                 if method == "GET" and path.endswith("/blocks"):
-                    ready.wait(12)
+                    server.withhold(12, ready)
                 return original(method, path, body)
 
             server.api_handler = route
@@ -240,7 +239,7 @@ class Members(unittest.TestCase):
 
             def route(method, path, body):
                 if method == "GET" and path.endswith("/blocks"):
-                    ready.wait(12)
+                    server.withhold(12, ready)
                 return original(method, path, body)
 
             server.api_handler = route
@@ -550,7 +549,7 @@ class Members(unittest.TestCase):
 
             def route(method, path, body):
                 if path.endswith("/user_summary_batch") or path.endswith("/blocks"):
-                    time.sleep(0.15)
+                    server.withhold(0.15)
                 return original(method, path, body)
 
             server.api_handler = route
@@ -872,7 +871,7 @@ class Members(unittest.TestCase):
             def slow(method, path, body):
                 if method == "GET" and "/users?" in path and "last_id=" in path:
                     held.set()
-                    release.wait(10)
+                    server.withhold(10, release)
                 return route(method, path, body)
 
             server.api_handler = slow

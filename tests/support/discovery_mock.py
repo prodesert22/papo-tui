@@ -4,7 +4,6 @@ not an assertion about the backend's full-text tokenizer or ranking.
 
 import copy
 import threading
-import time
 from urllib.parse import parse_qs, urlsplit
 
 from r8_mock import R8Mock, DM
@@ -38,7 +37,7 @@ class DiscoveryMock(R8Mock):
             self.search_calls.append((copy.deepcopy(body), query))
             self.search_started.set()
             if self.search_delay:
-                time.sleep(self.search_delay)
+                self.withhold(self.search_delay)
             if self.search_once_401 and len(self.search_calls) == 1:
                 return 401, None
             if self.search_status:
@@ -110,7 +109,7 @@ class DiscoveryMock(R8Mock):
             channel = parsed.path.split("/")[-2]
             self.list_started.set()
             if self.list_delay:
-                time.sleep(self.list_delay)
+                self.withhold(self.list_delay)
             if self.list_status:
                 return self.list_status, None
             if self.bad_pins:
@@ -133,7 +132,7 @@ class DiscoveryMock(R8Mock):
             assert body is None  # Both pin operations have an empty request body.
             self.pin_started.set()
             if self.pin_delay:
-                time.sleep(self.pin_delay)
+                self.withhold(self.pin_delay)
             if self.pin_status:
                 return self.pin_status, None
             if not any(

@@ -313,10 +313,10 @@ class R8Terminal(support.R8Terminal):
                 def route(method, path, body):
                     if method == "GET" and path.split("?")[0].endswith("/dms/" + DM):
                         if phase == "GET":
-                            time.sleep(0.7)
+                            server.withhold(0.7)
                         return 200, dm()
                     if method == "POST" and path.endswith("/dms") and phase == "POST":
-                        time.sleep(0.7)
+                        server.withhold(0.7)
                     return original(method, path, body)
 
                 server.api_handler = route
