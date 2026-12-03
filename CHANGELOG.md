@@ -21,7 +21,6 @@ Upcoming changes are recorded in [Unreleased](releases/Unreleased.md).
 - A deleted voice channel ends your call with a notice that says so, and the
   deletion of another voice channel no longer ends it.
 
-1.0.2 also brings the fixes of 1.0.1, whose packages were not published.
 See the [full 1.0.2 release notes](releases/v1.0.2.md).
 
 ## [1.0.1]
