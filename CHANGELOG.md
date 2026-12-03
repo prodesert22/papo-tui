@@ -15,6 +15,9 @@ Upcoming changes are recorded in [Unreleased](releases/Unreleased.md).
   an earlier call, on servers that identify each entry into a call.
 - Shared screens briefly showing pieces of the screen watched before, or
   staying blank, on servers that report which screen each video slot carries.
+- An open media viewer or audio closing by itself, pictures and avatars being
+  downloaded again and the whole screen being redrawn, in the Debian and
+  Fedora packages among others.
 
 ### Changed
 

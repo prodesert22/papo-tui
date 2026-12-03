@@ -28,6 +28,16 @@ bool accessibility_valid(const accessibility_config *config)
            config->notices <= ACCESS_NOTICE_KEYPRESS;
 }
 
+bool accessibility_equal(const accessibility_config *a, const accessibility_config *b)
+{
+    return a->contrast == b->contrast && a->colorblind == b->colorblind && a->cues == b->cues &&
+           a->roles == b->roles && a->screen_reader == b->screen_reader &&
+           a->text_symbols == b->text_symbols && a->emoji_names == b->emoji_names &&
+           a->ascii_borders == b->ascii_borders && a->visual_alert == b->visual_alert &&
+           a->notices == b->notices && a->mouse_off == b->mouse_off &&
+           a->confirm_exit == b->confirm_exit;
+}
+
 const char *accessibility_contrast_name(access_contrast contrast)
 {
     return contrast >= ACCESS_CONTRAST_DEFAULT && contrast <= ACCESS_CONTRAST_NONE

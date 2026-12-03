@@ -529,7 +529,9 @@ bool theme_set_palette(theme_palette next)
 
 bool theme_set_access(const accessibility_config *config)
 {
-    if (!accessibility_valid(config) || !memcmp(config, &accessible, sizeof(accessible)))
+    /* Not memcmp: the padding of a copy may differ and report a change every time, which
+     * would restart the media and draw the whole screen again. */
+    if (!accessibility_valid(config) || accessibility_equal(config, &accessible))
         return false;
     accessible = *config;
     build_tables();
