@@ -16,12 +16,8 @@ OTHER = uuid(11)
 VOICE = uuid(12)
 
 
-def assert_history_reads(test, server, expected):
-    """Bound reads per opened channel, allowing cursor synchronization.
-
-    expected maps channel UUIDs to (minimum, maximum). An unlisted channel
-    fails even when its request fits inside the total request budget.
-    """
+def history_reads(server):
+    """How many times the mock answered each channel's history read, by channel UUID."""
     counts = {}
     for method, path, *_ in server.requests:
         path = urlsplit(path).path
@@ -29,6 +25,16 @@ def assert_history_reads(test, server, expected):
             continue
         channel = path.split("/")[-2]
         counts[channel] = counts.get(channel, 0) + 1
+    return counts
+
+
+def assert_history_reads(test, server, expected):
+    """Bound reads per opened channel, allowing cursor synchronization.
+
+    expected maps channel UUIDs to (minimum, maximum). An unlisted channel
+    fails even when its request fits inside the total request budget.
+    """
+    counts = history_reads(server)
     test.assertEqual(set(counts), set(expected))
     for channel, (minimum, maximum) in expected.items():
         test.assertGreaterEqual(counts[channel], minimum)
