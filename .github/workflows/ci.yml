@@ -104,18 +104,26 @@ jobs:
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
         run: python3 tools/ci.py run quality
-  # A pull request tests each Linux architecture in parts, on runners of their own: each part
-  # builds, then runs every PARTS-th scenario, so the parts end together and keep a runner's
-  # four CPUs per four tests. tools/ci.py run linux-release -- --shard K/N repeats one part.
+  # A pull request tests each Linux architecture in groups of feature areas from
+  # tests/ci_groups.json, on runners of their own: each job builds, then runs the tests of its
+  # group, or one part of a group that takes longer than the others, so the jobs end together
+  # and keep a runner's four CPUs per four tests. A test of several areas runs in the first group
+  # that lists one of them. tools/ci.py run linux-release -- --group ID repeats one job.
   linux:
     needs: toolchain
     if: ${{ !inputs.release }}
-    name: Linux (${{ matrix.arch }}, ${{ matrix.part }}/6)
+    name: Linux (${{ matrix.arch }}, ${{ matrix.tests.group }}${{ matrix.tests.parts > 1 && format(' {0}/{1}', matrix.tests.part, matrix.tests.parts) || '' }})
     strategy:
       fail-fast: false
       matrix:
         arch: [x86_64, aarch64]
-        part: [1, 2, 3, 4, 5, 6]
+        tests:
+          - {group: media, part: 1, parts: 2}
+          - {group: media, part: 2, parts: 2}
+          - {group: conversations, part: 1, parts: 1}
+          - {group: notifications-emoji, part: 1, parts: 1}
+          - {group: servers-members, part: 1, parts: 1}
+          - {group: signin-network, part: 1, parts: 1}
         include:
           - arch: x86_64
             runner: ubuntu-24.04
@@ -124,7 +132,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       BUILD_ARCH: ${{ matrix.arch }}
-      PARTS: 6
       ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     steps:
@@ -143,29 +150,38 @@ jobs:
         run: python3 tools/ci.py run linux-release --stage build
       - name: Test Linux Release
         env:
-          PART: ${{ matrix.part }}
-        run: python3 tools/ci.py run linux-release --stage test -- --shard "$PART/$PARTS"
+          GROUP: ${{ matrix.tests.group }}
+          PART: ${{ matrix.tests.part }}
+          PARTS: ${{ matrix.tests.parts }}
+        run: python3 tools/ci.py run linux-release --stage test -- --group "$GROUP" --shard "$PART/$PARTS"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: build-results-linux-${{ matrix.arch }}-${{ matrix.part }}
+          name: build-results-linux-${{ matrix.arch }}-${{ matrix.tests.group }}-${{ matrix.tests.part }}
           path: |
             build/**/ci-logs/*
             build/**/Testing/Temporary/**
 
+  # Windows tests each architecture in groups too, from tests/ci_groups.json. A release packages
+  # each architecture in the job of the group marked to do it, once its tests have passed.
   windows:
     needs: toolchain
-    name: Build (windows, ${{ matrix.arch }})
+    name: Build (windows, ${{ matrix.arch }}, ${{ matrix.tests.group }})
     strategy:
       fail-fast: false
       matrix:
+        arch: [x86_64, aarch64]
+        tests:
+          - {group: members-settings}
+          - {group: servers-permissions}
+          - {group: messages-media, package: true}
         include:
-          - runner: windows-2025
+          - arch: x86_64
+            runner: windows-2025
             platform: windows
-            arch: x86_64
-          - runner: windows-11-arm
+          - arch: aarch64
+            runner: windows-11-arm
             platform: windows
-            arch: aarch64
     runs-on: ${{ matrix.runner }}
     env:
       BUILD_ARCH: ${{ matrix.arch }}
@@ -188,16 +204,18 @@ jobs:
       - name: Build Windows
         run: python tools/ci.py run windows-release --stage build
       - name: Test Windows
-        run: python tools/ci.py run windows-release --stage test
+        env:
+          GROUP: ${{ matrix.tests.group }}
+        run: python tools/ci.py run windows-release --stage test -- --group "$GROUP"
       - name: ZIP, installer and installation lifecycle
-        if: inputs.release
+        if: inputs.release && matrix.tests.package
         env:
           RELEASE_VERSION: ${{ inputs.version }}
         run: python tools/ci.py exec dist/windows/package-release.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: build-results-windows-${{ matrix.arch }}
+          name: build-results-windows-${{ matrix.arch }}-${{ matrix.tests.group }}
           path: |
             build/**/ci-logs/*
             build/**/Testing/Temporary/**
@@ -206,7 +224,7 @@ jobs:
             build/**/coverage/*.xml
       # The sources of the dependencies are kept with the run, never published with the release.
       - uses: actions/upload-artifact@v4
-        if: inputs.release
+        if: inputs.release && matrix.tests.package
         with:
           name: packages-windows-${{ matrix.arch }}
           path: |
@@ -214,7 +232,7 @@ jobs:
             !build/artifacts/*sources.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: inputs.release
+        if: inputs.release && matrix.tests.package
         with:
           name: sources-windows-${{ matrix.arch }}
           path: build/artifacts/*sources.tar.gz

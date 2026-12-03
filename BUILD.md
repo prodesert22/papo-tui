@@ -316,17 +316,30 @@ apart from native builds; reports go to each build's `ci-logs`. Options after
 builds a coverage tree of its own in `build/toolchain/<arch>/analysis` and runs
 Clang's static analyzer on it.
 
-On GitHub, a pull request runs `linux-release` in six parts on each Linux
-architecture and `linux-sanitizers` in two, each part on its own runner with
-the same 4 CPUs and 4 concurrent tests, so the Linux jobs finish in a few
-minutes instead of a quarter of an hour. A part builds the variant and runs
-every sixth (or second) scenario in name order, starting at its own number, so
-each part takes a slice of every suite. A local run without `--shard` runs all
-of them; to repeat what one part ran, pass the same `--shard K/N`:
+On GitHub, a pull request runs `linux-release` and `windows-release` in groups
+of feature areas on each architecture, each group on its own runner with the
+same 4 CPUs and 4 concurrent tests, so the jobs finish in a few minutes instead
+of a quarter of an hour. `tests/ci_groups.json` lists the groups of each
+platform and the areas of `tests/areas.json` each one runs, chosen so the jobs
+last about as long; a group that takes longer runs in parts, such as Linux's
+`media` in two. A test of several areas runs in the first group, in the order of
+the file, that lists one of them, so every test runs in exactly one job. Each
+job builds the variant and runs its group: its name says which, as in
+**Linux (x86_64, conversations)** or **Build (windows, aarch64, messages-media)**.
+`linux-sanitizers` runs in two parts, every second scenario in name order.
+
+A local run without `--group` runs every test; to repeat what one job ran, pass
+its group, and its part when the group has several:
 
 ```sh
-python3 tools/ci.py run linux-release --stage test -- --shard 3/6
+python3 tools/ci.py run linux-release --stage test -- --group conversations
+python3 tools/ci.py run linux-release --stage test -- --group media --shard 2/2
+python3 tools/ci.py run windows-release --stage test -- --group messages-media
 ```
+
+When the balance of the groups drifts, move areas between them in
+`tests/ci_groups.json`; `tests/distribution` checks that each area belongs to
+one group of each platform and that the workflow runs every group and part.
 
 The image's name ends in a hash of the files it is built from. They are listed
 in `IMAGE_INPUTS` in `tools/ci.py`: the Dockerfile in `dist/ci/`, the system

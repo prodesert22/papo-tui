@@ -73,6 +73,35 @@ class BuildOrchestration(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 assemble(root / "b", root / "out")
 
+    def test_every_area_belongs_to_one_group_of_each_platform(self):
+        """A test runs in one CI job: an area in no group, or in two, would lose or repeat it."""
+        areas = set(json.loads((ROOT / "tests/areas.json").read_text(encoding="utf-8"))["areas"])
+        for platform in ("linux", "windows"):
+            with self.subTest(platform=platform):
+                groups = ci_build.ci_groups(platform)
+                listed = [area for group in groups for area in group["areas"]]
+                self.assertEqual(sorted(listed), sorted(areas))
+                ids = [group["id"] for group in groups]
+                self.assertEqual(len(ids), len(set(ids)))
+                for group in groups:
+                    self.assertGreaterEqual(group["parts"], 1, group["id"])
+
+    def test_a_test_of_several_areas_runs_in_the_first_group_listing_one(self):
+        groups = [
+            {"id": "media", "parts": 2, "areas": ["media"]},
+            {"id": "calls", "parts": 1, "areas": ["voice", "dms"]},
+        ]
+        self.assertEqual(ci_build.group_of({"voice", "media"}, groups), "media")
+        self.assertEqual(ci_build.group_of({"dms"}, groups), "calls")
+        self.assertIsNone(ci_build.group_of({"admin"}, groups))
+        self.assertIsNone(ci_build.group_of(set(), groups))
+
+    def test_group_is_one_of_this_platforms(self):
+        known = [group["id"] for group in ci_build.ci_groups()]
+        self.assertEqual(ci_build.group_spec(known[0]), known[0])
+        with self.assertRaises(Exception):
+            ci_build.group_spec("no-such-group")
+
     def test_part_is_written_k_of_n(self):
         self.assertEqual(ci_build.shard_spec("3/6"), (3, 6))
         for value in ("0/6", "7/6", "3", "3/0", "a/b", "1/2/3"):

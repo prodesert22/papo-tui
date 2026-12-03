@@ -30,6 +30,7 @@ def build_variant(
     areas=(),
     changed=None,
     shard=None,
+    group=None,
 ):
     env = dict(os.environ)
     env["PATH"] = str(prefix / "bin") + os.pathsep + env["PATH"]
@@ -158,8 +159,12 @@ def build_variant(
     # A list from an earlier selective run must not describe this one.
     (reports / "selected-tests.txt").unlink(missing_ok=True)
     layers = layer_filter(suite, mode, full_instrumentation)
-    if areas or changed or shard:
-        names = chosen_tests(build, layers, areas, changed, case, every=bool(shard))
+    if areas or changed or shard or group:
+        names = chosen_tests(
+            build, layers, areas, changed, case, every=bool(shard or group), group=group
+        )
+        if group and names is not None:
+            print(f"[{mode}] Group {group}: {len(names)} tests", flush=True)
         if shard and names:
             names = shard_names(names, *shard)
             print(f"[{mode}] Part {shard[0]} of {shard[1]}: {len(names)} tests", flush=True)
@@ -227,8 +232,31 @@ def shard_spec(value):
     return int(match[1]), int(match[2])
 
 
-def chosen_tests(build, layers, areas, changed, case, every=False):
-    """Names matching layers, areas, changed files and case.
+def ci_groups(platform=None):
+    """The CI test groups of a platform, in tests/ci_groups.json's order."""
+    platform = platform or ("windows" if os.name == "nt" else "linux")
+    data = json.loads((ROOT / "tests/ci_groups.json").read_text(encoding="utf-8"))
+    return data[platform]
+
+
+def group_of(areas, groups):
+    """The first group, in the file's order, that lists one of a test's areas.
+
+    A test of several areas runs in one group only, which the order of the file chooses.
+    """
+    return next((group["id"] for group in groups if set(group["areas"]) & set(areas)), None)
+
+
+def group_spec(value):
+    """A group of this platform's CI jobs."""
+    known = [group["id"] for group in ci_groups()]
+    if value not in known:
+        raise argparse.ArgumentTypeError(f"expected one of {', '.join(known)}")
+    return value
+
+
+def chosen_tests(build, layers, areas, changed, case, every=False, group=None):
+    """Names matching layers, areas, CI group, changed files and case.
 
     None stands for every test unless every is set, which lists them all instead.
     """
@@ -254,6 +282,14 @@ def chosen_tests(build, layers, areas, changed, case, every=False):
     if areas:
         wanted = {"area:" + area for area in areas}
         names = {name for name in names if tests[name] & wanted}
+    if group:
+        groups = ci_groups()
+        names = {
+            name
+            for name in names
+            if group_of({label[5:] for label in tests[name] if label.startswith("area:")}, groups)
+            == group
+        }
     if changed:
         selected, reasons, indexed = test_selection.choose(build, changed)
         print(f"Tests affected by changes since {changed}:", flush=True)
@@ -316,6 +352,12 @@ def main():
         help="run tests affected by files changed since BASE (default: dev)",
     )
     parser.add_argument("--case", help="exact CTest scenario identifier")
+    parser.add_argument(
+        "--group",
+        type=group_spec,
+        metavar="GROUP",
+        help="run the tests of one CI job's group from tests/ci_groups.json",
+    )
     parser.add_argument(
         "--shard",
         type=shard_spec,
@@ -434,6 +476,7 @@ def main():
                     areas=args.area,
                     changed=args.changed,
                     shard=args.shard,
+                    group=args.group,
                 )
         except (subprocess.CalledProcessError, OSError) as error:
             passed = False
