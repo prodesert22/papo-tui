@@ -191,6 +191,79 @@ class Downloads(support.MessageInteractions):
             finally:
                 self.assertTrue(terminal.close())
 
+    def open_channel(self, terminal, name):
+        """Click a channel in the list, whose names sit in its first columns."""
+        self.settled(
+            terminal,
+            lambda: any(name in line[:26] for line in terminal.screen.display[3:]),
+        )
+        for row, line in enumerate(terminal.screen.display):
+            if row >= 3 and name in line[:26]:
+                terminal.click(row, wcswidth(line[: line.index(name)]) + 2)
+                break
+        self.wait(terminal, name + " · Histórico")
+
+    def test_spoilers_hide_again_from_the_menu_and_when_leaving_the_conversation(self):
+        with self.serve(attachments=[("the-ending.jar", CONTENT)]) as server:
+            server.messages[0]["attachments"][0]["spoiler"] = True
+            server.messages[0]["content"] = "Final: ||ele volta||"
+            terminal = self.open(server)
+            try:
+                self.wait(terminal, "[ Mostrar ]")
+                self.wait(terminal, "Final: ▒▒▒▒▒▒▒▒▒")
+                self.assertNotIn("ele volta", self.screen(terminal))
+                self.right_click(terminal, "Final:")
+                self.click(terminal, "Mostrar spoilers")
+                self.wait(terminal, "the-ending.jar")
+                self.wait(terminal, "Final: ele volta")
+                # Hidden again without leaving the conversation.
+                self.right_click(terminal, "Final:")
+                self.click(terminal, "Ocultar spoilers")
+                self.wait(terminal, "[ Mostrar ]")
+                self.wait(terminal, "Final: ▒▒▒▒▒▒▒▒▒")
+                self.assertNotIn("the-ending", self.screen(terminal))
+                # A click on the hidden text shows the text, not the file.
+                self.click(terminal, "▒▒▒▒")
+                self.wait(terminal, "Final: ele volta")
+                self.assertIn("[ Mostrar ]", self.screen(terminal))
+                self.click(terminal, "[ Mostrar ]")
+                self.wait(terminal, "the-ending.jar")
+                # Leaving the conversation and coming back hides both again.
+                self.open_channel(terminal, "# outro")
+                self.open_channel(terminal, "# geral")
+                self.wait(terminal, "[ Mostrar ]")
+                self.wait(terminal, "Final: ▒▒▒▒▒▒▒▒▒")
+                self.assertNotIn("the-ending", self.screen(terminal))
+                self.assertNotIn("ele volta", self.screen(terminal))
+                self.assertEqual(server.downloads, [])
+            finally:
+                self.assertTrue(terminal.close())
+
+    def test_the_bridge_spoiler_label_hides_the_rest_of_its_line_and_replies(self):
+        with self.serve(attachments=[]) as server:
+            server.messages[0]["attachments"] = []
+            server.messages[0]["content"] = "**spoiler:** o vilão é o pai\nsem segredo"
+            reply = dict(server.message(2), content="Resposta", reply_to=server.messages[0]["id"])
+            server.messages.append(reply)
+            server.count = len(server.messages)
+            terminal = self.open(server)
+            try:
+                self.wait(terminal, "Resposta")
+                self.wait(terminal, "▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒")
+                self.wait(terminal, "sem segredo")
+                screen = self.screen(terminal)
+                self.assertNotIn("vilão", screen)
+                self.assertNotIn("spoiler:", screen)
+                excerpt = next(line for line in terminal.screen.display if "↰" in line)
+                self.assertIn("▒▒▒▒▒ sem segredo", excerpt)
+                # The reply shows the spoiler as hidden, whatever the history shows.
+                self.click(terminal, "▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒")
+                self.wait(terminal, "o vilão é o pai")
+                self.assertEqual(self.screen(terminal).count("vilão"), 1)
+                self.assertNotIn("spoiler:", self.screen(terminal))
+            finally:
+                self.assertTrue(terminal.close())
+
     def test_the_message_menu_shows_every_spoiler_of_the_message(self):
         files = [("first-twist.bin", b"first"), ("second-twist.bin", b"second")]
         with self.serve(attachments=files) as server:

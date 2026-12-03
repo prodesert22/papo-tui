@@ -31,7 +31,11 @@ static inline bool markdown_code_block(unsigned char style)
 typedef struct {
     char *text;
     unsigned char *styles;
-    size_t length; /* Scalars in text, and entries in styles. */
+    /* NULL without spoilers (model/text/spoiler.h); otherwise 1 for each
+     * scalar of text that a spoiler hides. Their markers and labels are not
+     * part of text. */
+    unsigned char *spoilers;
+    size_t length; /* Scalars in text, and entries in styles and spoilers. */
 } markdown_text;
 
 /* Renders chat Markdown as styled plain text for the history: CommonMark

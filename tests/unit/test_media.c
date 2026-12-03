@@ -581,6 +581,16 @@ static void spoiler_cards(void)
     message_blocks_free(&b);
     app_mode_set(APP_MODE_NORMAL);
     json_decref(m);
+    /* A file named SPOILER_ is a spoiler even when the server did not mark
+     * it, such as one sent before servers marked them. */
+    m = json_pack("{s:s,s:[{s:s,s:s,s:s,s:i,s:b}]}", "id", "00000000-0000-4000-8000-000000000001",
+                  "attachments", "id", "00000000-0000-4000-8000-000000000005", "mime_type",
+                  "image/png", "original_file_name", "SPOILER_capa.png", "size_bytes", 10,
+                  "spoiler", 0);
+    assert(message_blocks_build(&b, m, "Sender", "", 80, true));
+    assert(b.spoiler_count == 1 && b.media_count == 0 && !blocks_text(&b, "capa"));
+    message_blocks_free(&b);
+    json_decref(m);
 }
 static void gallery_measure(void *context, const message_media *item, int available_width,
                             int *width, int *height)

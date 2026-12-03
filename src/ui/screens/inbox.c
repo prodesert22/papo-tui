@@ -1,4 +1,5 @@
 #include "ui/screens/inbox.h"
+#include "model/text/spoiler.h"
 #include "model/text/translation.h"
 #include "net/auth/session_time.h"
 #include "net/clock.h"
@@ -196,7 +197,10 @@ static json_t *channel(r8_modal *m, const char *id)
 static void projected(r8_modal *m, const char *raw, char output[TEXT_UTF8_BYTES])
 {
     text_buffer text, display;
-    text_decode(&text, raw);
+    /* Notifications show a spoiler only as hidden. */
+    char *hidden = spoiler_hide(raw);
+    text_decode(&text, hidden ? hidden : "");
+    g_free(hidden);
     text_mentions(&text, history_mention_name, m->h);
     text_project(&text, &display);
     text_encode(&display, output);
@@ -954,8 +958,10 @@ WINDOW *r8_modal_draw(r8_modal *m)
         wattrset(w, COLOR_PAIR(THEME_PANEL));
         text_buffer content;
         text_layout layout;
-        text_decode(&content,
-                    n ? s(n, "message_content") : _("Notificação indisponível. Atualize a lista."));
+        char *hidden = spoiler_hide(n ? s(n, "message_content")
+                                      : _("Notificação indisponível. Atualize a lista."));
+        text_decode(&content, hidden ? hidden : "");
+        g_free(hidden);
         text_mentions(&content, history_mention_name, m->h);
         text_measure(&content, width - 4, &layout);
         size_t max = layout.rows > height - 8 ? (size_t)(layout.rows - (height - 8)) : 0;

@@ -1415,6 +1415,8 @@ static const translation_entry translation_entries[] = {
     {"", "O token aparece só agora. Copie-o antes de sair desta tela: depois não há como ver de novo, apenas revogar o webhook e criar outro. Quem tem o token envia mensagens neste canal.", NULL, {"The token is shown only now. Copy it before leaving this screen: afterwards it cannot be seen again, only revoked by deleting the webhook and creating another. Whoever has the token sends messages in this channel.", NULL}},
     {"", "O usuário ou a senha excedeu o limite do cliente.", NULL, {"The username or password exceeded the client's limit.", NULL}},
     {"", "O usuário precisa ter pelo menos 3 caracteres.", NULL, {"The username needs at least 3 characters.", NULL}},
+    {"", "Ocultar spoiler", NULL, {"Hide spoiler", NULL}},
+    {"", "Ocultar spoilers", NULL, {"Hide spoilers", NULL}},
     {"", "Ocupado", NULL, {"Busy", NULL}},
     {"", "Offline", NULL, {"Offline", NULL}},
     {"", "Online", NULL, {"Online", NULL}},

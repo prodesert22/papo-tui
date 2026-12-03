@@ -1,4 +1,5 @@
 #include "model/text/markdown.h"
+#include "model/text/spoiler.h"
 
 #include <glib.h>
 #include <md4c.h>
@@ -59,6 +60,12 @@ typedef struct {
      * out, and those up to bare_end follow. Both are 0 outside one. */
     size_t bare_at, bare_end;
     unsigned char bare_style;
+    /* Spoilers of the source; flags holds, for each scalar written, whether
+     * one hides it. Line prefixes are never hidden. */
+    spoiler_span *spans;
+    size_t span_count;
+    GByteArray *flags;
+    bool hiding, prefixing;
 } renderer;
 
 size_t markdown_link_length(const char *text, size_t size, size_t at)
@@ -146,14 +153,19 @@ static void raw(renderer *r, const char *bytes, size_t size, unsigned char style
         return;
     }
     g_string_append_len(r->text, bytes, (gssize)size);
+    unsigned char hidden = r->hiding && !r->prefixing;
     /* One style per scalar: count the lead bytes of the valid UTF-8 input. */
     for (size_t i = 0; i < size; ++i)
-        if (((unsigned char)bytes[i] & 0xC0) != 0x80)
+        if (((unsigned char)bytes[i] & 0xC0) != 0x80) {
             g_byte_array_append(r->styles, &style, 1);
+            if (r->flags)
+                g_byte_array_append(r->flags, &hidden, 1);
+        }
 }
 
 static void prefixes(renderer *r, bool blank)
 {
+    r->prefixing = true;
     int depth = r->depth < MARKDOWN_DEPTH ? r->depth : MARKDOWN_DEPTH;
     for (int i = 0; i < depth; ++i) {
         container *c = &r->containers[i];
@@ -168,6 +180,7 @@ static void prefixes(renderer *r, bool blank)
             for (int k = 0; k < c->width; ++k)
                 raw(r, " ", 1, 0);
     }
+    r->prefixing = false;
 }
 
 static void newline(renderer *r, unsigned char style)
@@ -190,6 +203,64 @@ static void emit(renderer *r, const char *bytes, size_t size, unsigned char styl
     raw(r, bytes, size, style);
     r->line_start = false;
     r->written = true;
+}
+
+/* Text of the source without the markers and labels of its spoilers; what
+ * they enclose is written as hidden. Other text keeps the current state, so
+ * the address shown after a link's label inside a spoiler is hidden too. */
+static void emit_source(renderer *r, const char *bytes, size_t size, unsigned char style)
+{
+    if (!r->span_count || bytes < r->source || size > r->size ||
+        (size_t)(bytes - r->source) > r->size - size) {
+        emit(r, bytes, size, style);
+        return;
+    }
+    size_t at = (size_t)(bytes - r->source), end = at + size;
+    while (at < end) {
+        size_t stop = end;
+        bool hidden = false, marker = false, ends = false;
+        for (size_t i = 0; i < r->span_count; ++i) {
+            const spoiler_span *s = &r->spans[i];
+            if (at >= s->close_end)
+                continue;
+            if (at < s->open)
+                stop = MIN(stop, s->open);
+            else if (at < s->open_end) {
+                stop = MIN(stop, s->open_end);
+                hidden = marker = true;
+            } else if (at < s->close) {
+                stop = MIN(stop, s->close);
+                hidden = true;
+                /* A label's spoiler ends with its line, where no marker
+                 * will come to end it. */
+                ends = stop == s->close && s->close == s->close_end;
+            } else {
+                stop = MIN(stop, s->close_end);
+                marker = true;
+            }
+            break;
+        }
+        r->hiding = hidden;
+        if (!marker)
+            emit(r, r->source + at, stop - at, style);
+        if (ends)
+            r->hiding = false;
+        at = stop;
+    }
+}
+
+/* Where the next spoiler marker or label at or after offset begins, or the
+ * end of the source: a bare link never runs into one. */
+static size_t marker_after(const renderer *r, size_t offset)
+{
+    for (size_t i = 0; i < r->span_count; ++i) {
+        const spoiler_span *s = &r->spans[i];
+        if (s->open >= offset)
+            return s->open;
+        if (s->close >= offset && s->close_end > s->close)
+            return s->close;
+    }
+    return r->size;
 }
 
 /* Lines between two source texts that hold only whitespace or quote marks:
@@ -265,7 +336,7 @@ static void consumed(renderer *r, const char *text, size_t size)
 static void finish_bare(renderer *r)
 {
     if (r->bare_end > r->bare_at) {
-        emit(r, r->source + r->bare_at, r->bare_end - r->bare_at, r->bare_style);
+        emit_source(r, r->source + r->bare_at, r->bare_end - r->bare_at, r->bare_style);
         r->since = 0;
         /* A '~' that opened a span in there is part of what was written. */
         r->tildes = 0;
@@ -486,7 +557,7 @@ static void plain(renderer *r, const char *at, const char *end, unsigned char st
         const char *line = memchr(at, '\n', (size_t)(end - at));
         const char *stop = line ? line : end;
         if (stop > at) {
-            emit(r, at, (size_t)(stop - at), style);
+            emit_source(r, at, (size_t)(stop - at), style);
             r->since = 0;
         }
         if (!line)
@@ -540,9 +611,9 @@ static int text(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *userd
         if (r->bare_end) {
             /* Markers that md4c consumed since the last text of the link. */
             if (from > r->bare_at)
-                emit(r, r->source + r->bare_at, from - r->bare_at, r->bare_style);
+                emit_source(r, r->source + r->bare_at, from - r->bare_at, r->bare_style);
             size_t stop = MIN((size_t)(end - r->source), r->bare_end);
-            emit(r, at, stop - from, r->bare_style);
+            emit_source(r, at, stop - from, r->bare_style);
             r->since = 0;
             r->bare_at = stop;
             if (r->bare_at == r->bare_end)
@@ -557,7 +628,8 @@ static int text(MD_TEXTTYPE type, const MD_CHAR *text, MD_SIZE size, void *userd
         size_t length = 0;
         for (const char *p = at; p < end && !length; ++p)
             if (strchr("hHwW", *p) &&
-                (length = markdown_link_length(r->source, r->size, (size_t)(p - r->source))))
+                (length = markdown_link_length(r->source, marker_after(r, (size_t)(p - r->source)),
+                                               (size_t)(p - r->source))))
                 next = p;
         plain(r, at, next, style);
         at = next;
@@ -582,6 +654,9 @@ bool markdown_render(const char *source, markdown_text *out)
         return false;
     r.text = g_string_sized_new(r.size + 1);
     r.styles = g_byte_array_sized_new((guint)r.size + 1);
+    r.spans = spoiler_find(source, r.size, &r.span_count);
+    if (r.span_count)
+        r.flags = g_byte_array_sized_new((guint)r.size + 1);
     MD_PARSER parser = {
         .abi_version = 0,
         .flags = MD_FLAG_NOHTML | MD_FLAG_STRIKETHROUGH | MD_FLAG_UNDERLINE |
@@ -601,19 +676,25 @@ bool markdown_render(const char *source, markdown_text *out)
     finish_bare(&r);
     for (int i = 0; i < r.link_depth && i < MARKDOWN_DEPTH; ++i)
         g_free(r.links[i].target);
+    g_free(r.spans);
     if (status || r.failed) {
         g_string_free(r.text, TRUE);
         g_byte_array_free(r.styles, TRUE);
+        if (r.flags)
+            g_byte_array_free(r.flags, TRUE);
         return false;
     }
     /* A closing block leaves its line end behind; the message ends there. */
     while (r.text->len && r.text->str[r.text->len - 1] == '\n') {
         g_string_truncate(r.text, r.text->len - 1);
         g_byte_array_set_size(r.styles, r.styles->len - 1);
+        if (r.flags)
+            g_byte_array_set_size(r.flags, r.flags->len - 1);
     }
     out->length = r.styles->len;
     out->text = g_string_free(r.text, FALSE);
     out->styles = g_byte_array_free(r.styles, FALSE);
+    out->spoilers = r.flags ? g_byte_array_free(r.flags, FALSE) : NULL;
     return true;
 }
 
@@ -623,6 +704,7 @@ void markdown_text_free(markdown_text *text)
         return;
     g_free(text->text);
     g_free(text->styles);
+    g_free(text->spoilers);
     memset(text, 0, sizeof(*text));
 }
 

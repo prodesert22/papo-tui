@@ -1,4 +1,6 @@
+#include "model/conversation/history.h"
 #include "model/text/markdown.h"
+#include "model/text/spoiler.h"
 #include "ui/input/text.h"
 #include "ui/media/message_blocks.h"
 #include <assert.h>
@@ -55,6 +57,101 @@ static const char *name(void *context, const char *id)
     (void)context;
     (void)id;
     return "Álice";
+}
+
+/* Whether every scalar of needle, in the last rendering, is hidden by a
+ * spoiler and the scalars just around it are not. */
+static bool spoiled(const char *needle)
+{
+    const char *at = strstr(rendered.text, needle);
+    assert(at && rendered.spoilers);
+    size_t first = (size_t)g_utf8_pointer_to_offset(rendered.text, at);
+    size_t count = (size_t)g_utf8_strlen(needle, -1);
+    for (size_t i = 0; i < count; ++i)
+        if (!rendered.spoilers[first + i])
+            return false;
+    return (!first || !rendered.spoilers[first - 1]) &&
+           (first + count == rendered.length || !rendered.spoilers[first + count]);
+}
+
+static bool blocks_contain(const message_blocks *b, const char *needle)
+{
+    for (size_t i = 0; i < b->count; ++i)
+        for (int j = 0; j < b->rows[i].count; ++j)
+            if (strstr(b->rows[i].segments[j].text, needle))
+                return true;
+    return false;
+}
+
+static void spoilers(void)
+{
+    size_t count;
+    spoiler_span *spans = spoiler_find("a ||b|| c", 9, &count);
+    assert(count == 1 && spans[0].open == 2 && spans[0].open_end == 4 && spans[0].close == 5 &&
+           spans[0].close_end == 7);
+    g_free(spans);
+    /* Code, escapes, empty and unclosed markers are not spoilers. */
+    const char *plain[] = {"`||x||`",   "```\n||x||\n```", "~~~\n||x||\n~~~",   "\\||x||",
+                           "||||",      "|| no end",       "sem spoiler: nada", "spoiler:",
+                           "spoiler:x", "spoiler:   ",     "``a``||x"};
+    for (size_t i = 0; i < G_N_ELEMENTS(plain); ++i)
+        assert(!spoiler_present(plain[i]));
+    const char *marked[] = {"||a\nb||",          "spoiler: fim",    "> Spoiler: fim",
+                            "- SPOILER: fim",    "1. spoiler: fim", "intro **spoiler:** fim",
+                            "```\nx\n```\n||y||"};
+    for (size_t i = 0; i < G_N_ELEMENTS(marked); ++i)
+        assert(spoiler_present(marked[i]));
+    char *hidden = spoiler_hide("a ||b|| c\nspoiler: d\ne **spoiler:** f\ng");
+    assert(!strcmp(hidden, "a " SPOILER_MASK " c\n" SPOILER_MASK "\ne " SPOILER_MASK "\ng"));
+    g_free(hidden);
+
+    /* Markers and labels are not shown; the text between them is hidden and
+     * keeps its own formatting. */
+    expect("a ||b **c**|| d", "a b c d");
+    assert(spoiled("b c") && (style_of("c") & MARKDOWN_BOLD));
+    expect("||_i_|| x", "i x");
+    assert(spoiled("i") && (style_of("i") & MARKDOWN_ITALIC));
+    expect("spoiler: o fim\nsegunda", "o fim\nsegunda");
+    assert(spoiled("o fim"));
+    expect("antes **spoiler:** depois", "antes depois");
+    assert(spoiled("depois"));
+    expect("> spoiler: escondido", "│ escondido");
+    assert(spoiled("escondido"));
+    /* A link inside a spoiler ends before the closing marker, and the
+     * address a written link shows is hidden with its label. */
+    expect("||https://example.com/a|| b", "https://example.com/a b");
+    assert(linked("https://example.com/a") && spoiled("https://example.com/a"));
+    expect("||[rótulo](https://example.com)||", "rótulo (https://example.com)");
+    assert(spoiled("rótulo (https://example.com)"));
+    expect("`||code||` \\|\\|x\\|\\|", "||code|| ||x||");
+    assert(!rendered.spoilers);
+
+    /* The history shows a block for each hidden character, and a click on
+     * its row shows the text; nothing of a hidden GIF link is fetched. */
+    json_t *m = json_pack("{s:s,s:s}", "id", "00000000-0000-4000-8000-000000000001", "content",
+                          "a ||segredo|| b ||https://media.giphy.com/media/x/giphy.gif||");
+    message_blocks blocks;
+    assert(message_blocks_build(&blocks, m, "Autor", "", 60, true));
+    assert(!blocks_contain(&blocks, "segredo") && !blocks_contain(&blocks, "giphy"));
+    assert(blocks_contain(&blocks, "a ▒▒▒▒▒▒▒ b"));
+    assert(blocks.spoiler_count >= 1 && blocks.spoilers[0].index == HISTORY_SPOILER_TEXT);
+    assert(blocks.media_count == 0);
+    message_blocks_free(&blocks);
+    json_object_set_new(m, "_papo_text_revealed", json_true());
+    assert(message_blocks_build(&blocks, m, "Autor", "", 60, true));
+    assert(blocks_contain(&blocks, "a segredo b") && !blocks_contain(&blocks, "▒"));
+    assert(blocks.spoiler_count == 0 && blocks.media_count == 1);
+    assert(!strcmp(blocks.media[0].url, "https://media.giphy.com/media/x/giphy.gif"));
+    message_blocks_free(&blocks);
+    json_decref(m);
+    /* A GIF link plays wherever it is in the message, not only at its end. */
+    m = json_pack("{s:s,s:s}", "id", "00000000-0000-4000-8000-000000000002", "content",
+                  "olha https://media.giphy.com/media/a/giphy.gif e "
+                  "https://media.tenor.com/b/c.gif.");
+    assert(message_blocks_build(&blocks, m, "Autor", "", 60, true));
+    assert(blocks.media_count == 2);
+    message_blocks_free(&blocks);
+    json_decref(m);
 }
 
 int main(void)
@@ -323,6 +420,7 @@ int main(void)
     assert(code == 700 * 2 && bold == 1);
     message_blocks_free(&blocks);
     json_decref(m);
+    spoilers();
     markdown_text_free(&rendered);
     puts("markdown ok");
     return 0;

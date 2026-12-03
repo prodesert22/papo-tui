@@ -5751,6 +5751,14 @@ msgstr "The username or password exceeded the client's limit."
 msgid "O usuário precisa ter pelo menos 3 caracteres."
 msgstr "The username needs at least 3 characters."
 
+#: src/ui/screens/conversation/interactions.c
+msgid "Ocultar spoiler"
+msgstr "Hide spoiler"
+
+#: src/ui/screens/conversation/interactions.c
+msgid "Ocultar spoilers"
+msgstr "Hide spoilers"
+
 #: src/ui/components/settings.c src/ui/input/profile_commands.c src/ui/screens/conversation/members.c
 msgid "Ocupado"
 msgstr "Busy"

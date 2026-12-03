@@ -9,6 +9,7 @@
 #include "model/conversation/history.h"
 #include "model/conversation/user_settings.h"
 #include "model/text/mentions.h"
+#include "model/text/spoiler.h"
 #include "model/text/translation.h"
 #include "net/clock.h"
 #include "net/retry.h"
@@ -196,7 +197,11 @@ static bool alert_message_body(const instance_connection *item, inbox *box, cons
 {
     char text[TEXT_UTF8_BYTES], attachment[TEXT_UTF8_BYTES], reply[TEXT_UTF8_BYTES];
     text_buffer buffer, projected;
-    if (!text_decode(&buffer, content ? content : ""))
+    /* What a spoiler hides never reaches the system's notifications. */
+    char *hidden = spoiler_hide(content ? content : "");
+    bool decoded = hidden && text_decode(&buffer, hidden);
+    g_free(hidden);
+    if (!decoded)
         return false;
     text_mentions(&buffer, desktop_mention_username, (void *)item);
     text_project(&buffer, &projected);

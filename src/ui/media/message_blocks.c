@@ -5,6 +5,7 @@
 #include "config/app_mode.h"
 #include "model/conversation/history.h"
 #include "model/text/markdown.h"
+#include "model/text/spoiler.h"
 #include "model/text/translation.h"
 #include "net/auth/session_time.h"
 #include "ui/components/theme.h"
@@ -484,8 +485,37 @@ static const char **link_targets(message_blocks *b, const markdown_text *rendere
     }
     return targets;
 }
-/* The message text with its Markdown rendered; the raw text when it cannot be. */
-static bool markdown_content(message_blocks *b, const char *value, int width)
+static bool spoiler_region(message_blocks *b, size_t start, size_t rows, int width, int button_row,
+                           int button_x, int button_width, size_t index);
+/* A hidden spoiler of the text shows a block for each of its characters, so
+ * neither the history, a mouse selection nor a screen reader gets the text,
+ * and it opens no link. Line breaks stay. */
+#define SPOILER_CELL "▒"
+static bool mask_spoilers(markdown_text *rendered)
+{
+    if (!rendered->spoilers)
+        return false;
+    GString *masked = g_string_sized_new(strlen(rendered->text) + 1);
+    const char *p = rendered->text;
+    bool any = false;
+    for (size_t i = 0; i < rendered->length && *p; ++i) {
+        const char *next = g_utf8_next_char(p);
+        if (rendered->spoilers[i] && *p != '\n') {
+            g_string_append(masked, SPOILER_CELL);
+            rendered->styles[i] &= (unsigned char)~MARKDOWN_LINK;
+            any = true;
+        } else
+            g_string_append_len(masked, p, next - p);
+        p = next;
+    }
+    g_free(rendered->text);
+    rendered->text = g_string_free(masked, FALSE);
+    return any;
+}
+/* The message text with its Markdown rendered; the raw text when it cannot be.
+ * hide keeps the text's spoilers hidden: a click on a row that holds one
+ * shows them. */
+static bool markdown_content(message_blocks *b, const char *value, int width, bool hide)
 {
     char *clean = text_sanitize(value);
     markdown_text rendered;
@@ -497,8 +527,15 @@ static bool markdown_content(message_blocks *b, const char *value, int width)
         visible = false;
     }
     g_free(clean);
-    if (!visible)
-        return text(b, "content", value, width, false, false, 0);
+    if (!visible) {
+        char *masked = hide ? spoiler_hide(value) : NULL;
+        ok = (!hide || masked) &&
+             text(b, "content", masked ? masked : value, width, false, false, 0);
+        g_free(masked);
+        return ok;
+    }
+    bool masked = hide && mask_spoilers(&rendered);
+    size_t first_row = b->count;
     /* Split the text into runs of plain lines and of code block lines. A
      * line belongs to a block when any of its scalars, its end included, is
      * part of one; the newline between two runs only separates their rows. */
@@ -535,6 +572,13 @@ static bool markdown_content(message_blocks *b, const char *value, int width)
     }
     free(targets);
     markdown_text_free(&rendered);
+    for (size_t row = first_row; ok && masked && row < b->count; ++row) {
+        bool hidden = false;
+        for (int k = 0; k < b->rows[row].count && !hidden; ++k)
+            hidden = strstr(b->rows[row].segments[k].text, SPOILER_CELL) != NULL;
+        if (hidden)
+            ok = spoiler_region(b, row, 1, width, 0, 0, 0, HISTORY_SPOILER_TEXT);
+    }
     return ok;
 }
 static bool emoji_content(message_blocks *b, const char *value, int width, bool graphics,
@@ -733,8 +777,8 @@ static int label_cells(const char *label)
     text_measure(&buffer, 4096, &measured);
     return measured.count ? measured.cells[measured.count - 1].column : 0;
 }
-static bool spoiler_region(message_blocks *b, size_t start, int width, int button_row, int button_x,
-                           int button_width, size_t index)
+static bool spoiler_region(message_blocks *b, size_t start, size_t rows, int width, int button_row,
+                           int button_x, int button_width, size_t index)
 {
     message_spoiler_region *spoilers =
         realloc(b->spoilers, (b->spoiler_count + 1) * sizeof(*spoilers));
@@ -742,7 +786,7 @@ static bool spoiler_region(message_blocks *b, size_t start, int width, int butto
         return false;
     b->spoilers = spoilers;
     b->spoilers[b->spoiler_count++] = (message_spoiler_region){.row = (int)start,
-                                                               .rows = (int)(b->count - start),
+                                                               .rows = (int)rows,
                                                                .width = width,
                                                                .button_row = button_row,
                                                                .button_x = button_x,
@@ -787,8 +831,8 @@ static bool spoiler_card(message_blocks *b, const char *key, const char *kind, i
         return false;
     for (size_t r = start; r < b->count; ++r)
         b->rows[r].card_width = card_width;
-    return spoiler_region(b, start, card_width, (int)row, button_x, button ? button_width : 0,
-                          index);
+    return spoiler_region(b, start, b->count - start, card_width, (int)row, button_x,
+                          button ? button_width : 0, index);
 }
 void message_reaction_label(chat_assets *assets, const json_t *emoji, char *label, size_t capacity)
 {
@@ -994,9 +1038,11 @@ static bool audio_media(message_blocks *b, json_t *message, json_t *entry, const
  * so only https addresses on these hosts are ever fetched. */
 static bool gif_path(const char *url, size_t length, size_t from)
 {
-    size_t path = from + strcspn(url + from, "?#");
-    if (path > length)
-        return false;
+    /* The address ends at length: what follows it, such as the punctuation
+     * or the || of a spoiler around it, is not part of its path. */
+    size_t path = from;
+    while (path < length && url[path] != '?' && url[path] != '#')
+        ++path;
     static const char *const extensions[] = {".gif", ".apng", ".webp"};
     for (size_t i = 0; i < G_N_ELEMENTS(extensions); ++i) {
         size_t n = strlen(extensions[i]);
@@ -1043,7 +1089,11 @@ static bool gif_links(message_blocks *b, json_t *message, const char *content, i
         size_t length = strcspn(p, " \t\r\n");
         const char *token = p;
         p += length;
-        while (length && strchr(".,;:!?)>\"'", token[length - 1]))
+        while (length && *token == '|') {
+            ++token;
+            --length;
+        }
+        while (length && strchr(".,;:!?)>\"'|", token[length - 1]))
             --length;
         if (!gif_link(token, length))
             continue;
@@ -1326,10 +1376,16 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
         style(b, first_reply, true, false);
     }
     if (*str(m, "content")) {
-        bool enlarged;
-        if (!emoji_content(b, str(m, "content"), width, graphics, &enlarged) ||
-            (!enlarged && !markdown_content(b, str(m, "content"), width)) ||
-            !gif_links(b, m, str(m, "content"), width, graphics))
+        /* While its spoilers are hidden, nothing of them is enlarged or
+         * fetched: those steps read the text with the spoilers masked. */
+        bool hide = history_text_hidden(m), enlarged;
+        char *masked = hide ? spoiler_hide(str(m, "content")) : NULL;
+        const char *shown = masked ? masked : str(m, "content");
+        bool ok = (!hide || masked) && emoji_content(b, shown, width, graphics, &enlarged) &&
+                  (enlarged || markdown_content(b, str(m, "content"), width, hide)) &&
+                  gif_links(b, m, shown, width, graphics);
+        g_free(masked);
+        if (!ok)
             goto error;
     }
     size_t index;
@@ -1363,7 +1419,8 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
             size_t start = b->count;
             bool ok = text(b, key, description, width, false, false, 0);
             free(description);
-            if (!ok || (hidden && !spoiler_region(b, start, width, 0, 0, 0, index)))
+            if (!ok ||
+                (hidden && !spoiler_region(b, start, b->count - start, width, 0, 0, 0, index)))
                 goto error;
             continue;
         }

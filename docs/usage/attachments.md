@@ -53,14 +53,21 @@ file as an ordinary attachment.
 **See a spoiler.** A spoiler appears in the history as a **▒ Spoiler** card
 with the kind of file and its size, such as `Imagem · 2.46 KB`, and a
 **[ Mostrar ]** (Show) button. Its name, preview, video cover and download
-button stay hidden, and nothing of the file is downloaded. Click the card, or
-choose **Mostrar spoiler** (Show spoiler) in the message menu, to show it; with
-several hidden spoilers the item reads **Mostrar spoilers** and shows all of
-them. The file then appears as any other attachment. It stays shown, also when
-the conversation reloads, until your session on that server ends: signing out,
-signing in again or closing the program hides it again. Your own spoilers are
-hidden the same way. Ultralight mode writes a spoiler as a line such as
+button stay hidden, and nothing of the file is downloaded. A file whose name
+starts with `SPOILER_` is hidden the same way, even when the server did not
+mark it. Click the card, or choose **Mostrar spoiler** (Show spoiler) in the
+message menu, to show it; with several hidden spoilers the item reads
+**Mostrar spoilers** and shows all of them, including the message's
+[hidden text](formatting-and-links.md#hidden-text-spoilers). The file then
+appears as any other attachment. Your own spoilers are hidden the same way.
+Ultralight mode writes a spoiler as a line such as
 `Imagem: Spoiler · 2523 bytes`, which a click also shows.
+
+**Hide it again.** What you show stays shown while the conversation is open,
+also when it reloads. Choose **Ocultar spoiler** (Hide spoiler), or
+**Ocultar spoilers**, in the message menu to hide it again without leaving.
+Opening another conversation or another server tab and coming back hides every
+spoiler again, as does signing out.
 
 Replies to a message whose only content is a spoiler show **[Spoiler]** instead
 of the file name. **Baixar anexo** in the message menu still saves a hidden

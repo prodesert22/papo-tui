@@ -37,8 +37,12 @@ own message. A group with no available option leaves no line.
   once in the editor to cancel the reply while keeping your text and editor focus.
 - **Ir para mensagem original** (Go to original message): available on replies.
 - **Mostrar spoiler** / **Mostrar spoilers** (Show spoiler / spoilers): shows
-  the message's hidden spoiler attachments. It appears only while one is
-  hidden; see [Spoilers](attachments.md#spoilers).
+  the message's hidden spoiler attachments and hidden text. It appears only
+  while one is hidden; see [Spoilers](attachments.md#spoilers) and
+  [Hidden text](formatting-and-links.md#hidden-text-spoilers).
+- **Ocultar spoiler** / **Ocultar spoilers** (Hide spoiler / spoilers): hides
+  again what you showed of them, without leaving the conversation. It appears
+  only while one is shown.
 - **Baixar anexo** / **Baixar anexos** (Download attachment / attachments): save
   the message's attachments to disk. It appears only on messages that have
   attachments; see [Download attachments](attachments.md#download-attachments).

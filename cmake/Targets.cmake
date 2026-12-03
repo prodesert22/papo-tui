@@ -31,6 +31,7 @@ add_library(
     src/model/user_config.c
     src/net/auth/permissions.c
     src/model/text/mentions.c
+    src/model/text/spoiler.c
     src/model/assets/catalog.c
     src/net/http/download.c
     src/net/http/public_request.c

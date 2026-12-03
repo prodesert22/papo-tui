@@ -91,6 +91,7 @@ that do not report Ctrl+/ can reach global help through contextual help's
 | Right-click a message | Open its context menu directly |
 | Click **[ ↓ ]** on an attachment card | Choose where to save that attachment |
 | Click a **Spoiler** card | Show that spoiler attachment |
+| Click hidden text (**▒**) | Show the message's hidden text |
 | Ctrl+Space, m / M in the channel list, or right-click a channel | Open channel mute and notification settings |
 | ↑ in the focused, empty editor | Edit your newest message in loaded history |
 | Enter while editing a message | Save the edit |
