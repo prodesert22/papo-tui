@@ -519,9 +519,20 @@ class InputControls(unittest.TestCase):
             t.send("amigos\tURL errada\x03\x1b[200~" + server.url + "\x1b[201~\t\n")
             self.wait(t, "Lugar amigos")
             self.assertIsNone(t.process.poll())
-            config = json.loads(
-                (Path(t.configuration.name) / "papo-tui/config.json").read_text(encoding="utf-8")
-            )
+            # The list shows the profile once it is kept in memory; the file
+            # can be written after that frame, when reads are deferred.
+            path = Path(t.configuration.name) / "papo-tui/config.json"
+            config = {}
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    config = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    config = {}
+                if config.get("profiles"):
+                    break
+                t.read(0.03)
+            self.assertTrue(config.get("profiles"), "config.json never held the profile")
             self.assertEqual(config["profiles"][0]["name"], "Lugar amigos")
             self.assertEqual(config["profiles"][0]["url"], server.url)
 
