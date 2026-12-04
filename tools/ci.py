@@ -409,12 +409,14 @@ def quality(arch, fast=False):
     """Independent gates run together; every failure is reported, not only the first."""
     python = sys.executable
     cpus = str(os.cpu_count() if fast else RUNNER_CPUS)
-    # The analyzer reads the compile commands of a coverage build of its own, so it runs here,
-    # beside the other gates, instead of after the coverage job's tests.
+    # The analyzer reads the compile commands of a release build of its own, so it runs here,
+    # beside the other gates. It is the optimized tree that dist/linux-release.sh analyzes
+    # before packaging: there glibc's inline functions, such as bsearch, are in view, and a
+    # finding they reveal fails the pull request instead of the release.
     analysis = Path("build/toolchain") / arch / "analysis"
     checks = {
         "static analysis": [
-            [python, "dist/build.py", "--build", str(analysis), "--prefix", PREFIX, "--coverage"]
+            [python, "dist/build.py", "--build", str(analysis), "--prefix", PREFIX]
             + ["--jobs", cpus, "--build-only"],
             [python, "tools/analyze.py", "--build", str(analysis), "--jobs", cpus],
         ],

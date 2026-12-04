@@ -313,8 +313,10 @@ logs to `build/toolchain/logs`. Builds go to `build/toolchain/<arch>/<variant>`,
 apart from native builds; reports go to each build's `ci-logs`. Options after
 `--` go to `dist/build.py`'s test stage, as in
 [Select or reproduce a test](#select-or-reproduce-a-test). `quality` also
-builds a coverage tree of its own in `build/toolchain/<arch>/analysis` and runs
-Clang's static analyzer on it.
+builds a release tree of its own in `build/toolchain/<arch>/analysis` and runs
+Clang's static analyzer on it: the same optimized build that the release
+packaging analyzes, so a finding that only shows there fails the pull request
+first.
 
 On GitHub, a pull request runs `linux-release` and `windows-release` in groups
 of feature areas on each architecture, each group on its own runner with the
