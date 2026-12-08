@@ -118,7 +118,8 @@
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
   },
   "tests/terminal/test_call_portal.py": {
-    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
+    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately",
+    "macos": "Drives the freedesktop screen-sharing portal on a private D-Bus; macOS lists its displays itself (screen-capture-unit, voice-share-integration)"
   },
   "tests/terminal/test_mentions.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
