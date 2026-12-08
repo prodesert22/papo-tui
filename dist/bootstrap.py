@@ -11,9 +11,11 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 import urllib.request
 from voice_dependencies import (
     cmake_options as voice_cmake_options,
+    libvpx_options,
     meson_options as voice_meson_options,
 )
 
@@ -70,19 +72,32 @@ def sha256(path):
     return digest.hexdigest()
 
 
+# Waits before the second and third attempts; mirrors time out or serve an error page.
+RETRY_SECONDS = (5, 20)
+
+
 def download(url, digest, path):
     if path.exists() and sha256(path) == digest:
         return path
     temporary = path.with_name(path.name + ".part")
-    try:
-        with urllib.request.urlopen(url, timeout=120) as response, temporary.open("wb") as output:
-            shutil.copyfileobj(response, output)
-        if sha256(temporary) != digest:
-            raise RuntimeError(f"Checksum mismatch: {path.name}")
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-    return path
+    for wait in (*RETRY_SECONDS, None):
+        try:
+            with (
+                urllib.request.urlopen(url, timeout=120) as response,
+                temporary.open("wb") as output,
+            ):
+                shutil.copyfileobj(response, output)
+            if sha256(temporary) != digest:
+                raise RuntimeError(f"Checksum mismatch: {path.name}")
+            temporary.replace(path)
+            return path
+        except (OSError, RuntimeError) as error:
+            if wait is None:
+                raise
+            print(f"Retrying {path.name} in {wait}s: {error}", flush=True)
+            time.sleep(wait)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def unpack(archive, destination):
@@ -110,6 +125,37 @@ def unix_path(path):
     if os.name == "nt":
         return subprocess.check_output(["cygpath", "-u", str(path)], text=True).strip()
     return str(path)
+
+
+# FFmpeg reads local files, and HTTP only from the player's loopback relay of a video that is still
+# downloading (src/ui/media/media_stream.c). Every other network protocol stays out of the build.
+FFMPEG_PROTOCOLS = (
+    "async",
+    "cache",
+    "concat",
+    "concatf",
+    "crypto",
+    "data",
+    "fd",
+    "file",
+    "http",
+    "pipe",
+    "subfile",
+    "tcp",
+)
+
+
+# Upstream leaks that sanitizers report in the voice tests, fixed until a release has them.
+LEAK_PATCHES = {
+    # Device probing without a PulseAudio server leaks its context and main loop.
+    "gst-plugins-good": "gst-plugins-good-pulse-probe-leak.patch",
+    # The echo probe leaks the latency query it makes for each latency event.
+    "gst-plugins-bad": "gst-plugins-bad-echo-probe-query-leak.patch",
+}
+
+
+def ffmpeg_protocol_options():
+    return ["--disable-protocols", "--enable-protocol=" + ",".join(FFMPEG_PROTOCOLS)]
 
 
 def ncurses_options(prefix, windows=False):
@@ -149,6 +195,31 @@ def ncurses_options(prefix, windows=False):
             "--with-terminfo-dirs=/etc/terminfo:/lib/terminfo:/usr/share/terminfo",
         ]
     return options
+
+
+def link_vpx_threads(prefix):
+    """Name libvpx's own libraries wherever it is linked.
+
+    The library is static, and its encoder and decoder use threads. Its vpx.pc lists them
+    under Libs.private, which pkg-config leaves out unless asked for a static link, so a
+    program linking it on Windows found no sem_init or pthread_create: there they come from
+    winpthreads, not from the C library.
+    """
+    path = prefix / "lib/pkgconfig/vpx.pc"
+    lines = path.read_text().splitlines()
+    private = next(
+        (
+            line[len("Libs.private:") :].split()
+            for line in lines
+            if line.startswith("Libs.private:")
+        ),
+        [],
+    )
+    for index, line in enumerate(lines):
+        if line.startswith("Libs:"):
+            missing = [flag for flag in private if flag not in line.split()]
+            lines[index] = " ".join([line, *missing])
+    path.write_text("\n".join(lines) + "\n")
 
 
 def relocate_ncurses_pc(prefix):
@@ -249,6 +320,14 @@ def build(entry, source, work, prefix, jobs, env):
             "--input",
             unix_path(ROOT / "dist/patches/webrtc-audio-processing-cstdint.patch"),
         )
+    if name in LEAK_PATCHES:
+        run(
+            "patch",
+            "-p1",
+            "--forward",
+            "--input",
+            unix_path(ROOT / "dist/patches" / LEAK_PATCHES[name]),
+        )
     if name == "abseil-cpp" and os.name == "nt":
         # MinGW's roapi.h does not include the HSTRING functions abseil calls.
         run(
@@ -297,6 +376,8 @@ def build(entry, source, work, prefix, jobs, env):
                 openssl = macos_keg("openssl@3")
                 if openssl:
                     options += ["-DOPENSSL_ROOT_DIR=" + openssl]
+        elif name == "md4c":
+            options += ["-DBUILD_HTML_LIBRARY=OFF", "-DBUILD_MD2HTML_EXECUTABLE=OFF"]
         elif name == "jansson":
             options += [
                 "-DJANSSON_BUILD_SHARED_LIBS=ON",
@@ -319,6 +400,15 @@ def build(entry, source, work, prefix, jobs, env):
         ]
         if name == "chafa":
             options += ["--without-imagemagick", "--without-librsvg"]
+        elif name == "libvpx":
+            options = libvpx_options(
+                unix_path(prefix),
+                windows=os.name == "nt",
+                arm64=os.environ.get("MSYSTEM") == "CLANGARM64",
+            )
+            if os.name == "nt":
+                # libvpx's configure would look for gcc; MSYS2 CLANG* provide clang.
+                env = dict(env, CC="clang", CXX="clang++", LD="clang", AR="llvm-ar")
         elif name == "ncurses":
             if os.name == "nt":
                 # Use the TUI's existing GLib width policy on Windows.
@@ -343,6 +433,8 @@ def build(entry, source, work, prefix, jobs, env):
         run("make", "install", cwd=binary)
         if name == "ncurses" and os.name == "nt":
             relocate_ncurses_pc(prefix)
+        if name == "libvpx":
+            link_vpx_threads(prefix)
     elif entry["buildsystem"] == "ffmpeg":
         binary.mkdir(exist_ok=True)
         options = [
@@ -356,10 +448,7 @@ def build(entry, source, work, prefix, jobs, env):
             "--disable-gpl",
             "--disable-nonfree",
             "--disable-autodetect",
-            # Only the protocols the player uses: local files and the loopback relay that streams
-            # an attachment while it downloads (video_player.c allows nothing else).
-            "--disable-protocols",
-            "--enable-protocol=file,http,tcp",
+            *ffmpeg_protocol_options(),
             "--enable-zlib",
         ]
         if os.name == "nt":
@@ -523,6 +612,8 @@ def main():
                 else "cstdint-v1-"
                 + sha256(ROOT / "dist/patches/webrtc-audio-processing-cstdint.patch")
                 if entry["name"] == "webrtc-audio-processing"
+                else "leak-v1-" + sha256(ROOT / "dist/patches" / LEAK_PATCHES[entry["name"]])
+                if entry["name"] in LEAK_PATCHES
                 else None
             ),
             "system": host_platform(),
@@ -557,6 +648,8 @@ def main():
                 shutil.copy2(candidate, licenses / candidate.name)
         if entry["name"] == "gst-plugins-bad":
             shutil.copy2(source / "ext/sctp/usrsctp/LICENSE.md", licenses / "usrsctp-LICENSE.md")
+        if entry["name"] == "libvpx":
+            shutil.copy2(source / "PATENTS", licenses / "PATENTS")
         stamp.write_text(json.dumps(identity, indent=2) + "\n")
     print(prefix)
 

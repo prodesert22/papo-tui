@@ -1,11 +1,25 @@
 """Summarize CTest JUnit results without treating retries or skips as passes."""
 
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import statistics
 import xml.etree.ElementTree as ET
+
+
+def case_status(case):
+    """passed, failed, skipped (by the scenario itself) or not_run (CTest never started it).
+
+    CTest also writes a missing program or a failed fixture as skipped, with that reason, and a
+    disabled test with neither a failure nor a skip. None of them says the scenario works.
+    """
+    if case.find("failure") is not None or case.find("error") is not None:
+        return "failed"
+    skipped = case.find("skipped")
+    if skipped is not None:
+        return "skipped" if skipped.get("message") in (None, "SKIP_RETURN_CODE=77") else "not_run"
+    return "not_run" if case.get("status") in ("notrun", "disabled") else "passed"
 
 
 def read_results(path):
@@ -14,11 +28,7 @@ def read_results(path):
         {
             "name": case.get("name"),
             "seconds": float(case.get("time", "0")),
-            "status": "failed"
-            if case.find("failure") is not None or case.find("error") is not None
-            else "skipped"
-            if case.find("skipped") is not None
-            else "passed",
+            "status": case_status(case),
         }
         for case in root.iter("testcase")
     ]
@@ -64,7 +74,9 @@ def summarize(path, output, elapsed=None):
 
 def compare(paths):
     rows = [json.loads(Path(p).read_text(encoding="utf-8")) for p in paths]
-    if any(case["status"] == "failed" for row in rows for case in row.get("cases", [])):
+    if any(
+        case["status"] in ("failed", "not_run") for row in rows for case in row.get("cases", [])
+    ):
         raise ValueError(
             "Failed attempts must not be included in successful-run timing comparisons"
         )
@@ -78,6 +90,72 @@ def compare(paths):
         "runs": len(rows),
         "median_elapsed_seconds": statistics.median(elapsed) if elapsed else None,
         "median_summed_seconds": statistics.median(r["summed_seconds"] for r in rows),
+    }
+
+
+def stability_report(attempts, cases):
+    """How often a series' attempts were clean, and which cases were not.
+
+    attempts and cases are the records tools/ci_stability.py writes, which also defines the
+    outcomes. Nothing is dropped: attempts that cannot count are still reported.
+    """
+    outcomes = Counter(attempt["outcome"] for attempt in attempts)
+    counted = {a["run"]: a for a in attempts if a["outcome"] in ("clean", "failed")}
+    streak = longest = 0
+    for attempt in attempts:
+        if attempt["outcome"] == "clean":
+            streak += 1
+        elif attempt["outcome"] != "not-started":
+            streak = 0
+        longest = max(longest, streak)
+    runs = defaultdict(list)
+    summed = defaultdict(float)
+    results = 0
+    for case in cases:
+        if case["run"] in counted:
+            results += 1
+            summed[case["run"]] += case["seconds"]
+            if case["status"] not in ("passed", "skipped"):
+                runs[case["case"]].append(case["run"])
+    failures = sum(map(len, runs.values()))
+    elapsed = [attempt["elapsed_seconds"] for attempt in counted.values()]
+    peaks = [a["memory_peak"] for a in counted.values() if a["memory_peak"] is not None]
+    silent = Counter(
+        kind
+        for attempt in counted.values()
+        for kinds in attempt["silent_timeouts"].values()
+        for kind in kinds
+    )
+    return {
+        "attempts": len(attempts),
+        **{name: outcomes[name] for name in ("clean", "failed", "interrupted", "not-started")},
+        "clean_rate": outcomes["clean"] / len(counted) if counted else None,
+        "current_streak": streak,
+        "longest_streak": longest,
+        # One-sided, for independent runs under the same conditions: the rate that would give
+        # this many clean runs and no other one time in twenty. It holds only for a whole
+        # series: repeating a revision that failed until a streak is long enough would be
+        # retrying it until it passes.
+        "clean_rate_lower_bound_95": 0.05 ** (1 / outcomes["clean"])
+        if outcomes["clean"] and not outcomes["failed"] and not outcomes["interrupted"]
+        else None,
+        "case_results": results,
+        "case_failures": failures,
+        "case_failure_rate": failures / results if results else None,
+        "elapsed_seconds": {
+            "median": statistics.median(elapsed),
+            "min": min(elapsed),
+            "max": max(elapsed),
+        }
+        if elapsed
+        else None,
+        "median_summed_seconds": statistics.median(summed.values()) if summed else None,
+        "memory_peak": max(peaks, default=None),
+        "silent_timeouts": dict(silent),
+        "cases": {
+            name: {"failures": len(numbers), "runs": sorted(numbers)}
+            for name, numbers in sorted(runs.items(), key=lambda item: (-len(item[1]), item[0]))
+        },
     }
 
 

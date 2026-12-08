@@ -182,6 +182,98 @@ static void persisted_read(auth_client *auth)
     assert((previous ? setenv("XDG_STATE_HOME", previous, 1) : unsetenv("XDG_STATE_HOME")) == 0);
     free(previous);
 }
+static void manual_read_answer(history *h, long code)
+{
+    snprintf(h->read_channel, sizeof(h->read_channel), "%s", channel_id);
+    snprintf(h->read_message, sizeof(h->read_message), "%s", latest_id);
+    snprintf(h->read_time, sizeof(h->read_time), "%s", stamp);
+    h->read_manual = true;
+    json_array_clear(h->mark_reads); /* As the dispatcher took it. */
+    history_internal_read_response(h, code);
+}
+/* Marcar como lido: the conversation and its notifications, queued once and
+ * never sent again; a vanished message reconciles the list instead. */
+static void user_mark_read(auth_client *auth)
+{
+    json_t *channel = conversation(previous_id);
+    json_object_set_new(channel, "last_read_at", json_string("2026-10-15T11:59:00Z"));
+    history *h = model(auth, channel);
+    assert(history_channel_unread(h, history_channel(h, 0)));
+    json_t *latest = message(latest_id);
+    inbox_observe_message(history_inbox(h), latest);
+    json_decref(latest);
+    json_t *event = json_pack("{s:s,s:s,s:s,s:s,s:s}", "type", "new_notification", "id",
+                              "00000000-0000-4000-8000-000000004002", "message_id", latest_id,
+                              "user_id", author_id, "message_content", "Mention");
+    assert(event && inbox_event(history_inbox(h), event));
+    json_decref(event);
+    assert(inbox_channel_activity(history_inbox(h), channel_id));
+    assert(!inbox_channel_activity(history_inbox(h), "00000000-0000-4000-8000-000000000011"));
+    assert(history_conversation_unread(h, channel_id));
+    assert(history_mark_read(h, channel_id));
+    assert(json_array_size(h->mark_reads) == 1);
+    /* A client that cannot start the request now, as this fixture's, keeps the
+     * read waiting in line: it was never sent, so nothing failed. */
+    assert(!history_internal_mark_dispatch(h));
+    assert(json_array_size(h->mark_reads) == 1 && !h->mark_failed && !h->read_manual);
+    assert(!*history_notice(h, HISTORY_NOTICE_MUTATION, NULL));
+    /* The live notification is viewed at once; the read waits for the server. */
+    assert(!inbox_channel_activity(history_inbox(h), channel_id));
+    assert(history_channel_unread(h, history_channel(h, 0)));
+    assert(history_mark_read(h, channel_id) && json_array_size(h->mark_reads) == 1);
+    manual_read_answer(h, 204);
+    assert(!history_conversation_unread(h, channel_id));
+    assert(!history_mark_read(h, channel_id) && !history_mark_read(h, NULL));
+    assert(!*history_notice(h, HISTORY_NOTICE_MUTATION, NULL));
+    history_destroy(h);
+
+    h = model(auth, channel);
+    assert(history_mark_read(h, NULL) && json_array_size(h->mark_reads) == 1);
+    manual_read_answer(h, 500);
+    assert(!strcmp(history_notice(h, HISTORY_NOTICE_MUTATION, NULL),
+                   "Leitura não confirmada pelo servidor. Marque como lido novamente."));
+    assert(!h->read_manual && !h->mark_failed && !json_array_size(h->mark_reads));
+    assert(history_channel_unread(h, history_channel(h, 0))); /* Nothing is resent. */
+    history_internal_notice(h, HISTORY_NOTICE_MUTATION, "");
+    h->want_channels = false;
+    manual_read_answer(h, 404);
+    assert(h->want_channels && !*history_notice(h, HISTORY_NOTICE_MUTATION, NULL));
+    history_destroy(h);
+    json_decref(channel);
+}
+/* The server tab follows the lists: a notification of a channel missing from
+ * them lights nothing, one of a listed channel does, and so does one not tied
+ * to any conversation yet. A deleted message's notification counts for nothing. */
+static void listed_notifications(auth_client *auth)
+{
+    json_t *channel = conversation(latest_id);
+    history *h = model(auth, channel);
+    assert(!history_instance_unread(h));
+    const char *gone = "00000000-0000-4000-8000-000000000099";
+    json_t *elsewhere = message("00000000-0000-4000-8000-000000000201");
+    json_object_set_new(elsewhere, "channel_id", json_string(gone));
+    inbox_observe_message(history_inbox(h), elsewhere);
+    json_decref(elsewhere);
+    json_t *event = json_pack("{s:s,s:s,s:s,s:s,s:s}", "type", "new_notification", "id",
+                              "00000000-0000-4000-8000-000000004201", "message_id",
+                              "00000000-0000-4000-8000-000000000201", "user_id", author_id,
+                              "message_content", "Elsewhere");
+    assert(event && inbox_event(history_inbox(h), event));
+    assert(inbox_has_activity(history_inbox(h)) && !history_instance_unread(h));
+    json_object_set_new(event, "id", json_string("00000000-0000-4000-8000-000000004202"));
+    json_object_set_new(event, "message_id", json_string("00000000-0000-4000-8000-000000000202"));
+    assert(inbox_event(history_inbox(h), event));
+    assert(history_instance_unread(h)); /* No conversation known for it yet. */
+    json_decref(event);
+    event = json_pack("{s:s,s:s,s:s}", "type", "message_delete", "id",
+                      "00000000-0000-4000-8000-000000000202", "channel_id", channel_id);
+    assert(event && inbox_event(history_inbox(h), event));
+    json_decref(event);
+    assert(inbox_message_deleted(history_inbox(h), "00000000-0000-4000-8000-000000000202"));
+    assert(!history_instance_unread(h) && !inbox_unread_mentions(history_inbox(h), NULL));
+    history_destroy(h);
+    json_decref(channel);
+}
 /* Your own latest message is not unread, and a known read message time wins
  * over last_read_at, which only bounds it. */
 static void own_and_known_reads(auth_client *auth, json_t *channel)
@@ -431,6 +523,8 @@ int main(void)
     history_destroy(h);
     json_decref(dm);
     persisted_read(auth);
+    user_mark_read(auth);
+    listed_notifications(auth);
     member_roles(auth);
     auth_destroy(auth);
     curl_global_cleanup();

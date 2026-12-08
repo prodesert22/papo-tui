@@ -116,12 +116,65 @@ int main(void)
     assert(state && voice_event(a, state));
     assert(voice_muted(a, channel, user) == 0);
     json_decref(state);
+    /* Older instances report screen sharing without the separate audio track. */
+    assert(voice_screen_sharing(a, channel, user) == 0);
+    assert(voice_screen_audio(a, channel, user) == -1 && !voice_screen_audio_supported(a));
+    state = json_pack("{s:s,s:s,s:s,s:b,s:b,s:b}", "type", "voice_state_update", "channel_id",
+                      channel, "user_id", user, "muted", 0, "camera_on", 0, "screen_sharing", 1);
+    assert(state && voice_event(a, state));
+    assert(voice_screen_sharing(a, channel, user) == 1 &&
+           voice_screen_sharing(b, channel, user) == -1);
+    assert(voice_screen_audio(a, channel, user) == -1);
+    json_decref(state);
+    state = json_pack("{s:s,s:s,s:s,s:b,s:b,s:b,s:b}", "type", "voice_state_update", "channel_id",
+                      channel, "user_id", user, "muted", 1, "camera_on", 0, "screen_sharing", 1,
+                      "screen_audio", 1);
+    assert(state && voice_event(a, state));
+    assert(voice_screen_audio_supported(a) && !voice_screen_audio_supported(b));
+    assert(voice_screen_audio(a, channel, user) == 1 && voice_muted(a, channel, user) == 1);
+    json_decref(state);
+    /* A malformed flag is ignored instead of clearing the reported state. */
+    state =
+        json_pack("{s:s,s:s,s:s,s:b,s:b,s:s}", "type", "voice_state_update", "channel_id", channel,
+                  "user_id", user, "muted", 1, "camera_on", 0, "screen_sharing", "yes");
+    assert(state && voice_event(a, state));
+    assert(voice_screen_sharing(a, channel, user) == 1);
+    json_decref(state);
+    state = json_pack("{s:s,s:s,s:s,s:b,s:b,s:b,s:b}", "type", "voice_state_update", "channel_id",
+                      channel, "user_id", user, "muted", 0, "camera_on", 0, "screen_sharing", 0,
+                      "screen_audio", 0);
+    assert(state && voice_event(a, state));
+    assert(voice_screen_sharing(a, channel, user) == 0 &&
+           voice_screen_audio(a, channel, user) == 0);
+    json_decref(state);
+    state = json_pack("{s:s,s:s,s:s,s:b,s:b,s:b,s:b}", "type", "voice_state_update", "channel_id",
+                      channel, "user_id", user, "muted", 0, "camera_on", 0, "screen_sharing", 1,
+                      "screen_audio", 1);
+    assert(state && voice_event(a, state));
+    json_decref(state);
+    assert(voice_screen_sharing(a, channel, "not-a-uuid") == -1);
     json_t *leave =
         json_pack("{s:s,s:s,s:s}", "type", "voice_leave", "channel_id", channel, "user_id", user);
     assert(voice_event(a, leave));
     assert(!voice_speaking(a, channel, user) && !json_array_size(voice_members(a, channel)));
     assert(voice_muted(a, channel, user) == -1);
+    assert(voice_screen_sharing(a, channel, user) == -1 &&
+           voice_screen_audio(a, channel, user) == -1);
     json_decref(leave);
+    /* A presence snapshot drops the share state of members no longer listed. */
+    sync = json_pack("{s:s,s:[{s:s,s:[s]}]}", "type", "presence_sync", "members", "user_id", user,
+                     "user_voice", channel);
+    assert(sync && voice_event(a, sync));
+    json_decref(sync);
+    state = json_pack("{s:s,s:s,s:s,s:b,s:b,s:b}", "type", "voice_state_update", "channel_id",
+                      channel, "user_id", user, "muted", 0, "camera_on", 0, "screen_sharing", 1);
+    assert(state && voice_event(a, state) && voice_screen_sharing(a, channel, user) == 1);
+    json_decref(state);
+    sync = json_pack("{s:s,s:[{s:s,s:[]}]}", "type", "presence_sync", "members", "user_id", user,
+                     "user_voice");
+    assert(sync && voice_event(a, sync));
+    assert(voice_screen_sharing(a, channel, user) == -1);
+    json_decref(sync);
     sync = json_pack("{s:s,s:[{s:s}]}", "type", "presence_sync", "members", "user_id", user);
     assert(voice_event(a, sync)); /* Old servers have no user_voice field. */
     assert(!voice_members(a, channel));

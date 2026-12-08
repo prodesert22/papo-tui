@@ -93,14 +93,16 @@ static void alias_list(const unicode_emoji *e, char *out, size_t size)
         alias += length + strspn(alias + length, " ");
     }
 }
-/* Every name that types the item: ":thumbsup: :+1: :thumbup: :thumbs_up:". */
+/* Every name that types the item: ":thumbsup: :+1: :thumbup: :thumbs_up:".
+ * The aliases fill what the name leaves of out, so one that does not fit is
+ * left out whole instead of being cut. */
 static void item_names(emoji_picker *p, uint32_t id, char *out, size_t size)
 {
-    char aliases[384];
-    alias_list(id & ICON_CUSTOM ? NULL : emoji_catalog_get(id - 1), aliases, sizeof(aliases));
-    /* A long alias list is cut at size; the item's own name still comes first. */
-    if (snprintf(out, size, ":%s:%s", item_name(p, id), aliases) < 0)
-        *out = 0;
+    int written = snprintf(out, size, ":%s:", item_name(p, id));
+    if (written < 0 || (size_t)written >= size)
+        return;
+    alias_list(id & ICON_CUSTOM ? NULL : emoji_catalog_get(id - 1), out + written,
+               size - (size_t)written);
 }
 static void remember(emoji_picker *p)
 {
@@ -921,11 +923,10 @@ void emoji_picker_draw(emoji_picker *p)
         : p->reaction ? K_("↑↓←→ escolher · Enter reagir · {k1:app.refresh} atualizar")
                       : K_("↑↓←→ escolher · Enter inserir · {k1:app.refresh} atualizar"));
     wnoutrefresh(w);
-    if (p->focus == 0) {
-        curs_set(1);
+    /* Where the caret goes; the frame shows it once doupdate is done, as
+     * emoji_picker_cursor says, so it never blinks mid-frame. */
+    if (p->focus == 0)
         setsyx(top + 1, left + 9 + search.cursor_column);
-    } else
-        curs_set(0);
 }
 
 void emoji_picker_draw_suggestions(emoji_picker *p, int cy, int cx, int left, int available)

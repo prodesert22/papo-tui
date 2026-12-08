@@ -4,6 +4,7 @@
   "type": "text",
   "position": 1,
   "topic": null,
+  "parent_id": null,
   "permissions": [],
   "created_at": "2026-10-12T12:00:00Z",
   "last_message": null,

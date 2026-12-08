@@ -139,6 +139,12 @@ const char *auth_instance_url(const auth_client *client);
 uint64_t auth_context_generation(const auth_client *client);
 /* One renewal at a time, sharing the existing REST queue and request budget. */
 bool auth_refresh(auth_client *client);
+/* Renews the session as soon as the request in progress allows it; permission reads are
+ * interrupted. Any renewal that starts first answers the request, and losing the session
+ * drops it. Returns false when there is nothing to ask for: no session, or a renewal
+ * already requested or under way. */
+bool auth_request_refresh(auth_client *client);
+bool auth_can_request_refresh(const auth_client *client);
 /* Copies a relative endpoint when READY and the REST queue is available.
  * Rejects concurrent submissions; a pending GET may recover one 401. Completed responses are
  * bounded to one owned JSON value. Message mutations use a separate response slot and never replay.
@@ -162,6 +168,10 @@ bool auth_api_uncertain(const auth_client *client);
 /* Borrowed, instance/account-scoped policy; auth owns it until destruction. */
 permissions *auth_permissions(auth_client *client);
 void auth_permissions_refresh(auth_client *client);
+/* Reads the channel list again, for both the permissions and the conversation
+ * list that follows them. A channel event names one channel, while the change
+ * behind it can renumber the others or alter their access. */
+void auth_permissions_refresh_channels(auth_client *client);
 const char *auth_permissions_notice(const auth_client *client);
 /* Restricts a just-queued message mutation until HTTP admission. Copies only
  * authorization metadata; false cancels the unsent mutation safely. */
@@ -195,10 +205,11 @@ typedef struct {
 /* POST /messages through libcurl MIME and the existing REST queue.
  * Copies inputs; rejects concurrent submissions. Never replays the mutation.
  * A 401 may renew identity once to permit a subsequent manual attempt. */
-/* Opens immutable files during preparation; MIME streams own their handles. */
+/* Opens immutable files during preparation; MIME streams own their handles.
+ * Bit i of spoilers marks files[i] as a spoiler (spoiler_attachments). */
 bool auth_send_attachments(auth_client *client, uint64_t operation_id, const char *channel_id,
                            const char *content, const char *reply_to, attachment_file *const *files,
-                           size_t count);
+                           size_t count, uint32_t spoilers);
 bool auth_send_text(auth_client *client, uint64_t operation_id, const char *channel_id,
                     const char *content);
 /* Optional reply target copied into the multipart; no mention-control field exists. */

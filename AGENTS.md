@@ -4,7 +4,7 @@ Este arquivo define como trabalhar neste repositório. Leia-o antes de alterar a
 
 ## Projeto
 
-Papo TUI é um cliente de conversas para terminal em C. O contrato do serviço está em `openapi.yml`; `README.md` e `docs/usage.md` descrevem instalação, execução e uso.
+Papo TUI é um cliente de conversas para terminal em C. O contrato do serviço está em `openapi.yml`; `README.md` apresenta o projeto, as plataformas, os binários, as dependências e o build, e `docs/` descreve instalação e uso, com o índice `docs/usage.md` e uma página por funcionalidade em `docs/usage/`.
 
 O cliente usa C17, CMake, ncursesw/formw, libcurl, Jansson e bibliotecas de mídia. Há testes HTTP com backend simulado e de interação em pseudoterminal. Não tratar a tela inicial como conclusão de toda a integração. Consulte `src/net/auth/` para os fluxos implementados e `BUILD.md` para compilação, testes e distribuição.
 
@@ -12,7 +12,7 @@ O cliente usa C17, CMake, ncursesw/formw, libcurl, Jansson e bibliotecas de míd
 
 ## Regras de trabalho
 
-1. Leia `README.md`, `docs/usage.md` e os trechos relevantes de `openapi.yml` antes de propor ou implementar uma entrega.
+1. Leia `README.md`, o índice `docs/usage.md`, as páginas relevantes de `docs/usage/` e os trechos relevantes de `openapi.yml` antes de propor ou implementar uma entrega.
 2. Mantenha cada mudança limitada à entrega em andamento. Não misture funcionalidades futuras ou refatorações sem relação com a tarefa.
 3. Não invente endpoints, campos, eventos, permissões ou garantias de sincronização. Quando a especificação não definir um comportamento, registre a lacuna e escolha uma solução que não prometa suporte inexistente no backend.
 4. Trate cada instância como um contexto isolado. Cookies, estado de sessão e entidades do mesmo UUID em instâncias diferentes não podem ser compartilhados.
@@ -25,10 +25,11 @@ O cliente usa C17, CMake, ncursesw/formw, libcurl, Jansson e bibliotecas de míd
 11. Escreva todas as mensagens de commit em inglês, incluindo o título e o corpo quando houver.
 12. Todo novo envio HTTP do cliente deve passar pelo orçamento global de `src/net/rate_limit.c`: padrão de 10 requisições/s e burst de 25. A espera deve ocorrer no ciclo de eventos, sem bloquear a TUI. Não reinicie o orçamento ao autenticar, cancelar, sair da conta ou recriar um cliente; não repita mutações automaticamente ao receber 429. As ferramentas de integração devem manter cadência compatível com esses limites.
 13. O backend não marca leitura ao listar mensagens: a leitura é registrada só por `PUT /channels/{channel_id}/read`, enviado quando o usuário alcança a mensagem mais nova, e o servidor marca com ela as notificações do canal até essa mensagem. Não repita esse PUT automaticamente após falha. Evite prefetch de históricos de conversas inativas. O WS pode responder heartbeat após expiração/revogação individual; revalide a sessão por REST e não trate ACK como autenticação. Mantenha verificação TLS ativa; `CURL_CA_BUNDLE` permite confiar em uma CA própria.
-14. Escreva `docs/usage.md` em inglês e organize-o como um guia de usuário: como executar o programa, como usar seus recursos e como resolver problemas comuns. Preserve os nomes reais de botões e avisos da interface quando necessário, acompanhados de explicação em inglês. Mantenha detalhes de implementação e arquitetura fora de `docs/`, e instruções de compilação, testes e distribuição em `BUILD.md`; relatórios e diagnósticos de execução ficam em `build/`.
+14. Escreva o guia de uso em inglês e organize-o como um guia de usuário: como executar o programa, como usar seus recursos e como resolver problemas comuns. `docs/usage.md` é o índice; cada funcionalidade tem sua página em `docs/usage/` (problemas comuns em `docs/usage/troubleshooting.md`), e uma funcionalidade nova entra na página do seu tema ou em uma página nova listada no índice. Preserve os nomes reais de botões e avisos da interface quando necessário, acompanhados de explicação em inglês. Mantenha detalhes de implementação e arquitetura fora de `docs/`, e instruções de compilação, testes e distribuição em `BUILD.md`; relatórios e diagnósticos de execução ficam em `build/`.
 15. Registre cada nova funcionalidade, mudança de comportamento e correção de bug de uma versão já lançada em `releases/Unreleased.md`, na mesma entrega da alteração. Descreva o efeito para o usuário; não registre como correção separada os bugs encontrados e corrigidos em uma funcionalidade ainda em desenvolvimento, antes de seu primeiro lançamento. Ao preparar uma nova release, consolide todas as entradas nas notas completas de `releases/vMAJOR.MINOR.PATCH.md`, atualize `CHANGELOG.md` e a versão do projeto e esvazie `releases/Unreleased.md` no mesmo commit, preservando o arquivo com zero bytes para o próximo ciclo. As notas devem cobrir todas as mudanças entregues desde a versão anterior, sem perder entradas do arquivo Unreleased.
 16. Crie os git worktrees de trabalho dentro de `.worktrees/`, na raiz do repositório (por exemplo `git worktree add .worktrees/<tópico> -b <tópico>`), nunca em `.claude/worktrees/` nem fora do repositório. O diretório é ignorado pelo Git. Parta da branch de desenvolvimento em uso (`dev`), não de `main`, para não perder o trabalho recente.
 17. Não publique arquivos `*sources.tar.gz` nos assets das releases, como `papo-tui-<versão>-<sistema>-<arch>-dependency-sources.tar.gz` e `papo-tui-<versão>-flatpak-<arch>-sources.tar.gz`; eles não são necessários.
+18. Mantenha o `README.md` limpo, em inglês, apresentando o projeto e não o uso: o que o programa é e uma lista curta de funcionalidades, as plataformas e arquiteturas suportadas, os downloads e nomes dos arquivos das releases, o quick install separado por plataforma (uma seção por sistema ou formato, cada uma com o comando de instalação e o de execução), a verificação das assinaturas, as dependências (bibliotecas, programas opcionais e requisitos de compilação), o build a partir do código, a tabela de documentação e a licença. Não coloque no README instruções de uso, teclas, botões, menus ou controles: elas ficam na página da funcionalidade em `docs/usage/`, e o README só aponta para o guia. Detalhes de instalação por sistema ficam em `docs/installation.md`, e instruções completas de build em `BUILD.md`.
 
 ## Build e validação
 
@@ -41,6 +42,8 @@ ctest --test-dir build --output-on-failure
 ```
 
 Para testes Python, instale `requirements-dev.txt` em um ambiente virtual e indique seu interpretador ao CMake, conforme `BUILD.md`. Use YAML 1.2 e validação OpenAPI 3.0: não transformar enum `off` em booleano nem ignorar `nullable`. O inventário e as fixtures são gerados por `tools.contract_inventory` e `tools.contract_fixtures`; atualize-os com seus geradores.
+
+O CI roda em toolchains fixadas: no Linux, a imagem de `dist/ci/Dockerfile`; no Windows, o arquivo de `C:\papo-ci` montado por `dist/windows/toolchain.py`. `tools/ci.py` executa os mesmos jobs nas mesmas toolchains localmente; o job Windows roda na VM Windows (ver `BUILD.md`, "Reproduce CI locally"). Um build nativo usa outro compilador e outras bibliotecas e não prova o resultado do CI. Não declare uma entrega validada nem a envie ao GitHub sem `python3 tools/ci.py run` verde, sem `--fast`, na revisão enviada; quando a mudança tocar código de plataforma Windows, dependências ou as toolchains, inclua `windows-release`. Registre a evidência em `build/`. Uma falha que aparece só no GitHub é defeito da toolchain: corrija a toolchain ou `tools/ci.py` até reproduzi-la localmente, em vez de contorná-la só no workflow. Mudanças nas ferramentas ou versões do CI entram pelos insumos das toolchains (`IMAGE_INPUTS` em `tools/ci.py` e `TOOLCHAIN_INPUTS` em `tools/ci_windows.py`), nunca por instalações no workflow.
 
 Execute os testes apropriados às mudanças antes de afirmar que estão validadas. Para mudanças na integração com o backend, inclua cenários de falha e valide contra a instância de desenvolvimento quando disponível. Não coloque credenciais reais em fixtures.
 
@@ -55,7 +58,7 @@ Ao alterar menus, modais ou composição de tela, verifique que imagens, avatare
 - Use o executor e os perfis descritos em `BUILD.md` para reproduzir o CI. As cinco combinações nativas de SO/arquitetura (Linux e Windows em x86_64 e ARM64, macOS em ARM64) são obrigatórias em PRs; variantes instrumentadas usam runners separados.
 - Coloque helpers em `tests/support`, sem importar cenários de outras suítes para reutilizar infraestrutura. Testes metamórficos podem executar cenários explicitamente sob outro observador.
 - Não consuma argumentos nem inicie processos, rede ou geração de mídia durante importação. Use os recursos explícitos de `test_context` e o executor de cenários.
-- Envio de entrada não é uma barreira de renderização. Aguarde pós-condições da tela, eventos do mock ou frames; preserve esperas que comprovem comportamento temporal.
+- Envio de entrada não é uma barreira de renderização. Aguarde pós-condições da tela, eventos do mock ou frames; preserve esperas que comprovem comportamento temporal. O `read()` do terminal de teste só retorna quando a saída pausa, entre redesenhos; `poll()` retorna no tempo pedido e serve apenas para medir saída em fluxo. Uma resposta que chega depois redesenha e pode deslocar o que estava na tela: espere o estado de que o próximo passo depende antes de ler uma posição ou clicar.
 - Preserve IDs estáveis e a conferência do inventário. Divida cenários extensos por comportamento/protocolo e justifique casos acima de 30 segundos. Exclusões por plataforma precisam de motivo explícito.
 - Mantenha locks, fontes e fixtures verificáveis. Não trate repetição até passar, aumento indiscriminado de timeout ou remoção de asserções como correção de instabilidade.
 

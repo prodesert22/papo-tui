@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "app/test_sync.h"
 #include "app/update.h"
 #include "model/text/mentions.h"
 #include "model/text/translation.h"
@@ -146,6 +147,7 @@ static bool select_locale(const char *requested)
 }
 int main(int argc, char **argv)
 {
+    test_sync_init();
     if (argc == 2 && strcmp(argv[1], "--version") == 0) {
         puts("papo-tui " PAPO_VERSION);
         return 0;

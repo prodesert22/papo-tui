@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "ui/media/graphics.h"
+#include "app/test_sync.h"
 #include "config/app_mode.h"
 #include "net/clock.h"
 #include "platform/runtime.h"
@@ -242,6 +243,8 @@ int graphics_terminal_input(uint32_t *key)
     static uint64_t started;
     /* Rest of an overlong OSC reply, dropped up to its terminator. */
     static bool skipping;
+    /* Every event loop reads here after drawing: the test executable reports to its harness. */
+    test_sync_flush();
     for (;;) {
         uint64_t now = 0;
         net_now_ms(&now);
@@ -496,8 +499,13 @@ void graphics_image_place_id(const graphics_image *image, uint32_t placement_id,
 }
 void graphics_image_place_scaled(const graphics_image *image, int y, int x)
 {
+    graphics_image_place_scaled_id(image, image ? image->id : 0, y, x);
+}
+void graphics_image_place_scaled_id(const graphics_image *image, uint32_t placement_id, int y,
+                                    int x)
+{
     if (image && image->protocol == GRAPHICS_KITTY)
-        place_image(image, image->id, y, x, 0, 0, true);
+        place_image(image, placement_id, y, x, 0, 0, true);
 }
 
 static bool same_cell(const cchar_t *a, const cchar_t *b)

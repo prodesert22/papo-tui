@@ -20,4 +20,8 @@ const char *attachment_name(const attachment_file *file);
 const char *attachment_mime(const attachment_file *file);
 guint64 attachment_id(const attachment_file *file);
 guint64 attachment_size(const attachment_file *file);
+/* Whether the server marks a file of this name as a spoiler on its own: the
+ * name as it stores it (no folders, control characters or surrounding spaces)
+ * starts with SPOILER_, case-sensitive, as on Discord. */
+bool attachment_spoiler_name(const char *name);
 #endif

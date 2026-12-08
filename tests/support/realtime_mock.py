@@ -4,7 +4,6 @@ import copy
 import json
 import socket
 import threading
-import time
 from urllib.parse import urlsplit, parse_qs
 import websocket
 from history_mock import HistoryMock, CHANNEL
@@ -88,7 +87,7 @@ class RealtimeMock(HistoryMock):
             page = messages[:size]
             self.snapshot_started.set()
             if self.delay:
-                time.sleep(self.delay)
+                self.withhold(self.delay)
             return 200, {"channel_id": CHANNEL, "messages": page, "has_more": len(messages) > size}
         response = super().route(method, path, body)
         return copy.deepcopy(response)

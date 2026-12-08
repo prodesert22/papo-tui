@@ -286,6 +286,39 @@
     "file": "message_reply_created.json"
   },
   {
+    "name": "message_spoiler_request",
+    "path": "/messages",
+    "method": "post",
+    "status": 200,
+    "kind": "request",
+    "media": "multipart/form-data",
+    "valid": true,
+    "purpose": "Exemplo sintético conforme contrato",
+    "file": "message_spoiler_request.json"
+  },
+  {
+    "name": "message_spoiler_created",
+    "path": "/messages",
+    "method": "post",
+    "status": 201,
+    "kind": "response",
+    "media": "application/json",
+    "valid": true,
+    "purpose": "Exemplo sintético conforme contrato",
+    "file": "message_spoiler_created.json"
+  },
+  {
+    "name": "message_spoiler_not_boolean",
+    "path": "/messages",
+    "method": "post",
+    "status": 201,
+    "kind": "response",
+    "media": "application/json",
+    "valid": false,
+    "purpose": "spoiler é booleano no Attachment",
+    "file": "message_spoiler_not_boolean.json"
+  },
+  {
     "name": "reaction_unicode_request",
     "path": "/channels/{channel_id}/messages/{message_id}/reactions",
     "method": "post",
@@ -1021,6 +1054,28 @@
     "valid": true,
     "purpose": "Exemplo sintético conforme contrato",
     "file": "channel_position_request.json"
+  },
+  {
+    "name": "channel_category_request",
+    "path": "/channels/{channel_id}/change_position",
+    "method": "put",
+    "status": 200,
+    "kind": "request",
+    "media": "application/json",
+    "valid": true,
+    "purpose": "Exemplo sintético conforme contrato",
+    "file": "channel_category_request.json"
+  },
+  {
+    "name": "channel_uncategorized_request",
+    "path": "/channels/{channel_id}/change_position",
+    "method": "put",
+    "status": 200,
+    "kind": "request",
+    "media": "application/json",
+    "valid": true,
+    "purpose": "Exemplo sintético conforme contrato",
+    "file": "channel_uncategorized_request.json"
   },
   {
     "name": "channel_role_request",

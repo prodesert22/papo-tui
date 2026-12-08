@@ -110,7 +110,7 @@ class UpdateTerminal(UpdateSuite):
             self.wait(t, "[ ] " + SWITCH)
             with open(config, encoding="utf-8") as f:
                 saved = json.load(f)
-            self.assertEqual((saved["version"], saved["update_check"]), (15, False))
+            self.assertEqual((saved["version"], saved["update_check"]), (18, False))
             # A click toggles it too, and each change is saved at once.
             self.click(t, SWITCH)
             self.wait(t, "[x] " + SWITCH)
@@ -169,7 +169,7 @@ class UpdateTerminal(UpdateSuite):
             self.dump(t, "update-beta")
             with open(os.path.join(t.configuration.name, "papo-tui", "config.json")) as f:
                 saved = json.load(f)
-            self.assertEqual((saved["version"], saved["update_prereleases"]), (15, True))
+            self.assertEqual((saved["version"], saved["update_prereleases"]), (18, True))
             with open(self.state_file(t), encoding="utf-8") as f:
                 stored = json.load(f)["contexts"][0]
             self.assertEqual((stored["latest"], stored["prereleases"]), ("99.1.0-rc.1", True))

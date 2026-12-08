@@ -119,6 +119,56 @@ class ShortcutsTerminal(unittest.TestCase):
             t.send("\x1b[107;9u")
             self.wait(t, "Ir para conversa")
 
+    def test_a_function_key_of_the_linux_console_is_captured(self):
+        # The console sends F1 to F5 as ESC [ [ A to E.
+        with HistoryMock() as server:
+            t = self.open(server)
+            self.shortcuts(t, "canal ou DM")
+            self.wait(t, "Ctrl+K")
+            self.change(t, "\x1b[[C")
+            wait_for_screen(
+                t,
+                lambda: "F3" in self.row(t, "Ir para um canal ou DM"),
+                "The console's F3 was not captured",
+            )
+            self.save(t)
+            self.assertEqual(self.stored(), {"conversation.switcher": ["f3"]})
+
+    def test_the_wheel_moves_through_the_shortcut_list(self):
+        def selected():
+            """The command row drawn on the focus background, which no other row has."""
+            rows = []
+            for y, line in enumerate(t.screen.display):
+                if "Ctrl+" not in line:
+                    continue
+                cells = t.screen.buffer[y]
+                shades = {cells[x].bg for x in range(len(line)) if cells[x].data.strip()}
+                rows.append((y, frozenset(shades)))
+            counts = {}
+            for _, shades in rows:
+                counts[shades] = counts.get(shades, 0) + 1
+            single = [y for y, shades in rows if counts[shades] == 1]
+            return single[0] if len(single) == 1 else None
+
+        with HistoryMock() as server:
+            t = self.open(server)
+            t.send("\x13")
+            self.wait(t, "Configurações")
+            t.send(RIGHT * 5)
+            self.wait(t, "Sair do aplicativo")
+            # Down to the search, down again to the first command.
+            t.send(DOWN)
+            self.wait(t, "Enter altera a função selecionada")
+            t.send(DOWN)
+            wait_for_screen(t, lambda: selected() is not None, "No selected row")
+            before = selected()
+            t.send(f"\x1b[<65;20;{before + 2}M")
+            wait_for_screen(
+                t,
+                lambda: selected() is not None and selected() > before,
+                "The wheel did not move the selection",
+            )
+
     def test_key_of_another_command_moves_after_confirmation(self):
         with HistoryMock() as server:
             t = self.open(server)

@@ -44,13 +44,32 @@ static void cards(void)
             footer |= s->muted && !s->bold && !strcmp(s->text, "Footer");
         }
     }
-    assert(columns && title && footer && unavailable);
+    /* Without a thumbnail, image_data is the image: it is shown, not called unavailable. */
+    assert(columns && title && footer && !unavailable);
+    assert(wide.media_count == 1 && !strcmp(wide.media[0].role, "image") &&
+           wide.media[0].kind == AUTH_MEDIA_EMBED);
     for (size_t i = 0; i < narrow.count; ++i)
         if (!narrow.rows[i].header)
             assert(narrow.rows[i].count <= 1);
     assert(narrow.count > wide.count);
     message_blocks_free(&wide);
     message_blocks_free(&narrow);
+    json_decref(m);
+    /* With both, image_data is the thumbnail and the image cannot be read. */
+    m = json_loads("{\"id\":\"00000000-0000-4000-8000-000000000001\",\"embeds\":[{\"id\":"
+                   "\"00000000-0000-4000-8000-000000000002\",\"title\":\"Both\",\"thumbnail\":"
+                   "{\"mime_type\":\"image/png\"},\"image\":{\"mime_type\":\"image/png\"}}]}",
+                   0, &error);
+    assert(m);
+    assert(message_blocks_build(&wide, m, "Author", "", 80, false));
+    unavailable = false;
+    for (size_t i = 0; i < wide.count; ++i)
+        for (int j = 0; j < wide.rows[i].count; ++j)
+            unavailable |= strstr(wide.rows[i].segments[j].text, "indisponível no backend") != NULL;
+    assert(unavailable);
+    for (size_t i = 0; i < wide.media_count; ++i)
+        assert(strcmp(wide.media[i].role, "image"));
+    message_blocks_free(&wide);
     json_decref(m);
 }
 static void embed_layout(void)
@@ -302,7 +321,7 @@ static void modal_geometry(void)
     for (size_t c = 0; c < sizeof(widths) / sizeof(*widths); ++c)
         for (size_t r = 0; r < sizeof(heights) / sizeof(*heights); ++r)
             for (int info = 0; info < 2; ++info) {
-                assert(media_modal_geometry(widths[c], heights[r], info != 0, 2, 1, &g));
+                assert(media_modal_geometry(widths[c], heights[r], info != 0, 0, 0, 2, 1, &g));
                 assert(g.x >= 4 && g.y >= 2 && g.x + g.width <= widths[c] - 4);
                 if (widths[c] >= 80)
                     assert(g.x >= 30);
@@ -319,13 +338,39 @@ static void modal_geometry(void)
                 assert(!media_modal_contains(&g, g.y, g.x + g.width));
                 if (info)
                     assert(g.info_x > g.button_x + g.button_width - 1);
+                assert(!g.nav_width && !g.prev_x && !g.next_x);
+                /* Text blocks (7x3) and framed blocks (9x5) alike. */
+                for (int picture = 0; picture < 2; ++picture) {
+                    int columns = picture ? 9 : 7, rows = picture ? 5 : 3;
+                    media_modal_layout nav;
+                    assert(media_modal_geometry(widths[c], heights[r], info != 0, columns, rows, 2,
+                                                1, &nav));
+                    if (nav.nav_width) {
+                        /* Side buttons centered on the modal's middle row, clear of the
+                         * picture area and of the header and footer rows. */
+                        assert(nav.nav_width == columns && nav.nav_height >= 1 &&
+                               nav.nav_height <= rows);
+                        assert(nav.nav_y + nav.nav_height / 2 == nav.y + nav.height / 2);
+                        assert(nav.nav_y > nav.y + 1 &&
+                               nav.nav_y + nav.nav_height < nav.y + nav.height - 1);
+                        assert(nav.prev_x == nav.x + 1);
+                        assert(nav.prev_x + nav.nav_width < nav.area_x);
+                        assert(nav.area_x + nav.area_width < nav.next_x);
+                        assert(nav.next_x + nav.nav_width < nav.x + nav.width);
+                        if (info)
+                            assert(nav.next_x + nav.nav_width < nav.info_x);
+                        assert(nav.image_x >= nav.area_x &&
+                               nav.image_x + 2 <= nav.area_x + nav.area_width);
+                    } else
+                        assert(nav.area_x == g.area_x && nav.area_width == g.area_width);
+                }
                 media_modal_layout toggled;
-                assert(media_modal_geometry(widths[c], heights[r], !info, 2, 1, &toggled));
+                assert(media_modal_geometry(widths[c], heights[r], !info, 0, 0, 2, 1, &toggled));
                 assert(g.button_x == toggled.button_x && g.button_y == toggled.button_y &&
                        g.button_width == toggled.button_width);
             }
-    assert(!media_modal_geometry(29, 24, false, 1, 1, &g));
-    assert(!media_modal_geometry(80, 11, false, 1, 1, &g));
+    assert(!media_modal_geometry(29, 24, false, 0, 0, 1, 1, &g));
+    assert(!media_modal_geometry(80, 11, false, 0, 0, 1, 1, &g));
 }
 static void player_controls(void)
 {
@@ -481,6 +526,71 @@ static void file_card_layout(void)
     assert(!strcmp(label, "1.50 MB"));
     message_file_size_label(-1, label, sizeof(label));
     assert(strstr(label, "desconhecido"));
+    json_decref(m);
+}
+static bool blocks_text(const message_blocks *b, const char *needle)
+{
+    for (size_t r = 0; r < b->count; ++r)
+        for (int c = 0; c < b->rows[r].count; ++c)
+            if (strstr(b->rows[r].segments[c].text, needle))
+                return true;
+    return false;
+}
+static void spoiler_cards(void)
+{
+    /* A hidden spoiler is a card with its kind and size: no name, no preview
+     * and no media item, so nothing of it is requested. A shown one is an
+     * ordinary attachment again. */
+    json_t *m = json_pack(
+        "{s:s,s:[{s:s,s:s,s:s,s:i,s:b,s:s},{s:s,s:s,s:s,s:i,s:b,s:b},{s:s,s:s,s:s,s:i,s:b}]}", "id",
+        "00000000-0000-4000-8000-000000000001", "attachments", "id",
+        "00000000-0000-4000-8000-000000000002", "mime_type", "image/png", "original_file_name",
+        "the-ending.png", "size_bytes", 1024, "spoiler", 1, "moderation_status", "sensitive", "id",
+        "00000000-0000-4000-8000-000000000003", "mime_type", "video/mp4", "original_file_name",
+        "shown.mp4", "size_bytes", 2048, "spoiler", 1, "_papo_revealed", 1, "id",
+        "00000000-0000-4000-8000-000000000004", "mime_type", "text/plain", "original_file_name",
+        "notes.txt", "size_bytes", 10, "spoiler", 0);
+    assert(m);
+    app_mode_set(APP_MODE_NORMAL);
+    for (int graphics = 0; graphics < 2; ++graphics) {
+        message_blocks b;
+        assert(message_blocks_build(&b, m, "Sender", "", 80, graphics != 0));
+        assert(!blocks_text(&b, "the-ending") && blocks_text(&b, "notes.txt"));
+        assert(blocks_text(&b, "Spoiler") && blocks_text(&b, "[ Mostrar ]"));
+        assert(blocks_text(&b, "Imagem · 1.00 KB · Moderação: sensitive"));
+        assert(b.spoiler_count == 1 && b.spoilers[0].index == 0);
+        const message_spoiler_region *s = &b.spoilers[0];
+        assert(s->rows == 4 && b.rows[s->row].card && s->button_width == 11);
+        assert(s->button_row == s->row + 1 && s->button_x + s->button_width < s->width);
+        assert(b.rows[s->button_row].segments[2].x == s->button_x);
+        for (size_t i = 0; i < b.media_count; ++i)
+            assert(strcmp(b.media[i].id, "00000000-0000-4000-8000-000000000002"));
+        assert(b.media_count == 1 && !strcmp(b.media[0].original_file_name, "shown.mp4"));
+        message_blocks_free(&b);
+    }
+    /* Too narrow for the button: the card still shows the spoiler on a click. */
+    message_blocks b;
+    assert(message_blocks_build(&b, m, "Sender", "", 20, false));
+    assert(b.spoiler_count == 1 && !b.spoilers[0].button_width && !blocks_text(&b, "the-ending"));
+    message_blocks_free(&b);
+    /* Ultralight writes a line without the name, which a click also shows. */
+    app_mode_set(APP_MODE_ULTRALIGHT);
+    assert(message_blocks_build(&b, m, "Sender", "", 80, false));
+    assert(blocks_text(&b, "Imagem: Spoiler · 1024 bytes") && !blocks_text(&b, "the-ending"));
+    assert(blocks_text(&b, "Vídeo: shown.mp4") && b.spoiler_count == 1 &&
+           !b.spoilers[0].button_width && b.spoilers[0].rows == 1);
+    message_blocks_free(&b);
+    app_mode_set(APP_MODE_NORMAL);
+    json_decref(m);
+    /* A file named SPOILER_ is a spoiler even when the server did not mark
+     * it, such as one sent before servers marked them. */
+    m = json_pack("{s:s,s:[{s:s,s:s,s:s,s:i,s:b}]}", "id", "00000000-0000-4000-8000-000000000001",
+                  "attachments", "id", "00000000-0000-4000-8000-000000000005", "mime_type",
+                  "image/png", "original_file_name", "SPOILER_capa.png", "size_bytes", 10,
+                  "spoiler", 0);
+    assert(message_blocks_build(&b, m, "Sender", "", 80, true));
+    assert(b.spoiler_count == 1 && b.media_count == 0 && !blocks_text(&b, "capa"));
+    message_blocks_free(&b);
     json_decref(m);
 }
 static void gallery_measure(void *context, const message_media *item, int available_width,
@@ -925,6 +1035,7 @@ int main(void)
     embed_author_unique();
     attachment_layout();
     file_card_layout();
+    spoiler_cards();
     image_gallery();
     embed_gallery();
     modal_geometry();

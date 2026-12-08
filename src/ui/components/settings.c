@@ -87,6 +87,7 @@ void settings_open(app_settings *s, const profile_config *config, voice_client *
     snprintf(s->server, sizeof(s->server), "%s", server ? server : "");
     s->open = true;
     s->draft = config->mode;
+    s->hardware = config->hardware_acceleration;
     s->language = config->language;
     s->update_check = config->update_check;
     s->update_prereleases = config->update_prereleases;
@@ -810,9 +811,11 @@ bool settings_poll(app_settings *s)
     }
     return changed;
 }
-/* Aparência: the modes and language of this device, then the account's theme and display. */
+/* Aparência: the modes, language and hardware acceleration of this device,
+ * then the account's theme and display. */
 enum {
     ITEM_LANGUAGE = 3,
+    ITEM_HARDWARE,
     ITEM_THEME,
     ITEM_DENSITY,
     ITEM_TIMESTAMPS,
@@ -824,13 +827,16 @@ static const char *const density_labels[] = {N_("Compacta"), N_("Normal"), N_("C
 /* Account items need the active server's model. */
 static int appearance_last(const app_settings *s)
 {
-    return s->profile ? APPEARANCE_ITEMS - 1 : ITEM_LANGUAGE;
+    return s->profile ? APPEARANCE_ITEMS - 1 : ITEM_HARDWARE;
 }
 static void appearance_label(app_settings *s, int item, char *label, size_t size)
 {
     switch (item) {
     case ITEM_LANGUAGE:
         snprintf(label, size, _("Idioma: < %s >"), language_choice_label(s->language));
+        break;
+    case ITEM_HARDWARE:
+        snprintf(label, size, _("[%c] Aceleração por hardware"), s->hardware ? 'x' : ' ');
         break;
     case ITEM_THEME:
         snprintf(label, size, _("Tema: < %s >"), _(theme_labels[s->user.theme]));
@@ -859,6 +865,11 @@ static const char *appearance_description(app_settings *s)
         return _("Idioma dos textos do aplicativo neste computador. Sistema segue o idioma do "
                  "sistema, ou PAPO_LANGUAGE (pt ou en) quando definida. Mensagens e nomes "
                  "continuam como foram escritos.");
+    if (s->selection == ITEM_HARDWARE)
+        return _(
+            "Usa a placa de vídeo para decodificar vídeos e para as telas compartilhadas nas "
+            "chamadas, quando ela suporta o formato; sem suporte, ou desmarcada, o processador "
+            "faz esse trabalho. Vale neste computador, a partir do próximo vídeo ou tela.");
     /* Account items are saved on the server and follow the active tab. */
     if (s->selection == ITEM_THEME)
         return _("Cores da tela. Sistema usa o tema claro quando o fundo do terminal é claro. "
@@ -921,6 +932,9 @@ static void appearance_adjust(app_settings *s, int direction, bool choose)
         value = (int)s->language;
         cycle(&value, 3, direction);
         s->language = (language_choice)value;
+        break;
+    case ITEM_HARDWARE:
+        s->hardware = !s->hardware;
         break;
     case ITEM_THEME:
         value = (int)s->user.theme;
@@ -1000,13 +1014,17 @@ static void access_label(const app_settings *s, int item, char *label, size_t si
         snprintf(label, size, "[%c] %s", s->access.screen_reader ? 'x' : ' ',
                  _("Modo leitor de tela"));
         break;
+    /* The Linux console always shows text symbols and emoji names: the choice
+     * is kept for other terminals, and the row says what is used here. */
     case 5:
-        snprintf(label, size, _("Símbolos da interface: < %s >"),
-                 s->access.text_symbols ? _("Texto") : _("Ícones"));
+        snprintf(label, size, _("Símbolos da interface: < %s >%s"),
+                 s->access.text_symbols ? _("Texto") : _("Ícones"),
+                 theme_linux_console() && !s->access.text_symbols ? _(" · no console: Texto") : "");
         break;
     case 6:
-        snprintf(label, size, _("Emojis nas mensagens: < %s >"),
-                 s->access.emoji_names ? _("Nomes") : _("Imagens"));
+        snprintf(label, size, _("Emojis nas mensagens: < %s >%s"),
+                 s->access.emoji_names ? _("Nomes") : _("Imagens"),
+                 theme_linux_console() && !s->access.emoji_names ? _(" · no console: Nomes") : "");
         break;
     case 7:
         snprintf(label, size, _("Bordas: < %s >"),
@@ -1561,6 +1579,22 @@ static bool account_locked(app_settings *s)
     return (s->profile && history_password_waiting(s->profile)) ||
            (s->auth && auth_password_state(s->auth) == AUTH_PASSWORD_PENDING);
 }
+text_buffer *settings_emoji_field(app_settings *s)
+{
+    if (!s->open || s->section != SETTINGS_PROFILE || s->focus != 1 ||
+        !history_profile(s->profile) ||
+        (s->profile_item != PROFILE_FIELD_STATUS && s->profile_item != PROFILE_FIELD_DESCRIPTION &&
+         s->profile_item != PROFILE_FIELD_TYPING))
+        return NULL;
+    return &s->fields[s->profile_item];
+}
+void settings_edited(app_settings *s)
+{
+    s->dirty = true;
+    s->error[0] = 0;
+    if (s->profile_bad == s->profile_item + 1)
+        s->profile_bad = 0;
+}
 bool settings_paste(app_settings *s, text_paste *paste)
 {
     if (s->open && s->section == SETTINGS_ACCOUNT && s->focus == 1) {
@@ -2087,8 +2121,8 @@ static void save(app_settings *s, profile_config *config)
     }
     keymap_overrides shortcuts;
     keymap_table_to_overrides(&s->keys, &config->shortcuts, &shortcuts);
-    bool saved =
-        profiles_set_settings(config, s->draft, s->language, &s->audio, &shortcuts, &s->access);
+    bool saved = profiles_set_settings(config, s->draft, s->language, s->hardware, &s->audio,
+                                       &shortcuts, &s->access);
     file_snapshot(s, config);
     if (saved) {
         s->applied = true;
@@ -2186,6 +2220,15 @@ static bool ptt_allowed(app_settings *s, const key_binding *key)
     }
     return true;
 }
+/* Leaving a section stops its audio test and its "copied" notices; every
+ * section keeps what was typed in it. */
+static void show_section(app_settings *s, int section)
+{
+    voice_test(s->voice, false);
+    s->path_copied = false;
+    s->section = (section % SETTINGS_SECTIONS + SETTINGS_SECTIONS) % SETTINGS_SECTIONS;
+    s->about_copied = s->updates_copied = false;
+}
 void settings_key(app_settings *s, profile_config *config, int type, uint32_t key)
 {
     if (!s->open)
@@ -2253,20 +2296,44 @@ void settings_key(app_settings *s, profile_config *config, int type, uint32_t ke
             s->focus = type == OK ? 2 : 0;
         return;
     }
+    /* Alt+←/→ change the section from anywhere, Alt+↑/↓ step through the
+     * tabs, the section and the buttons, in the order Tab follows. */
+    if (type == KEY_CODE_YES && (key == TEXT_ALT_LEFT || key == TEXT_ALT_RIGHT)) {
+        show_section(s, s->section + (key == TEXT_ALT_LEFT ? -1 : 1));
+        if (s->focus == 1 && !has_content(s->section))
+            s->focus = 0;
+        return;
+    }
+    if (type == KEY_CODE_YES && (key == TEXT_ALT_UP || key == TEXT_ALT_DOWN)) {
+        int step = key == TEXT_ALT_UP ? -1 : 1, next = s->focus + step;
+        if (next == 1 && !has_content(s->section))
+            next += step;
+        if (next >= 0 && next <= 3)
+            s->focus = next;
+        return;
+    }
     if (type == KEY_CODE_YES && key == KEY_MOUSE && s->window) {
         MEVENT e;
-        if (ui_mouse_get(&e) != OK || !(e.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)))
+        if (ui_mouse_get(&e) != OK)
             return;
         int y = e.y, x = e.x;
-        if (!wmouse_trafo(s->window, &y, &x, false))
+        bool inside = wmouse_trafo(s->window, &y, &x, false);
+        /* The wheel over the section moves through it as ↑ and ↓ do. */
+        if (inside && (e.bstate & (BUTTON4_PRESSED | BUTTON5_PRESSED)) && has_content(s->section) &&
+            y >= 5 && y < getmaxy(s->window) - 3) {
+            s->focus = 1;
+            /* Stops at the section's end: the wheel never reaches the buttons. */
+            for (int i = 0; i < 3 && s->open && s->focus == 1; ++i)
+                settings_key(s, config, KEY_CODE_YES,
+                             e.bstate & BUTTON4_PRESSED ? KEY_UP : KEY_DOWN);
+            return;
+        }
+        if (!(e.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)) || !inside)
             return;
         if (y == 3) {
-            voice_test(s->voice, false);
-            s->path_copied = false;
-            s->section =
-                tab_strip_hit(&s->tabs, SETTINGS_SECTIONS, s->section, x, getmaxx(s->window));
+            show_section(
+                s, tab_strip_hit(&s->tabs, SETTINGS_SECTIONS, s->section, x, getmaxx(s->window)));
             s->focus = 0;
-            s->about_copied = s->updates_copied = false;
         } else if (s->section == SETTINGS_ACCESSIBILITY && y >= 5 && y < getmaxy(s->window) - 4) {
             access_click(s, y, x);
         } else if (s->section == SETTINGS_SHORTCUTS && y >= 5 && y < getmaxy(s->window) - 3) {
@@ -2316,13 +2383,9 @@ void settings_key(app_settings *s, profile_config *config, int type, uint32_t ke
         return;
     }
     if (s->focus == 0) {
-        if (type == KEY_CODE_YES && (key == KEY_LEFT || key == KEY_RIGHT)) {
-            voice_test(s->voice, false);
-            s->path_copied = false;
-            s->section =
-                (s->section + (key == KEY_LEFT ? SETTINGS_SECTIONS - 1 : 1)) % SETTINGS_SECTIONS;
-            s->about_copied = s->updates_copied = false;
-        } else if (enter || (type == KEY_CODE_YES && key == KEY_DOWN))
+        if (type == KEY_CODE_YES && (key == KEY_LEFT || key == KEY_RIGHT))
+            show_section(s, s->section + (key == KEY_LEFT ? -1 : 1));
+        else if (enter || (type == KEY_CODE_YES && key == KEY_DOWN))
             s->focus = has_content(s->section) ? 1 : 2;
     } else if (s->focus == 1) {
         if (s->section == SETTINGS_PROFILE) {

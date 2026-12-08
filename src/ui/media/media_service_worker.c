@@ -154,14 +154,17 @@ static GVariant *execute(unsigned op, GVariant *payload)
             emoji_image_encode_request(text, &request, &image))
             result = media_wire_image(&image);
     } else if (op == MEDIA_RPC_VIDEO_OPEN) {
-        if (!g_variant_is_of_type(payload, G_VARIANT_TYPE_STRING))
+        if (!g_variant_is_of_type(payload, G_VARIANT_TYPE("(sb)")))
             goto done;
+        const char *path;
+        gboolean hardware;
+        g_variant_get(payload, "(&sb)", &path, &hardware);
         video = media_video_backend();
         if (!video)
             failure = "video-module";
         release_player();
         if (video)
-            player = video->open(g_variant_get_string(payload, NULL));
+            player = video->open(path, hardware);
         if (player)
             result = g_variant_new_uint64(player_id = current_job->id);
     } else if (op >= MEDIA_RPC_VIDEO_CLOSE && op <= MEDIA_RPC_VIDEO_FRAME) {

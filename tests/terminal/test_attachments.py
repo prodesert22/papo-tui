@@ -5,6 +5,7 @@ from test_context import main as test_main
 import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from wcwidth import wcswidth
 from history_mock import HistoryMock
@@ -44,6 +45,48 @@ class Attachments(unittest.TestCase):
             finally:
                 self.assertTrue(terminal.close())
 
+    def test_the_path_field_shows_the_terminal_cursor(self):
+        with HistoryMock(count=0) as server:
+            terminal = self.open(server)
+            try:
+                terminal.send("\x0f")
+                self.wait(terminal, "Anexar arquivos")
+                terminal.send("\x03/tmp/abc")
+                self.wait(terminal, "/tmp/abc")
+                row = next(
+                    i for i, line in enumerate(terminal.screen.display) if "/tmp/abc" in line
+                )
+                column = terminal.screen.display[row].index("/tmp/abc") + len("/tmp/abc")
+                # The field has the focus when the picker opens: the caret follows the text.
+                self.assertEqual(terminal.wait_cursor(row, column), (row, column))
+                self.assertFalse(terminal.screen.cursor.hidden)
+            finally:
+                self.assertTrue(terminal.close())
+
+    def test_the_arrows_move_between_the_path_the_list_and_the_buttons(self):
+        with tempfile.TemporaryDirectory() as folder, HistoryMock(count=0) as server:
+            Path(folder, "a.txt").write_text("a")
+            Path(folder, "b.txt").write_text("b")
+            terminal = self.open(server)
+            try:
+                terminal.send("\x0f")
+                self.wait(terminal, "Anexar arquivos")
+                # Enter on a folder opens it with the focus on its list.
+                terminal.send("\x03" + folder + "\n")
+                self.wait(terminal, "b.txt")
+                # ↑ on the first entry goes back up to the path, ↓ down to the list.
+                terminal.send("\x1bOA" * 8)
+                terminal.read(0.3)
+                terminal.send("\x1bOB\x1bOF ")
+                self.wait(terminal, "[x] b.txt")
+                self.assertIn("[ ] a.txt", self.screen(terminal))
+                # ↓ past the last entry reaches the buttons, → the one that attaches.
+                terminal.send("\x1bOB\x1bOC\n")
+                self.wait(terminal, "b.txt 🗙]")
+                self.assertNotIn("a.txt 🗙]", self.screen(terminal))
+            finally:
+                self.assertTrue(terminal.close())
+
     def test_tab_visual_order_removal_confirmation_and_resize(self):
         with tempfile.TemporaryDirectory() as folder, HistoryMock(count=0) as server:
             first, second = Path(folder, "one.txt"), Path(folder, "two.txt")
@@ -74,6 +117,54 @@ class Attachments(unittest.TestCase):
                 self.assertEqual(server.message_count, 0)
             finally:
                 self.assertTrue(terminal.close())
+
+    def test_space_or_a_click_marks_spoilers_and_the_send_hides_them(self):
+        with tempfile.TemporaryDirectory() as folder, HistoryMock(count=0) as server:
+            paths = [Path(folder, name) for name in ("a.txt", "b.txt", "SPOILER_c.txt")]
+            for path in paths:
+                path.write_text(path.name)
+            terminal = self.open(server)
+            try:
+                for path in paths:
+                    self.add_file(terminal, path)
+                # The server marks a SPOILER_ name on its own: it starts marked.
+                self.wait(terminal, "[SPOILER SPOILER_c.txt 🗙]")
+                terminal.send("\x1b[Z")
+                self.wait(terminal, "Foco: Anexos")
+                terminal.send(" ")  # Space marks the selected file, the first one.
+                self.wait(terminal, "[SPOILER a.txt 🗙]")
+                terminal.send(" ")  # And unmarks it.
+                self.wait(terminal, "[a.txt 🗙]")
+                self.click(terminal, "b.txt")  # A click on the name marks it too.
+                self.wait(terminal, "[SPOILER b.txt 🗙]")
+                terminal.send("\x1bOC ")  # The SPOILER_ file cannot be unmarked.
+                self.wait(terminal, "Nomes SPOILER_ são spoiler.")
+                self.assertIn("[SPOILER SPOILER_c.txt 🗙]", self.screen(terminal))
+                terminal.send("\x1bOD\x1bOD ")
+                self.wait(terminal, "[SPOILER a.txt 🗙]")
+                terminal.send("\t")
+                self.wait(terminal, "Foco: Mensagem")
+                terminal.send("\n")
+                self.wait(terminal, "Mensagem confirmada")
+                request = next(r for r in server.requests if r[1].endswith("/messages"))
+                self.assertEqual(request[3]["spoiler_attachments"], "[0,1,2]")
+                self.assertEqual(
+                    [part["name"] for part in server.uploads[0]], [p.name for p in paths]
+                )
+                # The sender's own message hides them as well, without their names.
+                terminal.resize(40, 100)
+                self.settled(terminal, lambda: self.screen(terminal).count("[ Mostrar ]") == 3)
+                for path in paths:
+                    self.assertNotIn(path.name, self.screen(terminal))
+                self.assertNotIn("SPOILER a.txt", self.screen(terminal))
+            finally:
+                self.assertTrue(terminal.close())
+
+    def settled(self, terminal, predicate, seconds=8):
+        deadline = time.monotonic() + seconds
+        while not predicate() and time.monotonic() < deadline:
+            terminal.read(0.03)
+        self.assertTrue(predicate(), self.screen(terminal))
 
     def test_attachment_block_stays_between_history_and_editor(self):
         with tempfile.TemporaryDirectory() as folder, HistoryMock(count=4) as server:

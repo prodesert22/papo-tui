@@ -1,5 +1,7 @@
+#include "app/test_sync.h"
 #include "config/keymap.h"
 #include "model/conversation/private.h"
+#include "model/text/spoiler.h"
 #include "model/text/translation.h"
 
 bool history_uuid(const char *value)
@@ -36,11 +38,163 @@ static void cost_free(gpointer p)
     free(cost);
 }
 
+bool history_attachment_spoiler(const json_t *attachment)
+{
+    return json_is_true(json_object_get(attachment, "spoiler")) ||
+           attachment_spoiler_name(history_internal_str(attachment, "original_file_name"));
+}
+
+bool history_spoiler_hidden(const json_t *attachment)
+{
+    return history_attachment_spoiler(attachment) &&
+           !json_is_true(json_object_get(attachment, "_papo_revealed"));
+}
+
+bool history_spoiler_shown(const json_t *attachment)
+{
+    return history_attachment_spoiler(attachment) &&
+           json_is_true(json_object_get(attachment, "_papo_revealed"));
+}
+
+bool history_text_spoilers(const json_t *message)
+{
+    return spoiler_present(history_internal_str(message, "content"));
+}
+
+bool history_text_hidden(const json_t *message)
+{
+    return !json_is_true(json_object_get(message, "_papo_text_revealed")) &&
+           history_text_spoilers(message);
+}
+
+/* Keys of the revealed set: an attachment's UUID, or "text:" and the UUID of
+ * the message whose text was shown. */
+static void text_key(const json_t *message, char key[48])
+{
+    const char *id = history_internal_str(message, "id");
+    snprintf(key, 48, "text:%s", id && history_uuid(id) ? id : "");
+}
+
+/* A message that arrives again, from a page or an event, keeps the spoilers
+ * the reader showed in this visit of the conversation. */
+static void stamp_revealed(history *h, json_t *m)
+{
+    if (!h->revealed || !g_hash_table_size(h->revealed))
+        return;
+    char key[48];
+    text_key(m, key);
+    if (g_hash_table_contains(h->revealed, key))
+        json_object_set_new(m, "_papo_text_revealed", json_true());
+    size_t i;
+    json_t *attachment;
+    json_array_foreach(json_object_get(m, "attachments"), i, attachment)
+    {
+        const char *id = history_internal_str(attachment, "id");
+        if (id && history_spoiler_hidden(attachment) && g_hash_table_contains(h->revealed, id))
+            json_object_set_new(attachment, "_papo_revealed", json_true());
+    }
+}
+
+static void remember_revealed(history *h, const char *key)
+{
+    if (!h->revealed)
+        h->revealed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    if (!h->revealed || !key || !history_uuid(strncmp(key, "text:", 5) ? key : key + 5) ||
+        g_hash_table_contains(h->revealed, key))
+        return;
+    if (g_hash_table_size(h->revealed) >= HISTORY_REVEALED_LIMIT)
+        g_hash_table_remove(h->revealed, g_queue_pop_head(&h->revealed_order));
+    char *copy = g_strdup(key);
+    g_hash_table_add(h->revealed, copy);
+    g_queue_push_tail(&h->revealed_order, copy);
+}
+
+static void forget_key(history *h, const char *key)
+{
+    gpointer stored;
+    if (h->revealed && key && g_hash_table_lookup_extended(h->revealed, key, &stored, NULL)) {
+        g_queue_remove(&h->revealed_order, stored);
+        g_hash_table_remove(h->revealed, key);
+    }
+}
+
+/* Hides again what the reader showed of one message; true when it changed. */
+static bool unstamp(history *h, json_t *m)
+{
+    char key[48];
+    text_key(m, key);
+    forget_key(h, key);
+    bool changed = !json_object_del(m, "_papo_text_revealed");
+    size_t i;
+    json_t *attachment;
+    json_array_foreach(json_object_get(m, "attachments"), i, attachment)
+    {
+        forget_key(h, history_internal_str(attachment, "id"));
+        changed |= !json_object_del(attachment, "_papo_revealed");
+    }
+    return changed;
+}
+
+/* Leaving a conversation hides every spoiler shown in it, also in the window
+ * kept for its return. */
+static void hide_revealed(history *h)
+{
+    size_t i;
+    json_t *m;
+    json_array_foreach(h->messages, i, m) if (unstamp(h, m))
+        history_internal_measure_message(h, m, true);
+    g_queue_clear(&h->revealed_order);
+    if (h->revealed)
+        g_hash_table_remove_all(h->revealed);
+    ++h->messages_revision;
+}
+
+bool history_reveal_spoilers(history *h, const char *message, size_t which)
+{
+    if (!h)
+        return false;
+    json_t *m = history_find_message(h, message);
+    bool revealed = false;
+    if ((which == HISTORY_SPOILERS || which == HISTORY_SPOILER_TEXT) && json_is_object(m) &&
+        history_text_hidden(m)) {
+        char key[48];
+        text_key(m, key);
+        remember_revealed(h, key);
+        revealed |= !json_object_set_new(m, "_papo_text_revealed", json_true());
+    }
+    size_t i;
+    json_t *attachment;
+    json_array_foreach(json_object_get(m, "attachments"), i, attachment)
+    {
+        if ((which != HISTORY_SPOILERS && i != which) || !history_spoiler_hidden(attachment))
+            continue;
+        /* Shown now even if it cannot be remembered for a later reload. */
+        remember_revealed(h, history_internal_str(attachment, "id"));
+        revealed |= !json_object_set_new(attachment, "_papo_revealed", json_true());
+    }
+    if (revealed) {
+        history_internal_measure_message(h, m, true);
+        ++h->messages_revision;
+    }
+    return revealed;
+}
+
+bool history_hide_spoilers(history *h, const char *message)
+{
+    json_t *m = h ? history_find_message(h, message) : NULL;
+    if (!json_is_object(m) || !unstamp(h, m))
+        return false;
+    history_internal_measure_message(h, m, true);
+    ++h->messages_revision;
+    return true;
+}
+
 message_cost *history_internal_measure_message(history *h, json_t *m, bool changed)
 {
     message_cost *cost = g_hash_table_lookup(h->costs, m);
     if (cost && !changed)
         return cost;
+    stamp_revealed(h, m);
     size_t bytes = json_dumpb(m, NULL, 0, JSON_COMPACT);
     if (!bytes)
         return NULL;
@@ -315,6 +469,18 @@ bool history_restored_reading(const history *h, history_reading *reading)
     return true;
 }
 
+/* The test executable waits for a read of the newest message the screen showed: the next pass
+ * sends it, unless the two seconds between reads hold it back, which is scheduled work, the
+ * account's own request has not ended, which counts by itself, or there is no session left to
+ * send it with. */
+static unsigned sync_read(const void *object)
+{
+    const history *h = object;
+    uint64_t now = 0;
+    return *h->read_visible && auth_has_session(h->auth) && !auth_busy(h->auth) &&
+           net_now_ms(&now) && now >= h->read_after;
+}
+
 history *history_create(auth_client *auth)
 {
     history *h = calloc(1, sizeof(*h));
@@ -344,6 +510,7 @@ history *history_create(auth_client *auth)
     }
     h->epoch = auth_ws_epoch(auth);
     history_internal_status(h, _("Carregando canais…"));
+    test_sync_watch(h, NULL, sync_read);
     return h;
 }
 
@@ -359,6 +526,7 @@ void history_destroy(history *h)
 {
     if (!h)
         return;
+    test_sync_forget(h);
     voice_destroy(h->voice);
     save_reads(h);
     history_internal_members_destroy(h);
@@ -374,6 +542,7 @@ void history_destroy(history *h)
     json_decref(h->channels);
     json_decref(h->read_messages);
     json_decref(h->sent_reads);
+    json_decref(h->mark_reads);
     json_decref(h->users);
     json_decref(h->directory);
     json_decref(h->listed);
@@ -383,6 +552,9 @@ void history_destroy(history *h)
     json_decref(h->queried);
     json_decref(h->summary_ids);
     g_hash_table_destroy(h->costs);
+    g_queue_clear(&h->revealed_order);
+    if (h->revealed)
+        g_hash_table_destroy(h->revealed);
     history_internal_actions_destroy(h);
     free(h);
 }
@@ -409,6 +581,7 @@ void history_active(history *h, bool active)
         return;
     h->active = active;
     if (!active) {
+        hide_revealed(h);
         /* Before cancelling: a window still loading is not kept. */
         stash_current(h);
         if (h->pending != NONE && h->pending != INBOX && !history_internal_actions_mutating(h) &&
@@ -732,6 +905,7 @@ static bool select_channel(history *h, size_t index, bool cached)
     if (!h->active)
         return false;
     const char *id = history_internal_str(c, "id");
+    hide_revealed(h);
     /* Before cancelling: a window still loading is not kept. */
     if (cached)
         stash_current(h);
@@ -807,16 +981,6 @@ bool history_retry(history *h)
     return inplace;
 }
 
-static int channel_compare(const void *a, const void *b)
-{
-    json_t *ca = *(json_t *const *)a, *cb = *(json_t *const *)b;
-    json_int_t pa = json_integer_value(json_object_get(ca, "position"));
-    json_int_t pb = json_integer_value(json_object_get(cb, "position"));
-    return pa < pb   ? -1
-           : pa > pb ? 1
-                     : strcmp(history_internal_str(ca, "id"), history_internal_str(cb, "id"));
-}
-
 bool history_internal_channels_response(history *h, json_t *body)
 {
     char selected_id[37] = "";
@@ -827,6 +991,10 @@ bool history_internal_channels_response(history *h, json_t *body)
     size_t count = json_array_size(array);
     if (!json_is_array(array) || count > HISTORY_CHANNEL_LIMIT)
         return false;
+    /* A list read behind the scenes, with no conversation open before or after,
+     * leaves the line as it is: it may be saying that the open one was removed. */
+    bool silent = h->quiet_channels && !*selected_id && h->channels &&
+                  !json_array_size(h->channels) == !count;
     json_t *sorted[HISTORY_CHANNEL_LIMIT];
     for (size_t i = 0; i < count; ++i) {
         json_t *c = sorted[i] = json_array_get(array, i);
@@ -843,7 +1011,7 @@ bool history_internal_channels_response(history *h, json_t *body)
             if (!strcmp(history_internal_str(sorted[j], "id"), history_internal_str(c, "id")))
                 return false;
     }
-    qsort(sorted, count, sizeof(*sorted), channel_compare);
+    channel_order((const json_t **)sorted, count);
     json_t *next = json_array();
     if (!next)
         return false;
@@ -861,7 +1029,7 @@ bool history_internal_channels_response(history *h, json_t *body)
     history_internal_capture_opening(h);
     if (*selected_id && h->selected == SIZE_MAX)
         clear_messages(h);
-    if ((!h->messages || h->selected == SIZE_MAX) && h->failed != MESSAGES) {
+    if (!silent && (!h->messages || h->selected == SIZE_MAX) && h->failed != MESSAGES) {
         history_internal_status(h, count ? _("Escolha um canal para ler.")
                                          : _("Nenhum canal disponível."));
         if (count)
@@ -910,8 +1078,10 @@ static bool sync_permissions(history *h)
                     ok = false;
             }
             json_t *body = json_pack("{s:O}", "channels", array ? array : json_null());
+            h->quiet_channels = true;
             if (ok && body && history_internal_channels_response(h, body))
                 h->want_channels = false;
+            h->quiet_channels = false;
             json_decref(body);
             json_decref(array);
         }
@@ -1081,7 +1251,9 @@ static int process_response(history *h, uint64_t maintenance_now)
         }
         if (kind == AUTHORS) {
             if (ok) {
-                if (h->failed == NONE || h->failed == AUTHORS)
+                /* The names end the loading notice, not the notice of a jump that failed
+                 * meanwhile: that one stays until the retry. */
+                if ((h->failed == NONE || h->failed == AUTHORS) && !history_internal_jump_notice(h))
                     history_internal_notice(h, HISTORY_NOTICE_READ, "");
                 size_t i;
                 json_t *id;
@@ -1166,12 +1338,16 @@ bool history_poll(history *h)
         h->notification_queued = false;
         h->notification_channel[0] = h->notification_mode[0] = 0;
         h->context = auth_context_generation(h->auth);
+        hide_revealed(h); /* Another account, or a new session. */
         chat_assets_destroy(h->assets);
         h->assets = chat_assets_create();
         inbox_reset(h->inbox);
         h->activity_sent = 0;
         json_object_clear(h->read_messages);
         json_object_clear(h->sent_reads);
+        json_array_clear(h->mark_reads); /* Asked for by another account. */
+        h->read_manual = false;
+        h->mark_failed = 0;
         json_object_clear(h->users);
         json_array_clear(h->directory);
         json_object_clear(h->listed);
@@ -1308,6 +1484,8 @@ bool history_poll(history *h)
         }
         if (history_internal_channel_settings_dispatch(h))
             return true;
+        if (history_internal_mark_dispatch(h))
+            return true;
         if (history_internal_read_dispatch(h))
             return true;
         if (history_internal_profile_dispatch(h))
@@ -1352,7 +1530,7 @@ bool history_poll(history *h)
                            : false;
         if (started && kind == AUTHORS && !auth_busy(h->auth)) {
             h->want_authors = false;
-            if (h->failed == NONE || h->failed == AUTHORS)
+            if ((h->failed == NONE || h->failed == AUTHORS) && !history_internal_jump_notice(h))
                 history_internal_notice(h, HISTORY_NOTICE_READ, "");
             json_decref(h->summary_ids);
             h->summary_ids = NULL;

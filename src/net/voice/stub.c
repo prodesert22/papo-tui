@@ -6,6 +6,7 @@
 #include "net/voice/client.h"
 #include <jansson.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 struct voice_client {
@@ -123,6 +124,155 @@ int voice_muted(const voice_client *voice, const char *channel, const char *user
     (void)channel;
     (void)user;
     return -1;
+}
+
+int voice_screen_sharing(const voice_client *voice, const char *channel, const char *user)
+{
+    (void)voice;
+    (void)channel;
+    (void)user;
+    return -1;
+}
+
+int voice_screen_audio(const voice_client *voice, const char *channel, const char *user)
+{
+    (void)voice;
+    (void)channel;
+    (void)user;
+    return -1;
+}
+
+bool voice_screen_audio_supported(const voice_client *voice)
+{
+    (void)voice;
+    return false;
+}
+
+bool voice_screens_viewable(const voice_client *voice)
+{
+    (void)voice;
+    return false;
+}
+
+const char *voice_video_codec(const voice_client *voice)
+{
+    (void)voice;
+    return "";
+}
+
+bool voice_watch(voice_client *voice, const char *publisher, bool live)
+{
+    (void)voice;
+    (void)publisher;
+    (void)live;
+    return false;
+}
+
+void voice_watch_stop(voice_client *voice)
+{
+    (void)voice;
+}
+
+const char *voice_share_blocked(const voice_client *voice)
+{
+    (void)voice;
+    return "";
+}
+
+bool voice_share_start(voice_client *voice, const voice_share_request *request)
+{
+    (void)voice;
+    (void)request;
+    return false;
+}
+
+bool voice_share_audio(const voice_client *voice)
+{
+    (void)voice;
+    return false;
+}
+
+bool voice_share_captures(const voice_client *voice, voice_share_kind kind)
+{
+    (void)voice;
+    (void)kind;
+    return false;
+}
+
+void voice_share_stop(voice_client *voice)
+{
+    (void)voice;
+}
+
+voice_share_state voice_share_status(const voice_client *voice)
+{
+    (void)voice;
+    return VOICE_SHARE_IDLE;
+}
+
+const char *voice_share_notice(const voice_client *voice)
+{
+    (void)voice;
+    return "";
+}
+
+voice_frame *voice_share_take_preview(voice_client *voice)
+{
+    (void)voice;
+    return NULL;
+}
+
+void voice_listen_screen(voice_client *voice, const char *publisher)
+{
+    (void)voice;
+    (void)publisher;
+}
+
+const char *voice_listen_publisher(const voice_client *voice)
+{
+    (void)voice;
+    return "";
+}
+
+void voice_screen_audio_toggle(void)
+{
+}
+
+bool voice_screen_audio_enabled(void)
+{
+    return true;
+}
+
+voice_watch_state voice_watch_status(const voice_client *voice)
+{
+    (void)voice;
+    return VOICE_WATCH_IDLE;
+}
+
+const char *voice_watch_publisher(const voice_client *voice)
+{
+    (void)voice;
+    return "";
+}
+
+void voice_watch_size(voice_client *voice, int width, int height)
+{
+    (void)voice;
+    (void)width;
+    (void)height;
+}
+
+voice_frame *voice_watch_take(voice_client *voice)
+{
+    (void)voice;
+    return NULL;
+}
+
+void voice_frame_free(voice_frame *frame)
+{
+    if (frame)
+        free(frame->rgb);
+    free(frame);
 }
 
 voice_client *voice_active(void)

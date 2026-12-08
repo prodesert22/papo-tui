@@ -8,6 +8,7 @@ import time
 import unittest
 from urllib.parse import urlsplit, parse_qs
 from history_mock import CHANNEL, OTHER, STAMP, uuid, assert_history_reads
+from r8_mock import R8Mock, DM, AUTHOR
 from realtime_mock import RealtimeMock
 from terminal_support import Terminal, BINARY
 
@@ -299,7 +300,7 @@ class Mentions(unittest.TestCase):
                     and urlsplit(path).path.endswith("/users")
                     and "last_id=" in path
                 ):
-                    time.sleep(0.4)
+                    s.withhold(0.4)
                 return route(method, path, body)
 
             s.api_handler = delayed_page
@@ -650,6 +651,58 @@ class Mentions(unittest.TestCase):
                 self.wait(t, "@Álice")
                 self.assertNotIn("Outro nome", "\n".join(t.screen.display))
                 self.assertFalse(first.sent_messages or second.sent_messages)
+            finally:
+                self.assertTrue(t.close())
+
+    def test_dm_offers_only_its_two_people_without_reading_the_directory(self):
+        class DirectMentions(R8Mock):
+            def route(self, method, path, body):
+                if method == "GET" and urlsplit(path).path.endswith("/users"):
+                    return 200, dict(
+                        users=[
+                            dict(id=uuid(1), username="josé", created_at=STAMP),
+                            dict(id=AUTHOR, username="bob", nickname="Bia", created_at=STAMP),
+                            dict(id=uuid(1000), username="alice", created_at=STAMP),
+                        ],
+                        has_more=False,
+                    )
+                return super().route(method, path, body)
+
+        with DirectMentions(count=1) as s:
+            t = Terminal()
+            try:
+                t.send(s.url + "\tjosé\tSynthetic!123\n")
+                self.wait(t, "[Canais]")
+                t.click(2, 13)
+                self.wait(t, "Bia")
+                t.send("\x1bOB\n")
+                self.wait(t, "Mensagem direta")
+                directory = sum(
+                    r[0] == "GET" and urlsplit(r[1]).path.endswith("/users") for r in s.requests
+                )
+                t.send("@")
+                self.wait(t, "Menções")
+                self.wait(t, "Bia · @bob")
+                self.wait(t, "@josé")
+                self.assertNotIn("@alice", "\n".join(t.screen.display))
+                t.send("ali")
+                self.wait(t, "Nenhum usuário encontrado.")
+                self.assertNotIn("Carregando", "\n".join(t.screen.display))
+                t.send("\x03@jo\t")
+                self.wait(t, "@josé")
+                self.assertNotIn("Menções", "\n".join(t.screen.display))
+                t.send("\n")
+                end = time.monotonic() + 8
+                while not s.sent_messages and time.monotonic() < end:
+                    t.read(0.03)
+                self.assertEqual(s.sent_messages[-1]["content"], f"@mention(<@{uuid(1)}>) ")
+                self.assertEqual(s.sent_messages[-1]["channel_id"], DM)
+                self.assertEqual(
+                    sum(
+                        r[0] == "GET" and urlsplit(r[1]).path.endswith("/users") for r in s.requests
+                    ),
+                    directory,
+                )
             finally:
                 self.assertTrue(t.close())
 

@@ -1,4 +1,7 @@
+#include "model/text/markdown.h"
+#include "model/text/spoiler.h"
 #include "model/text/translation.h"
+#include "platform/browser.h"
 #include "ui/input/shortcuts.h"
 #include "ui/screens/conversation/private.h"
 
@@ -9,9 +12,12 @@ enum {
     ADD_REACTION,
     REPLY,
     ORIGINAL,
+    SHOW_SPOILER,
+    HIDE_SPOILER,
     DOWNLOAD_ATTACHMENT,
     PIN_MESSAGE,
     VIEW_PROFILE,
+    OPEN_LINK,
     COPY_TEXT,
     EDIT_MESSAGE,
     DELETE_MESSAGE
@@ -21,6 +27,17 @@ static int action_group(int action)
     return action <= ADD_REACTION ? 0 : action <= ORIGINAL ? 1 : action <= COPY_TEXT ? 2 : 3;
 }
 static bool action_allowed(view *ui, int action, const json_t *message);
+/* Spoilers of a message still hidden, or shown: each attachment, and its text. */
+static size_t spoiler_count(const json_t *message, bool shown)
+{
+    size_t count = 0, index;
+    json_t *attachment;
+    json_array_foreach(json_object_get(message, "attachments"), index, attachment) count +=
+        shown ? history_spoiler_shown(attachment) : history_spoiler_hidden(attachment);
+    if (history_text_spoilers(message))
+        count += history_text_hidden(message) != shown;
+    return count;
+}
 static int menu_actions(view *ui, int items[MESSAGE_ACTIONS]);
 
 const char *conversation_reply_target(view *ui)
@@ -34,12 +51,20 @@ void conversation_reply_label(view *ui, const char *id, int width, char *label, 
     json_t *m = history_find_message(ui->model, id);
     char raw[35000];
     if (json_is_object(m)) {
-        const char *content = conversation_str(m, "content");
-        if (!*content) {
+        /* Spoilers never show in a reply: neither the text they hide nor the
+         * name of a file marked as one. */
+        char *content = spoiler_hide(conversation_str(m, "content"));
+        if (content && !*content) {
             json_t *attachment = json_array_get(json_object_get(m, "attachments"), 0);
-            content = attachment ? conversation_str(attachment, "original_file_name") : "[embed]";
+            g_free(content);
+            content = g_strdup(!attachment ? "[embed]"
+                               : history_attachment_spoiler(attachment)
+                                   ? _("[Spoiler]")
+                                   : conversation_str(attachment, "original_file_name"));
         }
-        snprintf(raw, sizeof(raw), "%s: %s", history_message_author(ui->model, m), content);
+        snprintf(raw, sizeof(raw), "%s: %s", history_message_author(ui->model, m),
+                 content ? content : "");
+        g_free(content);
     } else
         snprintf(raw, sizeof(raw), "%s",
                  json_is_false(m) ? _("mensagem não disponível")
@@ -87,13 +112,32 @@ void conversation_interactions_close(view *ui)
         delwin(ui->context_window);
         ui->context_window = NULL;
     }
-    if (ui->context_open && !*ui->dm_context_id && !*ui->channel_context_id && !ui->server_context)
+    if (ui->context_open && !*ui->dm_context_id && !*ui->channel_context_id &&
+        !ui->server_context && !ui->pending_context)
         history_discovery_close(ui->model);
     ui->context_open = ui->context_keyboard = ui->reactors_open = ui->delete_confirm = false;
     ui->server_context = false;
+    ui->pending_context = 0;
     ui->dm_context_id[0] = ui->channel_context_id[0] = 0;
     ui->channel_menu = 0;
+    ui->menu_mark_read = false;
     history_reactors_close(ui->model);
+}
+/* Marcar como lido on a conversation, or on every conversation of the server
+ * of tab for a NULL channel; the menu closes first. */
+static void mark_read(view *ui, size_t tab, const char *channel)
+{
+    char id[37] = "";
+    if (channel)
+        snprintf(id, sizeof(id), "%s", channel);
+    conversation_interactions_close(ui);
+    if (tab >= ui->connections->count)
+        return;
+    const instance_connection *connection = &ui->connections->items[tab];
+    if (auth_server_unreachable(connection->auth))
+        ui->feedback = _("Servidor offline. Marque como lido quando ele voltar.");
+    else if (!history_mark_read(connection->model, channel ? id : NULL))
+        ui->feedback = _("Nada para marcar como lido.");
 }
 static json_t *dm_channel(view *ui, const char *id)
 {
@@ -109,13 +153,50 @@ void conversation_close_dm(view *ui, const char *id)
 {
     if (!dm_channel(ui, id))
         return;
-    outbox_operation operation;
-    bool busy = outbox_latest(send_editor_outbox(ui->editor), id, &operation) &&
-                (operation.state == OUTBOX_QUEUED || operation.state == OUTBOX_SENDING);
-    if (busy)
+    if (outbox_pending(send_editor_outbox(ui->editor), id))
         ui->feedback = _("Aguarde o envio antes de fechar a DM.");
     else if (!inbox_close_dm(history_inbox(ui->model), id))
         ui->feedback = _("Não foi possível fechar a DM; aguarde ou tente novamente.");
+}
+void conversation_withdraw_send(view *ui, uint64_t id)
+{
+    switch (outbox_withdraw(send_editor_outbox(ui->editor), id)) {
+    case OUTBOX_WITHDRAW_DEQUEUED:
+        ui->feedback = _("Mensagem removida da fila.");
+        break;
+    case OUTBOX_WITHDRAW_CANCELLED:
+        ui->feedback = _("Envio cancelado.");
+        break;
+    case OUTBOX_WITHDRAW_UNCERTAIN:
+        ui->feedback = _("Envio cancelado, mas o servidor pode já ter recebido a mensagem.");
+        break;
+    case OUTBOX_WITHDRAW_DISCARDED:
+        ui->feedback = _("Mensagem descartada.");
+        break;
+    default:
+        ui->feedback = _("Não há envio para cancelar.");
+        break;
+    }
+}
+/* Unconfirmed sends cannot be selected; right-clicking one opens this menu. */
+static void open_pending_context(view *ui, uint64_t id, const MEVENT *event)
+{
+    conversation_interactions_close(ui);
+    outbox_operation operation;
+    if (!outbox_get_operation(send_editor_outbox(ui->editor), id, &operation) ||
+        operation.state == OUTBOX_CONFIRMED)
+        return;
+    ui->pending_context = id;
+    ui->context_open = true;
+    ui->context_keyboard = !event;
+    ui->menu_selected = 0;
+    if (event) {
+        ui->menu_y = event->y;
+        ui->menu_x = event->x;
+    }
+    mention_popup_close(ui->mentions);
+    emoji_picker_dismiss(ui->emojis);
+    ui->dragging = false;
 }
 static void open_dm_context(view *ui, const MEVENT *event)
 {
@@ -124,6 +205,9 @@ static void open_dm_context(view *ui, const MEVENT *event)
         return;
     conversation_interactions_close(ui);
     snprintf(ui->dm_context_id, sizeof(ui->dm_context_id), "%s", conversation_str(channel, "id"));
+    /* Only over what the list shows: a muted conversation shows no news. */
+    ui->menu_mark_read = !inbox_conversation_muted(history_inbox(ui->model), ui->dm_context_id) &&
+                         history_conversation_unread(ui->model, ui->dm_context_id);
     ui->context_open = true;
     ui->context_keyboard = !event;
     ui->menu_selected = 0;
@@ -144,6 +228,8 @@ void conversation_open_server_menu(view *ui, size_t index, bool keyboard)
     conversation_interactions_close(ui);
     ui->context_open = ui->server_context = true;
     ui->server_context_index = ui->tab_cursor = index;
+    /* The same news as the tab's red dot. */
+    ui->menu_mark_read = history_instance_unread(ui->connections->items[index].model);
     ui->context_keyboard = keyboard;
     ui->menu_selected = 0;
     ui->selected_message[0] = 0;
@@ -164,16 +250,53 @@ static json_t *context_channel(view *ui)
     }
     return NULL;
 }
-/* Voice channels list Abrir chat first; the other options follow it. */
-static int channel_menu_first(view *ui)
-{
-    json_t *channel = context_channel(ui);
-    return channel && !strcmp(conversation_str(channel, "type"), "voice") ? 1 : 0;
-}
 /* Configurar canal, last, needs the permission the Canais tab needs. */
 static bool channel_menu_configure(view *ui)
 {
     return server_admin_tab(ui->model, ADMIN_TAB_CHANNELS) == ADMIN_SHOWN;
+}
+enum {
+    CHANNEL_OPEN_CHAT,
+    CHANNEL_MARK_READ,
+    CHANNEL_MUTE,
+    CHANNEL_NOTIFICATIONS,
+    CHANNEL_CONFIGURE,
+    CHANNEL_ITEMS
+};
+/* The channel menu in order: voice channels list Abrir chat first, then
+ * Marcar como lido when the menu opened over news, the mute and notification
+ * options, and Configurar canal last. */
+static int channel_menu_items(view *ui, int items[CHANNEL_ITEMS])
+{
+    json_t *channel = context_channel(ui);
+    int count = 0;
+    if (channel && !strcmp(conversation_str(channel, "type"), "voice"))
+        items[count++] = CHANNEL_OPEN_CHAT;
+    if (ui->menu_mark_read)
+        items[count++] = CHANNEL_MARK_READ;
+    items[count++] = CHANNEL_MUTE;
+    items[count++] = CHANNEL_NOTIFICATIONS;
+    if (channel_menu_configure(ui))
+        items[count++] = CHANNEL_CONFIGURE;
+    return count;
+}
+static int channel_menu_item(view *ui, int index)
+{
+    int items[CHANNEL_ITEMS], count = channel_menu_items(ui, items);
+    return index >= 0 && index < count ? items[index] : -1;
+}
+static int channel_menu_index(view *ui, int item)
+{
+    int items[CHANNEL_ITEMS], count = channel_menu_items(ui, items);
+    for (int i = 0; i < count; ++i)
+        if (items[i] == item)
+            return i;
+    return 0;
+}
+/* The DM menu: Marcar como lido when it opened over news, then Fechar DM. */
+static int dm_menu_count(view *ui)
+{
+    return ui->menu_mark_read ? 2 : 1;
 }
 static void configure_context_channel(view *ui)
 {
@@ -204,6 +327,9 @@ static void open_channel_context(view *ui, const MEVENT *event)
     conversation_interactions_close(ui);
     snprintf(ui->channel_context_id, sizeof(ui->channel_context_id), "%s",
              conversation_str(channel, "id"));
+    ui->menu_mark_read =
+        !inbox_conversation_muted(history_inbox(ui->model), ui->channel_context_id) &&
+        history_conversation_unread(ui->model, ui->channel_context_id);
     ui->context_open = true;
     ui->context_keyboard = !event;
     ui->menu_selected = ui->channel_menu = 0;
@@ -222,17 +348,24 @@ static void channel_menu_activate(view *ui)
         return;
     }
     if (!ui->channel_menu) {
-        int first = channel_menu_first(ui);
-        if (first && !ui->menu_selected) {
+        int item = channel_menu_item(ui, ui->menu_selected);
+        if (item == CHANNEL_OPEN_CHAT) {
             open_context_chat(ui);
             return;
         }
-        ui->menu_selected -= first;
-        if (ui->menu_selected == 2) {
+        if (item == CHANNEL_MARK_READ) {
+            mark_read(ui, ui->active_tab, ui->channel_context_id);
+            return;
+        }
+        if (item == CHANNEL_CONFIGURE) {
             configure_context_channel(ui);
             return;
         }
-        if (!ui->menu_selected && inbox_conversation_muted(box, ui->channel_context_id)) {
+        if (item < 0) {
+            conversation_interactions_close(ui);
+            return;
+        }
+        if (item == CHANNEL_MUTE && inbox_conversation_muted(box, ui->channel_context_id)) {
             if (!inbox_mute_conversation(box, ui->channel_context_id, 0))
                 ui->feedback = _("Não foi possível salvar o silenciamento; arquivo preservado.");
             else
@@ -240,7 +373,7 @@ static void channel_menu_activate(view *ui)
             conversation_interactions_close(ui);
             return;
         }
-        ui->channel_menu = ui->menu_selected ? 2 : 1;
+        ui->channel_menu = item == CHANNEL_NOTIFICATIONS ? 2 : 1;
         ui->menu_selected = 0;
         if (ui->channel_menu == 2) {
             /* Show what other devices saved; the option updates when it arrives. */
@@ -293,6 +426,31 @@ static void select_message(view *ui, size_t index)
     snprintf(ui->selected_message, sizeof(ui->selected_message), "%s", conversation_str(m, "id"));
     ui->selected_media = 0;
 }
+/* Entry index of the selected unconfirmed send, or SIZE_MAX. Its entries
+ * follow the loaded history; their IDs are "pending-<operation>". */
+static size_t pending_entry(view *ui)
+{
+    if (strncmp(ui->selected_message, "pending-", 8))
+        return SIZE_MAX;
+    for (size_t i = history_message_count(ui->model); i < conversation_entry_count(ui); ++i)
+        if (!strcmp(ui->selected_message, conversation_str(conversation_entry(ui, i), "id")))
+            return i;
+    return SIZE_MAX;
+}
+static uint64_t pending_operation(view *ui)
+{
+    return pending_entry(ui) == SIZE_MAX ? 0 : g_ascii_strtoull(ui->selected_message + 8, NULL, 10);
+}
+static void select_entry(view *ui, size_t index)
+{
+    json_t *m = conversation_entry(ui, index);
+    if (!m)
+        return;
+    ui->centered_message[0] = 0;
+    snprintf(ui->selected_message, sizeof(ui->selected_message), "%s", conversation_str(m, "id"));
+    ui->selected_media = 0;
+}
+static void open_pending_context(view *ui, uint64_t id, const MEVENT *event);
 static void reveal(view *ui)
 {
     int ignored;
@@ -334,10 +492,14 @@ void conversation_interactions_sync(view *ui)
         conversation_str(history_channel(ui->model, history_selected(ui->model)), "id");
     uint64_t generation = auth_context_generation(ui->connections->items[ui->active_tab].auth);
     if (strcmp(ui->action_channel, channel) || ui->action_generation != generation) {
-        conversation_interactions_close(ui);
+        /* A server tab's menu is about a server, not this conversation: it stays open
+         * when the history settles on a channel. Its index is still checked below. */
+        if (!ui->server_context)
+            conversation_interactions_close(ui);
         conversation_cancel_edit(ui);
         ui->navigating = ui->reaction_picker = false;
         ui->selection_pending = 0;
+        ui->select_latest = false;
         ui->selected_message[0] = 0;
         ui->centered_message[0] = 0;
         ui->hit_count = 0;
@@ -361,8 +523,14 @@ void conversation_interactions_sync(view *ui)
         conversation_interactions_close(ui);
     if (ui->server_context && ui->server_context_index >= ui->connections->count)
         conversation_interactions_close(ui);
+    outbox_operation pending;
+    if (ui->pending_context &&
+        (!outbox_get_operation(send_editor_outbox(ui->editor), ui->pending_context, &pending) ||
+         pending.state == OUTBOX_CONFIRMED || strcmp(pending.channel_id, ui->editor_channel)))
+        conversation_interactions_close(ui);
     if (ui->context_open && !*ui->dm_context_id && !*ui->channel_context_id &&
-        !ui->server_context && !ui->delete_confirm && !menu_actions(ui, available)) {
+        !ui->server_context && !ui->pending_context && !ui->delete_confirm &&
+        !menu_actions(ui, available)) {
         conversation_interactions_close(ui);
         ui->feedback = K_("Permissões ainda não confirmadas. Aguarde ou use {k1:app.refresh}.");
     }
@@ -380,7 +548,13 @@ void conversation_interactions_sync(view *ui)
     }
     if (ui->reactors_open && history_recovering(ui->model))
         conversation_interactions_close(ui);
-    if (*ui->selected_message && selected_index(ui) == SIZE_MAX) {
+    if (!ui->navigating)
+        ui->select_latest = false;
+    else if (ui->select_latest && !history_loading(ui->model) && conversation_entry_count(ui)) {
+        select_entry(ui, conversation_entry_count(ui) - 1);
+        ui->select_latest = false;
+    }
+    if (*ui->selected_message && selected_index(ui) == SIZE_MAX && pending_entry(ui) == SIZE_MAX) {
         conversation_interactions_close(ui);
         if (history_message_count(ui->model))
             select_message(ui, history_message_count(ui->model) - 1);
@@ -488,11 +662,22 @@ static bool action_allowed(view *ui, int action, const json_t *message)
     permissions *p = auth_permissions(ui->connections->items[ui->active_tab].auth);
     if (action == EDIT_MESSAGE || action == DELETE_MESSAGE)
         return permissions_message(p, message, action == EDIT_MESSAGE) == PERMISSION_ALLOWED;
+    if (action == SHOW_SPOILER || action == HIDE_SPOILER)
+        return spoiler_count(message, action == HIDE_SPOILER) > 0;
     if (action == DOWNLOAD_ATTACHMENT)
         return conversation_download_available(ui, message) &&
                history_permission(ui->model, PERMISSION_READ_CHANNEL) == PERMISSION_ALLOWED;
     if (action == PIN_MESSAGE && permissions_role(p, PERMISSION_PIN_MESSAGE) != PERMISSION_ALLOWED)
         return false;
+    /* Only a message whose text is a single link, so the address that
+     * opens is the one the message shows and nothing else. */
+    if (action == OPEN_LINK) {
+        char *link = markdown_only_link(conversation_str(message, "content"));
+        bool only = link != NULL;
+        g_free(link);
+        if (!only)
+            return false;
+    }
     /* Only messages with text; attachments alone have nothing to copy. */
     if (action == COPY_TEXT && !conversation_message_has_text(message))
         return false;
@@ -532,7 +717,8 @@ static int menu_actions(view *ui, int items[MESSAGE_ACTIONS])
 static bool grouped_menu(const view *ui)
 {
     return ui->context_open && !ui->reactors_open && !ui->delete_confirm &&
-           !*ui->channel_context_id && !*ui->dm_context_id && !ui->server_context;
+           !*ui->channel_context_id && !*ui->dm_context_id && !ui->server_context &&
+           !ui->pending_context;
 }
 static int menu_dividers(view *ui, const int *items, int count)
 {
@@ -546,20 +732,30 @@ static int menu_item_row(view *ui, const int *items, int i)
 {
     return 1 + i + menu_dividers(ui, items, i + 1);
 }
-/* The active server's menu also opens its settings; Remover servidor stays last. */
-static int server_menu_count(view *ui)
+enum { SERVER_SETTINGS, SERVER_MARK_READ, SERVER_REMOVE, SERVER_ITEMS };
+/* The active server's menu opens its settings first; Marcar como lido follows
+ * when the menu opened over the tab's news, so the menu key and Enter still
+ * open the settings instead of reading the whole server; Remover servidor
+ * stays last. */
+static int server_menu_items(view *ui, int items[SERVER_ITEMS])
 {
-    return ui->server_context_index == ui->active_tab ? 2 : 1;
+    int count = 0;
+    if (ui->server_context_index == ui->active_tab)
+        items[count++] = SERVER_SETTINGS;
+    if (ui->menu_mark_read)
+        items[count++] = SERVER_MARK_READ;
+    items[count++] = SERVER_REMOVE;
+    return count;
 }
 static int menu_count(view *ui)
 {
     int items[MESSAGE_ACTIONS];
-    return *ui->channel_context_id ? ui->channel_menu == 1 ? 7
-                                     : ui->channel_menu == 2
-                                         ? 4
-                                         : 2 + channel_menu_first(ui) + channel_menu_configure(ui)
-           : ui->server_context    ? server_menu_count(ui)
-           : *ui->dm_context_id    ? 1
+    return *ui->channel_context_id ? ui->channel_menu == 1   ? 7
+                                     : ui->channel_menu == 2 ? 4
+                                                             : channel_menu_items(ui, items)
+           : ui->server_context    ? server_menu_items(ui, items)
+           : *ui->dm_context_id    ? dm_menu_count(ui)
+           : ui->pending_context   ? 1
            : ui->delete_confirm    ? 2
                                    : menu_actions(ui, items);
 }
@@ -603,15 +799,30 @@ static void message_action(view *ui, int action)
         }
     } else if (action == ORIGINAL && *original)
         history_jump(ui->model, original);
+    else if (action == SHOW_SPOILER)
+        history_reveal_spoilers(ui->model, ui->selected_message, HISTORY_SPOILERS);
+    else if (action == HIDE_SPOILER)
+        history_hide_spoilers(ui->model, ui->selected_message);
     else if (action == DOWNLOAD_ATTACHMENT)
         conversation_download_menu(ui, ui->selected_message);
     else if (action == VIEW_PROFILE)
         conversation_members_profile(ui, author);
-    else if (action == COPY_TEXT && !conversation_copy_message(ui, m))
+    else if (action == OPEN_LINK) {
+        char *link = markdown_only_link(conversation_str(m, "content"));
+        ui->feedback = link && browser_open(link) ? _("Link aberto no navegador.")
+                                                  : _("Falha ao abrir o navegador.");
+        g_free(link);
+    } else if (action == COPY_TEXT && !conversation_copy_message(ui, m))
         ui->feedback = _("Não foi possível copiar o texto.");
 }
 static void menu_activate(view *ui)
 {
+    if (ui->pending_context) {
+        uint64_t id = ui->pending_context;
+        conversation_interactions_close(ui);
+        conversation_withdraw_send(ui, id);
+        return;
+    }
     if (*ui->channel_context_id) {
         channel_menu_activate(ui);
         return;
@@ -619,17 +830,27 @@ static void menu_activate(view *ui)
     if (*ui->dm_context_id) {
         char id[37];
         snprintf(id, sizeof(id), "%s", ui->dm_context_id);
+        if (ui->menu_mark_read && ui->menu_selected == 0) {
+            mark_read(ui, ui->active_tab, id);
+            return;
+        }
         conversation_interactions_close(ui);
         conversation_close_dm(ui, id);
         return;
     }
     if (ui->server_context) {
         size_t index = ui->server_context_index;
-        bool settings = server_menu_count(ui) == 2 && ui->menu_selected == 0;
+        int items[SERVER_ITEMS], count = server_menu_items(ui, items);
+        int item = ui->menu_selected >= 0 && ui->menu_selected < count ? items[ui->menu_selected]
+                                                                       : SERVER_ITEMS;
+        if (item == SERVER_MARK_READ) {
+            mark_read(ui, index, NULL);
+            return;
+        }
         conversation_interactions_close(ui);
-        if (settings)
+        if (item == SERVER_SETTINGS)
             conversation_open_server_settings(ui);
-        else
+        else if (item == SERVER_REMOVE)
             conversation_confirm_remove(ui, index);
         return;
     }
@@ -686,8 +907,9 @@ bool conversation_interactions_key(view *ui, int type, uint32_t key)
             return false;
         if (*ui->channel_context_id && ui->channel_menu &&
             ((type == OK && key == 27) || (type == KEY_CODE_YES && key == KEY_LEFT))) {
-            ui->menu_selected = (ui->channel_menu == 2 ? 1 : 0) + channel_menu_first(ui);
+            int item = ui->channel_menu == 2 ? CHANNEL_NOTIFICATIONS : CHANNEL_MUTE;
             ui->channel_menu = 0;
+            ui->menu_selected = channel_menu_index(ui, item);
             return true;
         }
         if ((type == OK && key == 27) ||
@@ -701,7 +923,7 @@ bool conversation_interactions_key(view *ui, int type, uint32_t key)
                     history_reload_channels(ui->model);
                 else if (*ui->dm_context_id)
                     inbox_refresh(history_inbox(ui->model));
-                else if (!ui->server_context)
+                else if (!ui->server_context && !ui->pending_context)
                     history_pins_refresh(ui->model);
             }
             if (type == KEY_CODE_YES && key == KEY_UP && ui->menu_selected)
@@ -757,13 +979,14 @@ bool conversation_interactions_key(view *ui, int type, uint32_t key)
             conversation_set_focus(ui, HISTORY_PANEL);
             ui->navigating = true;
             for (size_t i = ui->hit_count; i > 0; --i)
-                if (ui->hits[i - 1].kind == MESSAGE_HIT) {
+                if (ui->hits[i - 1].kind == MESSAGE_HIT || ui->hits[i - 1].kind == PENDING_HIT) {
                     snprintf(ui->selected_message, sizeof(ui->selected_message), "%s",
                              ui->hits[i - 1].id);
                     break;
                 }
-            if (selected_index(ui) == SIZE_MAX && history_message_count(ui->model))
-                select_message(ui, history_message_count(ui->model) - 1);
+            if (selected_index(ui) == SIZE_MAX && pending_entry(ui) == SIZE_MAX &&
+                conversation_entry_count(ui))
+                select_entry(ui, conversation_entry_count(ui) - 1);
             ui->selected_media = 0;
             reveal(ui);
         }
@@ -784,6 +1007,31 @@ bool conversation_interactions_key(view *ui, int type, uint32_t key)
         conversation_set_focus(ui, ui->return_focus);
         return true;
     }
+    /* Unconfirmed sends follow the history: arrows move through them, Enter or
+     * the menu key offers their actions and Delete removes the send at once. */
+    size_t pending = pending_entry(ui);
+    if (pending != SIZE_MAX) {
+        size_t loaded = history_message_count(ui->model);
+        if (type == KEY_CODE_YES && key == KEY_UP) {
+            if (pending > loaded)
+                select_entry(ui, pending - 1);
+            else if (loaded)
+                select_message(ui, loaded - 1);
+        } else if (type == KEY_CODE_YES && key == KEY_DOWN) {
+            if (pending + 1 < conversation_entry_count(ui))
+                select_entry(ui, pending + 1);
+        } else if (type == KEY_CODE_YES && key == KEY_DC)
+            conversation_withdraw_send(ui, pending_operation(ui));
+        else if (enter || shortcut_is(type, key, KEYMAP_ITEM_MENU))
+            open_pending_context(ui, pending_operation(ui), NULL);
+        else if (shortcut_is(type, key, KEYMAP_REPLY) || shortcut_is(type, key, KEYMAP_REACT) ||
+                 shortcut_is(type, key, KEYMAP_REACTORS))
+            ui->feedback = _("Aguarde a confirmação do servidor para agir nesta mensagem.");
+        else
+            return type == KEY_CODE_YES && (key == KEY_LEFT || key == KEY_RIGHT);
+        reveal(ui);
+        return true;
+    }
     int action = shortcut_is(type, key, KEYMAP_REPLY)      ? 2
                  : shortcut_is(type, key, KEYMAP_REACT)    ? 1
                  : shortcut_is(type, key, KEYMAP_REACTORS) ? 0
@@ -795,10 +1043,13 @@ bool conversation_interactions_key(view *ui, int type, uint32_t key)
     }
     size_t index = selected_index(ui), count = history_message_count(ui->model);
     if (type == KEY_CODE_YES && (key == KEY_UP || key == KEY_DOWN)) {
+        ui->select_latest = false;
         if (key == KEY_UP && index && index != SIZE_MAX)
             select_message(ui, index - 1);
         else if (key == KEY_DOWN && index + 1 < count)
             select_message(ui, index + 1);
+        else if (key == KEY_DOWN && index + 1 == count && conversation_entry_count(ui) > count)
+            select_entry(ui, count);
         else if (key == KEY_UP && history_has_more(ui->model)) {
             ui->selection_pending = -1;
             history_older(ui->model);
@@ -904,6 +1155,21 @@ bool conversation_interactions_mouse(view *ui, const MEVENT *event)
         if (event->y < hit->y || event->y >= hit->y + hit->height || event->x < hit->x ||
             event->x >= hit->x + hit->width)
             continue;
+        if (hit->kind == DISMISS_HIT && left) {
+            conversation_withdraw_send(ui, hit->index);
+            return true;
+        }
+        if (hit->kind == DISMISS_HIT)
+            continue;
+        if (hit->kind == PENDING_HIT) {
+            if (right)
+                open_pending_context(ui, hit->index, event);
+            else if (ui->navigating)
+                snprintf(ui->selected_message, sizeof(ui->selected_message), "%s", hit->id);
+            else
+                continue;
+            return true;
+        }
         if (right) {
             ui->centered_message[0] = 0;
             snprintf(ui->selected_message, sizeof(ui->selected_message), "%s", hit->id);
@@ -918,6 +1184,10 @@ bool conversation_interactions_mouse(view *ui, const MEVENT *event)
         }
         if (hit->kind == DOWNLOAD_HIT) {
             conversation_download_start(ui, hit->id, (int)hit->index);
+            return true;
+        }
+        if (hit->kind == SPOILER_HIT) {
+            history_reveal_spoilers(ui->model, hit->id, hit->index);
             return true;
         }
         if (hit->kind == REACTION_HIT) {
@@ -1015,12 +1285,13 @@ void conversation_interactions_draw(view *ui)
                          current && !strcmp(current, notification_modes[i]) ? 'x' : ' ',
                          notify_labels[i]);
             else {
-                int option = i - channel_menu_first(ui);
+                int item = channel_menu_item(ui, i);
                 snprintf(
                     label, sizeof(label), "%s",
-                    option < 0    ? _("Abrir chat")
-                    : option == 2 ? _("Configurar canal…")
-                    : option      ? _("Notificações…")
+                    item == CHANNEL_OPEN_CHAT       ? _("Abrir chat")
+                    : item == CHANNEL_MARK_READ     ? _("Marcar como lido")
+                    : item == CHANNEL_CONFIGURE     ? _("Configurar canal…")
+                    : item == CHANNEL_NOTIFICATIONS ? _("Notificações…")
                     : inbox_conversation_muted(history_inbox(ui->model), ui->channel_context_id)
                         ? _("Reativar canal")
                         : _("Silenciar canal…"));
@@ -1028,25 +1299,53 @@ void conversation_interactions_draw(view *ui)
             text_label(w, i + 1, 1, width - 2, label);
         }
     } else if (*ui->dm_context_id) {
-        wattrset(w, COLOR_PAIR(THEME_PANEL_ACTIVE));
-        text_label(w, 1, 1, width - 2, _("Fechar DM"));
-    } else if (ui->server_context) {
-        wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
-        text_label(w, 0, 2, width - 4, ui->connections->items[ui->server_context_index].name);
-        int count = server_menu_count(ui);
+        int count = dm_menu_count(ui);
         for (int i = 0; i < count; ++i) {
             bool selected = i == ui->menu_selected;
             wattrset(w, COLOR_PAIR(selected ? THEME_PANEL_ACTIVE : THEME_PANEL));
             mvwhline(w, i + 1, 1, ' ', width - 2);
+            if (selected)
+                theme_focus_here(w, i + 1, 2);
             text_label(w, i + 1, 1, width - 2,
-                       i + 1 < count ? _("Configurações do servidor") : _("Remover servidor"));
+                       i + 1 < count ? _("Marcar como lido") : _("Fechar DM"));
+        }
+    } else if (ui->pending_context) {
+        outbox_operation operation;
+        bool known =
+            outbox_get_operation(send_editor_outbox(ui->editor), ui->pending_context, &operation);
+        wattrset(w, COLOR_PAIR(THEME_PANEL_ACTIVE));
+        mvwhline(w, 1, 1, ' ', width - 2);
+        theme_focus_here(w, 1, 2);
+        text_label(w, 1, 1, width - 2,
+                   !known                              ? ""
+                   : operation.state == OUTBOX_QUEUED  ? _("Remover da fila")
+                   : operation.state == OUTBOX_SENDING ? _("Cancelar envio")
+                                                       : _("Descartar mensagem"));
+    } else if (ui->server_context) {
+        wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
+        text_label(w, 0, 2, width - 4, ui->connections->items[ui->server_context_index].name);
+        int items[SERVER_ITEMS], count = server_menu_items(ui, items);
+        for (int i = 0; i < count; ++i) {
+            bool selected = i == ui->menu_selected;
+            wattrset(w, COLOR_PAIR(selected ? THEME_PANEL_ACTIVE : THEME_PANEL));
+            mvwhline(w, i + 1, 1, ' ', width - 2);
+            if (selected)
+                theme_focus_here(w, i + 1, 2);
+            text_label(w, i + 1, 1, width - 2,
+                       items[i] == SERVER_MARK_READ  ? _("Marcar como lido")
+                       : items[i] == SERVER_SETTINGS ? _("Configurações do servidor")
+                                                     : _("Remover servidor"));
         }
     } else if (ui->context_open) {
+        json_t *selected = history_find_message(ui->model, ui->selected_message);
+        size_t hidden = spoiler_count(selected, false), shown = spoiler_count(selected, true);
         const char *labels[] = {
             _("Ver quem reagiu"),
             _("Adicionar reação"),
             _("Responder"),
             _("Ir para mensagem original"),
+            hidden > 1 ? _("Mostrar spoilers") : _("Mostrar spoiler"),
+            shown > 1 ? _("Ocultar spoilers") : _("Ocultar spoiler"),
             json_array_size(json_object_get(history_find_message(ui->model, ui->selected_message),
                                             "attachments")) > 1
                 ? _("Baixar anexos")
@@ -1056,6 +1355,7 @@ void conversation_interactions_draw(view *ui)
             : history_pin_state(ui->model, ui->selected_message) ? _("Desafixar mensagem")
                                                                  : _("Fixar mensagem"),
             _("Ver perfil"),
+            _("Abrir no navegador"),
             _("Copiar texto"),
             _("Editar mensagem"),
             _("Excluir mensagem")};

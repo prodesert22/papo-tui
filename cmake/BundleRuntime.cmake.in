@@ -6,9 +6,11 @@ endif()
 set(CMAKE_GET_RUNTIME_DEPENDENCIES_TOOL objdump)
 set(CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND "@CMAKE_OBJDUMP@")
 set(voice_plugins "@PAPO_VOICE_PLUGINS@")
+set(hardware_plugins "@PAPO_HARDWARE_PLUGINS@")
+set(host_libraries "@PAPO_HOST_LIBRARIES@")
 file(GET_RUNTIME_DEPENDENCIES
     EXECUTABLES "$<TARGET_FILE:papo-tui>" "$<TARGET_FILE:papo-media-worker>"
-    MODULES "$<TARGET_FILE:papo_image_codec>" "$<TARGET_FILE:papo_video_player>" "$<TARGET_FILE:papo_sound_player>" ${voice_plugins}
+    MODULES "$<TARGET_FILE:papo_image_codec>" "$<TARGET_FILE:papo_video_player>" "$<TARGET_FILE:papo_sound_player>" ${voice_plugins} ${hardware_plugins}
     DIRECTORIES @PAPO_RUNTIME_SEARCH_DIRS@
     RESOLVED_DEPENDENCIES_VAR resolved UNRESOLVED_DEPENDENCIES_VAR unresolved
     PRE_EXCLUDE_REGEXES "^lib(c|m|dl|pthread|rt|resolv)\\.so" "^ld-linux" "^[Aa][Pp][Ii]-[Mm][Ss]-" "^[Ee][Xx][Tt]-[Mm][Ss]-"
@@ -31,11 +33,22 @@ if(NOT WIN32)
     find_program(PATCHELF patchelf REQUIRED)
     file(GLOB libraries "${staged_destination}/*")
     foreach(library IN LISTS libraries)
-        if(NOT IS_SYMLINK "${library}")
+        if(NOT IS_SYMLINK "${library}" AND NOT IS_DIRECTORY "${library}")
             execute_process(COMMAND "${PATCHELF}" --set-rpath "$ORIGIN" "${library}" COMMAND_ERROR_IS_FATAL ANY)
         endif()
     endforeach()
 endif()
+# Libraries the system provides, kept for a system that lacks them: nothing looks in this directory
+# unless a launcher puts it on the library path. Beside the others, which they need.
+foreach(library IN LISTS host_libraries)
+    file(INSTALL "${library}" DESTINATION "${destination}/fallback" FOLLOW_SYMLINK_CHAIN)
+endforeach()
+file(GLOB libraries "${staged_destination}/fallback/*")
+foreach(library IN LISTS libraries)
+    if(NOT IS_SYMLINK "${library}")
+        execute_process(COMMAND "${PATCHELF}" --set-rpath "$ORIGIN/.." "${library}" COMMAND_ERROR_IS_FATAL ANY)
+    endif()
+endforeach()
 set(plugin_destination "${CMAKE_INSTALL_PREFIX}/@CMAKE_INSTALL_BINDIR@/papo-backends/gstreamer-1.0")
 foreach(plugin IN LISTS voice_plugins)
     file(INSTALL "${plugin}" DESTINATION "${plugin_destination}")
@@ -46,7 +59,15 @@ foreach(plugin IN LISTS voice_plugins)
             "$ENV{DESTDIR}${plugin_destination}/${plugin_name}" COMMAND_ERROR_IS_FATAL ANY)
     endif()
 endforeach()
-list(APPEND resolved ${voice_plugins})
+# The plugins that work on a graphics card, in a directory the program loads later and by itself.
+foreach(plugin IN LISTS hardware_plugins)
+    file(INSTALL "${plugin}" DESTINATION "${plugin_destination}/hardware")
+    get_filename_component(plugin_name "${plugin}" NAME)
+    execute_process(COMMAND "${PATCHELF}" --set-rpath
+        "$ORIGIN/../../../../@CMAKE_INSTALL_LIBDIR@/papo-tui"
+        "$ENV{DESTDIR}${plugin_destination}/hardware/${plugin_name}" COMMAND_ERROR_IS_FATAL ANY)
+endforeach()
+list(APPEND resolved ${voice_plugins} ${hardware_plugins} ${host_libraries})
 list(REMOVE_DUPLICATES resolved)
 set(manifest "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/@CMAKE_INSTALL_DATADIR@/doc/papo-tui/runtime-libraries.json")
 get_filename_component(manifest_dir "${manifest}" DIRECTORY)

@@ -43,6 +43,10 @@ typedef struct {
     bool cover;
     bool notification_badge; /* Centered red badge; glyph text is its optional count. */
     bool play_badge;         /* Play mark over the picture: a still cover of a video. */
+    /* Kitty only: the raster is sent as it is and the terminal enlarges it to
+     * the cells of width x height, which the picture is taken to fill. A
+     * picture enlarged here is as many pixels as the area, every frame. */
+    bool stretch;
 } image_decode_request;
 void animation_ref(animation *frames);
 void animation_free(animation *frames);

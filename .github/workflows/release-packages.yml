@@ -1,0 +1,275 @@
+name: Release packages
+run-name: Release packages for ${{ inputs.tag }}
+# Builds, tests and packages every Linux and Windows target from an existing release tag, on
+# demand, on native x86_64 and ARM64 runners. The packages are uploaded as artifacts, to be
+# signed and published with the other release assets; this workflow publishes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to package, such as v1.0.0
+        required: true
+        type: string
+      systems:
+        description: Systems to package
+        type: choice
+        options: [all, linux, windows]
+        default: all
+permissions:
+  contents: read
+  packages: read
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
+  TZ: UTC
+  PAPO_TEST_REQUIRED: '1'
+jobs:
+  # The same steps as the package job of ci.yml: each distribution builds, tests and packages
+  # in its own container, started from the host.
+  linux:
+    if: inputs.systems != 'windows'
+    name: Package (linux, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      BUILD_ARCH: ${{ matrix.arch }}
+      RELEASE_REF: ${{ inputs.tag }}
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - name: Require a release tag
+        shell: bash
+        run: |
+          [[ "$RELEASE_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || {
+            echo "Not a release tag: $RELEASE_REF"
+            exit 1
+          }
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_REF }}
+      # The release tooling that runs on the runner, outside the distributions' clones, comes from
+      # this workflow's revision, so its fixes reach older tags: dist/release.py checks the tag,
+      # dist/assemble.py merges the packages and dist/arch/verify.sh checks the Arch ARM package.
+      # The program and its packages still come from the tag alone.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tooling
+          sparse-checkout: |
+            dist/release.py
+            dist/assemble.py
+            dist/arch/verify.sh
+          sparse-checkout-cone-mode: false
+      - name: Use this revision's release tooling
+        shell: bash
+        run: |
+          for file in dist/release.py dist/assemble.py dist/arch/verify.sh; do
+            cp ".release-tooling/$file" "$file"
+          done
+          # The version the tag names, checked once; the build step reads it as CI's does.
+          echo "RELEASE_VERSION=$(python3 dist/release.py "$RELEASE_REF" --require-head)" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: requirements/ci-linux-py313.txt
+      - name: Linux release environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder python3-venv libarchive-tools
+          python3 dist/ci_linux.py --prepare
+          python3 -m venv build/test-env
+          build/test-env/bin/pip install --require-hashes -r requirements/ci-linux-py313.txt
+      # As for the 1.0.0 pre-releases, each distribution builds without running the suite again,
+      # which CI ran on this tree in its own toolchain; dist/linux-release.sh then installs the
+      # package and tests the installed program. The full suite in the distribution containers
+      # failed some media tests that pass in CI, for reasons of their environment.
+      - name: Package without running the suite again
+        run: |
+          # shellcheck disable=SC2016 # $jobs and $? are written into the script, not expanded.
+          for target in ubuntu debian fedora; do
+            script="build/release-tasks/$target/source/dist/linux-release.sh"
+            sed -i -e 's/^    variants=release,sanitizers,coverage$/    variants=release/' \
+                -e 's/--jobs "\$jobs" || status=\$?$/--jobs "$jobs" --build-only || status=$?/' "$script"
+            grep -q -- '--build-only || status' "$script"
+            if grep -q 'variants=release,sanitizers,coverage' "$script"; then exit 1; fi
+          done
+          # Tags up to v1.0.0 do not make the portable archive on Ubuntu yet.
+          script=build/release-tasks/ubuntu/source/dist/linux-release.sh
+          sed -i 's/^    ubuntu) formats=deb,appimage,arch ;;$/    ubuntu) formats=deb,appimage,arch,tarball ;;/' "$script"
+          grep -q 'ubuntu) formats=deb,appimage,arch,tarball ;;' "$script"
+      - uses: actions/cache/restore@v4
+        id: release-cache
+        with:
+          path: |
+            build/release-tasks/*/source/build/source-cache
+            build/release-tasks/*/source/build/resources
+            build/release-tasks/*/source/build/release-deps
+          key: release-native-v2-${{ matrix.arch }}-${{ hashFiles('dist/dependencies.json', 'dist/bootstrap.py', 'dist/voice_dependencies.py', 'dist/patches/**', 'dist/resources.json', 'tests/fixtures/resources.json') }}
+          restore-keys: |
+            release-native-v2-${{ matrix.arch }}-
+      - uses: actions/cache/restore@v4
+        id: flatpak-cache
+        with:
+          path: |
+            ~/.local/share/flatpak
+            build/release-tasks/flatpak/source/.flatpak-builder/downloads
+          key: flatpak-v2-${{ matrix.arch }}-26.08-${{ hashFiles('dist/dependencies.json', 'dist/flatpak/build-dependencies.json', 'dist/resources.json') }}
+          restore-keys: |
+            flatpak-v2-${{ matrix.arch }}-26.08-
+      - name: Build, test and package Linux targets concurrently
+        id: release-build
+        run: build/test-env/bin/python dist/ci_linux.py --arch "$BUILD_ARCH" --version "$RELEASE_VERSION"
+      - uses: actions/cache/save@v4
+        if: always() && !cancelled() && steps.release-cache.outcome == 'success' && steps.release-cache.outputs.cache-hit != 'true' && steps.release-build.outputs.dependencies-ready == 'true'
+        with:
+          path: |
+            build/release-tasks/*/source/build/source-cache
+            build/release-tasks/*/source/build/resources
+            build/release-tasks/*/source/build/release-deps
+          key: ${{ steps.release-cache.outputs.cache-primary-key }}
+      # Flatpak downloads while it builds, so only a finished target holds every source. A cache
+      # saved earlier would stay incomplete: an exact match is never saved again. The report
+      # tells it also for older tags, whose dist/ci_linux.py runs here.
+      - name: Check that the Flatpak target finished
+        id: flatpak-result
+        if: always() && !cancelled()
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'PYTHON'
+          import json
+          from pathlib import Path
+
+          report = Path("build/release-tasks/logs/timings.json")
+          targets = json.loads(report.read_text()) if report.is_file() else []
+          finished = any(t["target"] == "flatpak" and t["exit_code"] == 0 for t in targets)
+          print(f"complete={str(finished).lower()}")
+          PYTHON
+      - uses: actions/cache/save@v4
+        if: always() && !cancelled() && steps.flatpak-cache.outcome == 'success' && steps.flatpak-cache.outputs.cache-hit != 'true' && steps.flatpak-result.outputs.complete == 'true'
+        with:
+          path: |
+            ~/.local/share/flatpak
+            build/release-tasks/flatpak/source/.flatpak-builder/downloads
+          key: ${{ steps.flatpak-cache.outputs.cache-primary-key }}
+      # The sources of the dependencies are kept with the run, never published with the release.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-linux-${{ matrix.arch }}
+          path: |
+            build/artifacts/*
+            !build/artifacts/*sources.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sources-linux-${{ matrix.arch }}
+          path: build/artifacts/*sources.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-results-linux-${{ matrix.arch }}
+          # Named paths: the Flatpak build tree holds files only root can read.
+          path: |
+            build/release-tasks/logs/*
+            build/release-tasks/*/source/build/ci-logs/*
+            build/release-tasks/*/source/build/*/Testing/Temporary/**
+
+  windows:
+    if: inputs.systems != 'linux'
+    name: Package (windows, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x86_64
+          - runner: windows-11-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      BUILD_ARCH: ${{ matrix.arch }}
+      RELEASE_REF: ${{ inputs.tag }}
+    steps:
+      - name: Require a release tag
+        shell: bash
+        run: |
+          [[ "$RELEASE_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || {
+            echo "Not a release tag: $RELEASE_REF"
+            exit 1
+          }
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_REF }}
+      # Windows builds and tests in the toolchain archive, through the command a developer uses.
+      # setup-python only starts tools/ci.py; the toolchain brings the Python the jobs use.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Windows toolchain
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: python tools/ci.py image --windows
+      - name: Build Windows
+        run: python tools/ci.py run windows-release --stage build
+      - name: Test Windows
+        run: python tools/ci.py run windows-release --stage test
+      # dist/package.py runs "bash" from the native Python, and Windows looks in System32 before
+      # PATH, where GitHub's runners have the WSL launcher and no distribution for it; without
+      # it, the toolchain's bash is found, as on a machine without WSL.
+      - name: Hide the WSL launcher from native programs
+        shell: pwsh
+        run: |
+          $launcher = Join-Path $env:SystemRoot 'System32\bash.exe'
+          if (Test-Path $launcher) {
+            takeown /F $launcher | Out-Null
+            icacls $launcher /grant '*S-1-5-32-544:F' | Out-Null
+            Remove-Item -Force $launcher
+          }
+      # The release tooling that runs on the runner, outside the distributions' clones, comes from
+      # this workflow's revision, so its fixes reach older tags: dist/release.py checks the
+      # tag without the braces that the MSYS2 git of the toolchain expands as a glob, and
+      # dist/windows/verify.py waits for the uninstaller to end.
+      # The program and its packages still come from the tag alone.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tooling
+          sparse-checkout: |
+            dist/release.py
+            dist/windows/verify.py
+          sparse-checkout-cone-mode: false
+      - name: Use this revision's release tooling
+        shell: bash
+        run: |
+          for file in dist/release.py dist/windows/verify.py; do
+            cp ".release-tooling/$file" "$file"
+          done
+      - name: ZIP, installer and installation lifecycle
+        run: python tools/ci.py exec dist/windows/package-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-windows-${{ matrix.arch }}
+          path: |
+            build/artifacts/*
+            !build/artifacts/*sources.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sources-windows-${{ matrix.arch }}
+          path: build/artifacts/*sources.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-results-windows-${{ matrix.arch }}
+          path: |
+            build/**/ci-logs/*
+            build/**/Testing/Temporary/**

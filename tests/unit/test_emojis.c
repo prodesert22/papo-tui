@@ -443,6 +443,83 @@ static void grouping(void)
     json_decref(a);
     json_decref(b);
 }
+/* First segment of the first row after the content whose key starts with "status". */
+static const message_segment *status_below(const message_blocks *blocks)
+{
+    for (size_t i = 0; i < blocks->count; ++i)
+        if (!blocks->rows[i].header && blocks->rows[i].count &&
+            !strncmp(blocks->rows[i].segments[0].key, "status", 6))
+            return &blocks->rows[i].segments[0];
+    return NULL;
+}
+/* An unconfirmed send of the same author joins the group as the confirmed
+ * message will: no avatar or header, with its status and [x] below the text. */
+static void pending_sends_join_the_group(void)
+{
+    json_t *a = json_pack("{s:s,s:s,s:s,s:s,s:s}", "id", id, "channel_id", id, "author_id", id,
+                          "content", "First", "created_at", "2026-10-14T12:34:56Z");
+    json_t *b =
+        json_pack("{s:s,s:s,s:s,s:s,s:s,s:s,s:s,s:b}", "id", "pending-1", "channel_id", id,
+                  "author_id", id, "content", "Second", "created_at", "2026-10-14T12:35:00Z",
+                  "reply_to", "", "_papo_status", "enviando", "_papo_dismiss", 1);
+    assert(a && b && message_same_author(a, b));
+    /* Pending sends queue behind one another in the same group. */
+    assert(message_same_author(b, b));
+    json_object_set_new(b, "reply_to", json_string(id));
+    assert(!message_same_author(a, b));
+    json_object_set_new(b, "reply_to", json_string(""));
+    json_object_set_new(b, "author_id", json_string("00000000-0000-4000-8000-000000000002"));
+    assert(!message_same_author(a, b));
+    json_object_set_new(b, "author_id", json_string(id));
+    /* An edit awaiting the server has no [x] and keeps its header. */
+    json_object_del(b, "_papo_dismiss");
+    assert(!message_same_author(a, b));
+    json_object_set_new(b, "_papo_dismiss", json_true());
+
+    message_blocks blocks;
+    assert(message_blocks_build_visual(&blocks, b, "josé", "", 60, true, NULL, NULL, NULL, NULL,
+                                       NULL, resolve, NULL, NULL, true));
+    for (size_t i = 0; i < blocks.count; ++i)
+        assert(!blocks.rows[i].header);
+    assert(!strcmp(blocks.rows[0].segments[0].key, "content"));
+    const message_segment *status = status_below(&blocks);
+    assert(status == &blocks.rows[1].segments[0] && blocks.rows[1].count == 1);
+    assert(!strcmp(status->key, "status:dismiss") && !strcmp(status->text, "enviando [x]"));
+    /* Exactly as wide as the text: the history puts [x] on its last three cells. */
+    assert(status->x == 0 && status->width == 12 && status->muted && !status->bold);
+    assert(blocks.rows[1].indent == blocks.rows[0].indent);
+    assert(!blocks.rows[blocks.count - 1].count);
+    message_blocks_free(&blocks);
+
+    json_object_set_new(b, "_papo_status", json_string("falhou"));
+    assert(message_blocks_build_visual(&blocks, b, "josé", "", 60, true, NULL, NULL, NULL, NULL,
+                                       NULL, resolve, NULL, NULL, true));
+    status = status_below(&blocks);
+    assert(status && !strcmp(status->text, "falhou [x]") && status->bold && !status->muted);
+    message_blocks_free(&blocks);
+
+    /* Without room for the status in the text column, as in the header, it is
+     * left out: 12 cells of "enviando [x]" against 10 beside the avatar gutter. */
+    json_object_set_new(b, "_papo_status", json_string("enviando"));
+    assert(message_blocks_build_visual(&blocks, b, "josé", "", 16, true, NULL, NULL, NULL, NULL,
+                                       NULL, resolve, NULL, NULL, true));
+    assert(!status_below(&blocks));
+    message_blocks_free(&blocks);
+
+    /* Starting a group, the status stays at the right of the header. */
+    assert(message_blocks_build_visual(&blocks, b, "josé", "", 60, true, NULL, NULL, NULL, NULL,
+                                       NULL, resolve, NULL, NULL, false));
+    assert(!status_below(&blocks));
+    bool in_header = false;
+    for (size_t i = 0; i < blocks.count; ++i)
+        for (int k = 0; blocks.rows[i].header && k < blocks.rows[i].count; ++k)
+            in_header |= !strcmp(blocks.rows[i].segments[k].key, "status:dismiss") &&
+                         blocks.rows[i].segments[k].x == 48;
+    assert(in_header);
+    message_blocks_free(&blocks);
+    json_decref(a);
+    json_decref(b);
+}
 /* Media blends transparency into the background of the cells it covers, so
  * each pair must report the theme's own background, not a stale constant. */
 static void media_backgrounds_follow_the_theme(void)
@@ -470,6 +547,7 @@ int main(void)
     avatars_survive_scrolling_many_authors();
     time_and_header();
     grouping();
+    pending_sends_join_the_group();
     font_render();
     puts("Emoji, assets, grouping and header checks passed");
     return 0;

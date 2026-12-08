@@ -1,9 +1,15 @@
 """Full R8 UI with synthetic HTTP/WS fixtures."""
 
+import re
 import time
 import unittest
 from history_mock import CHANNEL
-from terminal_support import Terminal
+from terminal_support import UNREAD_DOTS, Terminal, wait_for_screen
+
+
+def selected_list(name):
+    """A conversation list's tab while it is selected, with or without its unread dot."""
+    return re.compile(rf"\[{name}(?: [{UNREAD_DOTS}])?\]")
 
 
 class R8Terminal(unittest.TestCase):
@@ -53,14 +59,27 @@ class R8Terminal(unittest.TestCase):
         self.assertEqual(len(reads), 1)
         self.assertIn(channel, reads[0])
 
-    def login(self, server, **kwargs):
+    def login(self, server, opened="Canais", **kwargs):
+        """Sign in and wait for the list that opens: a restart opens the last one used."""
         before = sum("/messages" in r[1] for r in server.requests)
         t = Terminal(**kwargs)
         self.addCleanup(t.close)
         t.send(server.url + "\tjosé\tSynthetic!123\n")
-        self.wait(t, "[Canais]")
-        self.wait(t, "DMs")
-        self.wait(t, "Categoria")
+        # The selected tab gets its dot with the unread messages, which can come before this
+        # looks at the screen: a tab without one may never be there to see. The channel list
+        # can also show for a moment before the last list used is restored.
+        tab = selected_list(opened)
+        wait_for_screen(
+            t,
+            lambda: tab.search("\n".join(t.screen.display)),
+            f"The {opened} list did not open",
+            seconds=7,
+        )
+        if opened == "Canais":
+            self.wait(t, "DMs")
+            self.wait(t, "Categoria")
+        else:
+            self.wait(t, "Canais")
         end = time.monotonic() + 5
         while (
             sum("/messages" in r[1] for r in server.requests) == before and time.monotonic() < end

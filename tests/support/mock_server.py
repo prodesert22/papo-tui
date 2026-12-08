@@ -17,6 +17,31 @@ import websocket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+def spoiler_indexes(raw, count):
+    """The attachments a spoiler_attachments field marks, as papo-backend#63
+    reads it: absent, empty, null or [] marks none; anything but a JSON array
+    of integers within the uploaded attachments is invalid (None)."""
+    raw = (raw or "").strip()
+    if raw in ("", "null"):
+        return set()
+    try:
+        indexes = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(indexes, list) or any(
+        type(index) is not int or not 0 <= index < count for index in indexes
+    ):
+        return None
+    return set(indexes)
+
+
+def spoiler_name(name):
+    """papo-backend#63 also marks a file whose stored name starts with SPOILER_."""
+    name = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(c for c in name if ord(c) >= 32 and not 127 <= ord(c) < 160)
+    return name.strip().startswith("SPOILER_")
+
+
 class ChunkedBody:
     """Synthetic progressive response body for media streaming fixtures.
 
@@ -33,6 +58,19 @@ class ChunkedBody:
         self.started = None
         self.finished = None
         self.sent = 0
+
+
+class HeldAnswer:
+    """An answer MockServer.hold() keeps back, so a test decides what comes before it."""
+
+    def __init__(self, method, suffix, seconds):
+        self.method, self.suffix, self.seconds = method, suffix, seconds
+        # Set once the server has handled the request and only its answer is missing.
+        self.reached = threading.Event()
+        self.released = threading.Event()
+
+    def release(self):
+        self.released.set()
 
 
 class FixtureHTTPServer(ThreadingHTTPServer):
@@ -95,6 +133,9 @@ class MockServer:
         # Optional whoami "settings" ({"version", "config"}); omitted when None.
         self.user_settings = None
         self.session_cookie = "user-fixture"
+        # Other accounts of this server, by username: {"id", "cookie"}. Each
+        # signs in with the fixture password and keeps a session of its own.
+        self.accounts = {}
         self.refresh_count = 0
         self.api_count = 0
         self.message_count = 0
@@ -112,11 +153,27 @@ class MockServer:
         self.ws_controls = []
         self.ws_messages = []
         self.ws_connected = threading.Event()
+        self.heartbeat_acknowledged = threading.Event()
         self.websocket_hook = None  # Optional controlled realtime fixture.
         self.message_hook = None
         self.stopping = threading.Event()
+        self.holds = []  # Every HeldAnswer, whether its request came or not.
+        self.holds_guard = threading.Lock()
+        # Requests this fixture keeps waiting on purpose: {key: (event, deadline)}.
+        self.withholding = {}
+        self.withholding_guard = threading.Lock()
         self.client_cleanup = ExitStack()
         outer = self
+
+        def other_account(cookie):
+            """The username of the other account that cookie header signs in."""
+            for username, account in outer.accounts.items():
+                if cookie == "Auth=" + account["cookie"]:
+                    return username
+            return None
+
+        def authorized(cookie):
+            return cookie == "Auth=" + outer.session_cookie or other_account(cookie) is not None
 
         class Handler(BaseHTTPRequestHandler):
             def handle(self):
@@ -137,9 +194,10 @@ class MockServer:
                 content_type=None,
                 location=None,
             ):
+                outer.wait_for_release(self.command, self.path)
                 if isinstance(body, ChunkedBody):
                     if body.hold is not None:
-                        body.hold.wait(15)
+                        outer.withhold(15, body.hold)
                     self.send_response(status)
                     self.send_header("Content-Type", content_type or "application/octet-stream")
                     if body.content_length:
@@ -154,7 +212,7 @@ class MockServer:
                     try:
                         for index, piece in enumerate(body.pieces):
                             if index:
-                                time.sleep(body.delay)
+                                outer.withhold(body.delay)
                             if body.content_length:
                                 self.wfile.write(piece)
                             else:
@@ -219,7 +277,9 @@ class MockServer:
                     self.serve_websocket()
                 elif self.path.endswith("/health"):
                     if outer.scenario in ("slow-health", "timeout"):
-                        outer.stopping.wait(0.6 if outer.scenario == "slow-health" else 16)
+                        outer.withhold(
+                            0.6 if outer.scenario == "slow-health" else 16, outer.stopping
+                        )
                     if outer.scenario == "no-health":
                         self.respond(404)
                     elif outer.scenario == "unavailable":
@@ -239,7 +299,7 @@ class MockServer:
                         self.respond(429, retry_after=retry_after)
                         return
                     if outer.scenario == "slow":
-                        time.sleep(0.6)
+                        outer.withhold(0.6)
                     if outer.scenario == "invalid":
                         self.respond(200, [])
                     elif outer.scenario == "oversized":
@@ -266,7 +326,27 @@ class MockServer:
                         )
                 elif self.path.endswith("/auth/whoami"):
                     whoami_count = sum(r[1].endswith("/auth/whoami") for r in outer.requests)
-                    if (
+                    if outer.scenario == "ws-revoked" and whoami_count > 1:
+                        # The scenario is a session refused while its WebSocket still
+                        # acknowledges heartbeats. The refusal comes a second after an
+                        # acknowledgement was sent: the client reads it some time after it
+                        # arrives, and a refusal that came at once was acted on first, three
+                        # times in three with the acknowledgement held back 0.3 s, and now
+                        # and then on a busy machine without that.
+                        outer.withhold(10, outer.heartbeat_acknowledged)
+                        outer.withhold(1)
+                    other = other_account(self.headers.get("Cookie"))
+                    if other is not None:
+                        self.respond(
+                            200,
+                            {
+                                "id": outer.accounts[other]["id"],
+                                "username": other,
+                                "roles": [],
+                                "connection_violation": False,
+                            },
+                        )
+                    elif (
                         self.headers.get("Cookie") != "Auth=" + outer.session_cookie
                         or (outer.scenario == "ws-revoked" and whoami_count > 1)
                         or (outer.scenario == "refresh-unconfirmed" and outer.refresh_count)
@@ -400,8 +480,21 @@ class MockServer:
                         # Windows can oversleep 1ms g_usleep() calls by a full
                         # scheduler quantum, so leave enough time for the probe
                         # to switch channels while this refresh is outstanding.
-                        time.sleep(1.5)
-                    if cookie != "Auth=" + outer.session_cookie or outer.scenario in (
+                        outer.withhold(1.5)
+                    other = other_account(cookie)
+                    if other is not None:
+                        # Rotates that account's cookie only.
+                        outer.accounts[other]["cookie"] = "rotated-%s-%d" % (
+                            outer.accounts[other]["id"][-4:],
+                            outer.refresh_count,
+                        )
+                        expires = (datetime.now(timezone.utc) + timedelta(seconds=3600)).isoformat()
+                        self.respond(
+                            200,
+                            {"connection": {"id": "connection-fixture", "expires_at": expires}},
+                            cookie=outer.accounts[other]["cookie"],
+                        )
+                    elif cookie != "Auth=" + outer.session_cookie or outer.scenario in (
                         "refresh-revoked",
                         "ws-revoked",
                     ):
@@ -433,6 +526,20 @@ class MockServer:
                         self.respond(401, {"type": "https://papo.invalid/errors/unauthorized"})
                     elif outer.scenario == "rejected":
                         self.respond(401, {"detail": "Synthetic!123 must not appear in UI"})
+                    elif (
+                        isinstance(body, dict)
+                        and body.get("username") in outer.accounts
+                        and body == {"username": body["username"], "password": "Synthetic!123"}
+                    ):
+                        account = outer.accounts[body["username"]]
+                        self.respond(
+                            200,
+                            {
+                                "user": {"id": account["id"], "username": body["username"]},
+                                "connection_violation": False,
+                            },
+                            cookie=account["cookie"],
+                        )
                     elif body != {"username": outer.username, "password": "Synthetic!123"}:
                         self.respond(401, {"title": "Bad credentials"})
                     else:
@@ -485,18 +592,22 @@ class MockServer:
                 if (
                     not content_type.startswith("multipart/form-data;")
                     or not {"channel_id", "content"} <= set(body)
-                    or set(body) - {"channel_id", "content", "reply_to"}
+                    or set(body) - {"channel_id", "content", "reply_to", "spoiler_attachments"}
                 ):
                     self.respond(400)
                     return
-                if cookie != "Auth=" + outer.session_cookie:
+                spoilers = spoiler_indexes(body.get("spoiler_attachments"), len(uploads))
+                if spoilers is None:
+                    self.respond(400)
+                    return
+                if not authorized(cookie):
                     self.respond(401)
                     return
                 scenario = outer.scenario
                 if scenario == "send-delayed":
-                    outer.stopping.wait(0.3)
+                    outer.withhold(0.3, outer.stopping)
                 if scenario == "send-held":
-                    outer.send_release.wait(10)
+                    outer.withhold(10, outer.send_release)
                 codes = {
                     "send-validation": 400,
                     "send-auth": 401,
@@ -524,6 +635,7 @@ class MockServer:
                             "original_file_name": upload["name"],
                             "mime_type": upload["mime"],
                             "size_bytes": len(upload["data"]),
+                            "spoiler": i in spoilers or spoiler_name(upload["name"]),
                         }
                         for i, upload in enumerate(uploads)
                     ],
@@ -533,9 +645,9 @@ class MockServer:
                 if outer.message_hook:
                     outer.message_hook(message)
                 if scenario == "send-cancel":
-                    outer.stopping.wait()
+                    outer.withhold(until=outer.stopping)
                 if scenario == "send-timeout":
-                    outer.stopping.wait(16)
+                    outer.withhold(16, outer.stopping)
                 if scenario == "send-drop" or (
                     scenario == "send-drop-once" and outer.message_count == 1
                 ):
@@ -552,10 +664,9 @@ class MockServer:
 
             def serve_websocket(self):
                 if outer.scenario == "ws-slow":
-                    time.sleep(0.6)
-                if (
-                    outer.scenario == "ws-unauthorized"
-                    or self.headers.get("Cookie") != "Auth=" + outer.session_cookie
+                    outer.withhold(0.6)
+                if outer.scenario == "ws-unauthorized" or not authorized(
+                    self.headers.get("Cookie")
                 ):
                     self.respond(401)
                     return
@@ -658,6 +769,7 @@ class MockServer:
                                 "ws-close",
                             ):
                                 send('{"type":"heartbeat_ack"}')
+                                outer.heartbeat_acknowledged.set()
                 except (OSError, ValueError, websocket.WebSocketException):
                     pass
                 finally:
@@ -683,11 +795,79 @@ class MockServer:
         self.thread.start()
         return self
 
+    def hold(self, method, suffix, seconds=15):
+        """Keep back the next answer to this method and path ending, query excluded.
+
+        Other answers are sent as usual. Wait for ``reached`` on what it returns, then call
+        ``release()``. A test that does neither in time fails instead of going on as if the
+        answer had only been slow.
+        """
+        held = HeldAnswer(method, suffix, seconds)
+        with self.holds_guard:
+            self.holds.append(held)
+        return held
+
+    def withhold(self, seconds=None, until=None):
+        """Keep the request being handled waiting on purpose: for seconds, or until the event
+        until is set, whichever comes first. Returns whether until was set.
+
+        The synchronized harness waits for the program to finish what it started, except for
+        the answers a fixture keeps back like this: the test decides when those come. A wait
+        stops counting the moment until is set, before this thread wakes, so a test that
+        releases an answer and then reads always waits for the program to show it."""
+        event = until if until is not None else threading.Event()
+        key = object()
+        deadline = None if seconds is None else time.monotonic() + seconds
+        with self.withholding_guard:
+            self.withholding[key] = (event, deadline)
+        try:
+            return event.wait(seconds)
+        finally:
+            with self.withholding_guard:
+                del self.withholding[key]
+
+    @property
+    def withheld(self):
+        """How many requests this fixture is keeping waiting on purpose right now."""
+        now = time.monotonic()
+        with self.withholding_guard:
+            return sum(
+                not event.is_set() and (deadline is None or now < deadline)
+                for event, deadline in self.withholding.values()
+            )
+
+    def wait_for_release(self, method, path):
+        path = path.partition("?")[0]
+        with self.holds_guard:
+            held = next(
+                (
+                    item
+                    for item in self.holds
+                    if not item.reached.is_set()
+                    and item.method == method
+                    and path.endswith(item.suffix)
+                ),
+                None,
+            )
+            if held is None:
+                return
+            held.reached.set()
+        if not self.withhold(held.seconds, held.released):
+            raise AssertionError(f"{method} {path} was held for {held.seconds} s and not released")
+
+    def release_answers(self):
+        """Let every held answer go, and hold none from now on."""
+        with self.holds_guard:
+            for held in self.holds:
+                held.release()
+            self.holds.clear()
+
     def power_off(self):
         """Stop listening and drop every connection, like a stopped backend:
         new connections are refused until power_on."""
         if hasattr(self, "disconnect"):
             self.disconnect()
+        self.release_answers()
         self.server.shutdown()
         self.server.finish_handlers()
         self.server.server_close()
@@ -712,6 +892,7 @@ class MockServer:
             self.client_cleanup.close()
         finally:
             self.stopping.set()
+            self.release_answers()
             self.server.shutdown()
             try:
                 self.server.finish_handlers()

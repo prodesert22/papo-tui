@@ -55,6 +55,16 @@ OPERATIONS = {
 # Behavior the specification leaves open, confirmed in the backend source, and
 # how the client handles it without promising more.
 GAPS = {
+    ("/emojis", "get"): [
+        "`emoji_created` não traz `image_blob`: o cliente relê `GET /emojis` a partir do emoji mais novo que conhece (`since` + `last_id`), sem reler a lista inteira.",
+        "Não há evento para emoji excluído: a remoção aparece na releitura completa, a cada 5 minutos ou com Ctrl+R no seletor de emojis.",
+    ],
+    ("/channels/{channel_id}/change_position", "put"): [
+        "O backend desloca em uma posição todos os canais entre a posição antiga e a nova e emite `channel_update` só do canal movido. O cliente relê `GET /channels` depois de qualquer evento de canal, em vez de recalcular as posições dos demais.",
+        '`parent_id` nulo não distingue "sem categoria" de um canal anterior ao campo, que segue a categoria que o precede na ordem. O cliente trata os dois da mesma forma (categoria anterior na ordem) e, ao mover um canal, sempre envia `parent_id`, para que o resultado não dependa da posição dos outros canais.',
+        "Excluir um canal não renumera os demais, e `new_position` é validado contra o número de canais: depois de exclusões, uma posição existente pode ser recusada com 400. O cliente não contorna; mostra a recusa e relê a lista.",
+        "Excluir uma categoria deixa os canais dela com `parent_id` nulo sem evento para eles; a releitura após `channel_delete` cobre o caso.",
+    ],
     ("/auth/whoami", "get"): [
         "`settings.config` pode vir parcial (fixture `whoami`): campos ausentes usam os padrões do contrato.",
         "Não há evento de tempo real para configurações alteradas em outro aparelho; o cliente relê `settings` a cada validação periódica do whoami (15–30 s).",

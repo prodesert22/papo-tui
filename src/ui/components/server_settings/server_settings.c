@@ -5,6 +5,7 @@
 #include "ui/components/server_settings/private.h"
 #include "ui/components/theme.h"
 #include "ui/input/mouse.h"
+#include "ui/input/shortcuts.h"
 
 static const char *const tab_names[ADMIN_TABS] = {N_("Visão geral"), N_("Cargos"),   N_("Canais"),
                                                   N_("Emojis"),      N_("Webhooks"), N_("Membros"),
@@ -131,6 +132,7 @@ unsigned admin_color(const char *hex)
 void admin_select(server_settings *s, const char *id)
 {
     snprintf(s->selected, sizeof(s->selected), "%s", id ? id : "");
+    s->focus_known = false;
     s->invalid = false;
     s->draft_for[0] = 1; /* Forces a refill on the next sync. */
     s->dirty = false;
@@ -168,10 +170,15 @@ size_t admin_role_list(server_settings *s, const json_t **roles, size_t capacity
     return count;
 }
 
+/* Rows of a FIELD_AREA; longer text scrolls inside it. */
+#define AREA_ROWS 3
+static bool typed(const admin_field *f)
+{
+    return f->kind == FIELD_TEXT || f->kind == FIELD_SECRET || f->kind == FIELD_AREA;
+}
 static bool focusable(const admin_field *f)
 {
-    return f->kind == FIELD_TEXT || f->kind == FIELD_SECRET || f->kind == FIELD_CHECK ||
-           f->kind == FIELD_CHOICE || f->kind == FIELD_BUTTON;
+    return typed(f) || f->kind == FIELD_CHECK || f->kind == FIELD_CHOICE || f->kind == FIELD_BUTTON;
 }
 static void compute_tabs(server_settings *s)
 {
@@ -205,6 +212,7 @@ static void enter_tab(server_settings *s, admin_tab tab)
     s->confirm = -1;
     s->query[0] = 0;
     s->error[0] = 0;
+    s->focus_known = false;
     const admin_tab_ops *ops = ops_of(tab);
     if (ops->enter)
         ops->enter(s);
@@ -294,9 +302,13 @@ static void settle(server_settings *s, GArray *rows)
         /* A saved draft gives way to the server's copy; a refused one stays. */
         s->awaiting = false;
         if (server_admin_state(s->model) == ADMIN_SAVED) {
-            s->dirty = false;
-            s->draft_for[0] = 1;
-            text_clear(&s->secret);
+            if (ops->sent && ops->sent(s)) {
+                s->awaiting = true;
+            } else {
+                s->dirty = false;
+                s->draft_for[0] = 1;
+                text_clear(&s->secret);
+            }
         }
     }
     uint64_t signature = data_signature(s);
@@ -328,12 +340,30 @@ static GArray *build_fields(server_settings *s)
         s->invalid_pending = false;
         for (int i = 0; i < count; ++i) {
             const admin_field *f = &g_array_index(fields, admin_field, i);
-            if (s->invalid_tab == s->tab && f->id == s->invalid_id &&
-                (f->kind == FIELD_TEXT || f->kind == FIELD_SECRET)) {
+            if (s->invalid_tab == s->tab && f->id == s->invalid_id && typed(f)) {
                 s->field = i;
                 s->focus = 2;
                 s->confirm = -1;
+                s->focus_known = false; /* It takes the focus from the button pressed. */
             }
+        }
+    }
+    /* The focused field again, wherever it is now. When it went away, the one
+     * before it keeps the focus rather than whatever took its place, which
+     * may save or delete: a repeated Enter must not reach them. */
+    if (s->focus == 2 && s->focus_known) {
+        int found = -1;
+        for (int i = 0; i < count && found < 0; ++i) {
+            const admin_field *f = &g_array_index(fields, admin_field, i);
+            if (f->id == s->focus_id && f->arg == s->focus_arg && !strcmp(f->key, s->focus_key))
+                found = i;
+        }
+        if (found >= 0)
+            s->field = found;
+        else if (s->field > 0 && s->field - 1 < count) {
+            const admin_field *before = &g_array_index(fields, admin_field, s->field - 1);
+            if (focusable(before) && !typed(before))
+                --s->field;
         }
     }
     /* Keep the focus on a control. */
@@ -345,6 +375,17 @@ static GArray *build_fields(server_settings *s)
          ++step)
         s->field = (s->field + 1) % count;
     return fields;
+}
+/* After a key or a click: what the focus is on, for the next build_fields. */
+static void remember_focus(server_settings *s, GArray *fields)
+{
+    s->focus_known = s->focus == 2 && s->field >= 0 && s->field < (int)fields->len;
+    if (!s->focus_known)
+        return;
+    const admin_field *f = &g_array_index(fields, admin_field, s->field);
+    s->focus_id = f->id;
+    s->focus_arg = f->arg;
+    snprintf(s->focus_key, sizeof(s->focus_key), "%s", f->key);
 }
 static bool any_focusable(GArray *fields)
 {
@@ -413,6 +454,8 @@ static int field_height(const server_settings *s, const admin_field *f, int widt
         return 0;
     if (field_refused(s, f))
         return 3;
+    if (f->kind == FIELD_AREA)
+        return AREA_ROWS;
     if (f->kind == FIELD_EMOJI) {
         int cell = graphics_terminal_get().cell_height;
         return cell > 0 ? (graphics_scale_pixels(EMOJI_PREVIEW_PIXELS, cell) + cell - 1) / cell : 1;
@@ -584,6 +627,52 @@ static void draw_field(server_settings *s, WINDOW *w, const admin_field *f, int 
         }
         break;
     }
+    case FIELD_AREA: {
+        static text_layout layout;
+        bool refused = s->invalid && s->invalid_tab == s->tab && f->id == s->invalid_id;
+        wattrset(w, COLOR_PAIR(refused   ? THEME_NOTIFICATION
+                               : focused ? THEME_PANEL_ACCENT
+                                         : THEME_PANEL) |
+                        (focused || refused ? A_BOLD : 0));
+        snprintf(line, sizeof(line), "%s:", f->label);
+        text_label(w, y, x, label_width - 1, line);
+        int counter = f->max ? 9 : 0, fx = x + label_width, fw = width - label_width - counter;
+        if (fw < 4)
+            fw = 4;
+        wattrset(w, COLOR_PAIR(focused ? THEME_FOCUSED : THEME_INPUT) |
+                        (focused ? theme_focus_attributes() : 0));
+        for (int row = 0; row < height; ++row)
+            mvwhline(w, y + row, fx, ' ', fw);
+        if (f->text) {
+            text_measure(f->text, fw, &layout);
+            if (focused)
+                text_keep_cursor(f->text, &layout, height);
+            else if (f->text->first_row > layout.rows - height)
+                f->text->first_row = layout.rows > height ? layout.rows - height : 0;
+            text_draw(w, f->text, &layout, f->text->first_row, height, y, fx);
+            if (focused) {
+                s->cursor = true;
+                s->cursor_y = getbegy(w) + y + layout.cursor_row - f->text->first_row;
+                s->cursor_x = getbegx(w) + fx + layout.cursor_column;
+                s->area_x = fx;
+                s->area_width = fw;
+                s->area_focused = true;
+            }
+            /* What is above and below the rows shown. */
+            wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
+            if (f->text->first_row)
+                text_label(w, y, fx + fw, 1, "↑");
+            if (f->text->first_row + height < layout.rows)
+                text_label(w, y + height - 1, fx + fw, 1, "↓");
+        }
+        if (f->max && f->text) {
+            bool over = f->text->length > f->max;
+            wattrset(w, COLOR_PAIR(over ? THEME_ERROR : THEME_PANEL_MUTED));
+            snprintf(line, sizeof(line), "%zu/%zu", f->text->length, f->max);
+            text_label(w, y, x + width - counter + 1, counter - 1, line);
+        }
+        break;
+    }
     case FIELD_CHECK:
         wattrset(w, COLOR_PAIR(focused ? THEME_FOCUSED : THEME_PANEL) |
                         (focused ? theme_focus_attributes() : 0));
@@ -609,7 +698,11 @@ static void draw_field(server_settings *s, WINDOW *w, const admin_field *f, int 
         break;
     case FIELD_BUTTON: {
         bool confirming = s->confirm == f->id && !strcmp(s->confirm_key, f->key);
-        snprintf(line, sizeof(line), confirming ? _("Confirmar: %s") : "%s", f->label);
+        snprintf(line, sizeof(line),
+                 confirming   ? _("Confirmar: %s")
+                 : f->pending ? "%s *"
+                              : "%s",
+                 f->label);
         int bw = text_label(NULL, 0, 0, width, line) + 4;
         if (bw > width)
             bw = width;
@@ -618,7 +711,11 @@ static void draw_field(server_settings *s, WINDOW *w, const admin_field *f, int 
             mvwhline(w, y, x, ' ', bw);
             text_label(w, y, x + 2, bw - 4, line);
         } else
-            button_draw(w, y, x, bw, line, focused ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
+            button_draw(w, y, x, bw, line,
+                        focused      ? BUTTON_FOCUSED
+                        : f->pending ? BUTTON_SELECTED
+                                     : BUTTON_NORMAL,
+                        BUTTON_PANEL);
         break;
     }
     }
@@ -640,6 +737,9 @@ static void draw_form(server_settings *s, WINDOW *w, GArray *fields)
         s->field_first = s->field_first < count ? s->field_first : 0;
     if (s->field < s->field_first)
         s->field_first = s->field;
+    /* Without a focused field (-1) the view still starts at a field of this form. */
+    if (s->field_first < 0)
+        s->field_first = 0;
     for (;;) {
         int used = 0;
         for (int i = s->field_first; i <= s->field && i < count; ++i)
@@ -650,6 +750,8 @@ static void draw_form(server_settings *s, WINDOW *w, GArray *fields)
     }
     if (s->focus != 2 && s->field_first > 0 && s->field == 0)
         s->field_first = 0;
+    if (s->field_first >= count)
+        s->field_first = count - 1;
     /* A row starts at the button that owns it. */
     while (s->field_first > 0 && g_array_index(fields, admin_field, s->field_first).same_row)
         --s->field_first;
@@ -700,6 +802,11 @@ static void draw_notice(server_settings *s, WINDOW *w, int height, int width)
         text = server_admin_permissions_notice(s->model);
         pair = THEME_PANEL_MUTED;
     }
+    /* With nothing else to say, how to break a line in the text being typed. */
+    if (!*text && s->area_focused) {
+        text = _("Shift+Enter ou Ctrl+N: nova linha");
+        pair = THEME_PANEL_MUTED;
+    }
     if (!*text)
         return;
     wattrset(w, COLOR_PAIR(pair));
@@ -728,7 +835,7 @@ void server_settings_draw(server_settings *s)
     box(w, 0, 0);
     char title[200];
     snprintf(title, sizeof(title), _("Configurações do servidor · %s"),
-             *s->server ? s->server : "servidor");
+             *s->server ? s->server : _("servidor"));
     wattrset(w, COLOR_PAIR(THEME_PANEL_ACCENT) | A_BOLD);
     text_label(w, 1, 2, width - 4, title);
     const char *labels[ADMIN_TABS];
@@ -757,8 +864,13 @@ void server_settings_draw(server_settings *s)
         s->form_w = width - 4;
     }
     GArray *fields = build_fields(s);
+    s->area_focused = false;
     draw_form(s, w, fields);
     draw_notice(s, w, height, width);
+    if (ops->saves) {
+        wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
+        text_label(w, height - 2, 2, width - 18, K_("{k1:server_settings.save}: salvar"));
+    }
     button_draw(w, height - 2, width - 14, 12, _("Fechar"),
                 s->focus == 3 ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
     g_array_unref(fields);
@@ -779,15 +891,71 @@ static admin_field *focused_field(GArray *fields, const server_settings *s)
     admin_field *f = &g_array_index(fields, admin_field, s->field);
     return focusable(f) ? f : NULL;
 }
+text_buffer *server_settings_emoji_field(server_settings *s)
+{
+    if (!s->open || !s->model || s->focus != 2)
+        return NULL;
+    GArray *rows = build_rows(s);
+    settle(s, rows);
+    GArray *fields = build_fields(s);
+    admin_field *f = focused_field(fields, s);
+    text_buffer *text = f && f->emoji && typed(f) ? f->text : NULL;
+    g_array_unref(fields);
+    g_array_unref(rows);
+    return text;
+}
+void server_settings_edited(server_settings *s)
+{
+    s->dirty = true;
+    s->error[0] = 0;
+    if (s->invalid_tab == s->tab)
+        s->invalid = false;
+}
+/* A paste into the list's search: one line of printable text, cut at a
+ * whole character where the search ends. */
+static bool paste_search(server_settings *s, text_paste *paste)
+{
+    char utf8[TEXT_UTF8_BYTES];
+    if (!text_encode(&paste->text, utf8))
+        return true;
+    size_t length = strlen(s->query);
+    for (const char *p = utf8; *p;) {
+        gunichar c = g_utf8_get_char_validated(p, -1);
+        if (c == (gunichar)-1 || c == (gunichar)-2)
+            break;
+        const char *next = g_utf8_next_char(p);
+        size_t bytes = (size_t)(next - p);
+        if (c == '\n' || c == '\r' || c == '\t')
+            c = ' ', bytes = 1;
+        else if (!g_unichar_isprint(c)) {
+            p = next;
+            continue;
+        }
+        if (length + bytes >= sizeof(s->query))
+            break;
+        if (c == ' ' && bytes == 1)
+            s->query[length] = ' ';
+        else
+            memcpy(s->query + length, p, bytes);
+        length += bytes;
+        p = next;
+    }
+    s->query[length] = 0;
+    s->list_selected = 0;
+    s->selected[0] = 0;
+    return true;
+}
 bool server_settings_paste(server_settings *s, text_paste *paste)
 {
+    if (s->open && s->model && s->focus == 1 && ops_of(s->tab)->search)
+        return paste_search(s, paste);
     if (!s->open || s->focus != 2)
         return false;
     GArray *rows = build_rows(s);
     settle(s, rows);
     GArray *fields = build_fields(s);
     admin_field *f = focused_field(fields, s);
-    bool handled = f && (f->kind == FIELD_TEXT || f->kind == FIELD_SECRET) && f->text;
+    bool handled = f && typed(f) && f->text;
     if (handled) {
         if (!text_paste_commit(paste, f->text))
             admin_error(s, _("Colagem excede o limite do campo."));
@@ -838,13 +1006,26 @@ static void select_row(server_settings *s, GArray *rows, int index)
     s->list_selected = index;
     snprintf(s->selected, sizeof(s->selected), "%s", g_array_index(rows, admin_row, index).id);
 }
-static void switch_tab(server_settings *s, int index)
+/* A form whose changes would be lost by leaving it. */
+static bool unsaved(const server_settings *s)
+{
+    return ops_of(s->tab)->saves && (s->dirty || s->move_to);
+}
+/* leaving: the tab a previous gesture asked for, plus one. */
+static void switch_tab(server_settings *s, int index, int leaving)
 {
     if (!s->tab_count)
         return;
     index = (index % s->tab_count + s->tab_count) % s->tab_count;
-    if (s->tabs[index] != s->tab)
-        enter_tab(s, s->tabs[index]);
+    if (s->tabs[index] == s->tab)
+        return;
+    if (unsaved(s) && leaving != index + 1) {
+        s->leave_to = index + 1;
+        snprintf(s->error, sizeof(s->error), "%s",
+                 _("Alterações não salvas. Troque de aba de novo para descartá-las."));
+        return;
+    }
+    enter_tab(s, s->tabs[index]);
     s->feedback[0] = 0;
 }
 static void activate(server_settings *s, const admin_field *f, int direction)
@@ -885,9 +1066,14 @@ static void mouse(server_settings *s, GArray *rows, GArray *fields)
         return;
     }
     if (y == 3) {
+        /* Only a press counts, so its release does not confirm leaving. */
+        if (!(e.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED)))
+            return;
+        int leaving = s->leave_to;
+        s->leave_to = 0;
         int chosen = tab_strip_hit(&s->strip, s->tab_count, tab_index(s), x, getmaxx(s->window));
         if (chosen >= 0)
-            switch_tab(s, chosen);
+            switch_tab(s, chosen, leaving);
         s->focus = 0;
         return;
     }
@@ -927,7 +1113,11 @@ static void mouse(server_settings *s, GArray *rows, GArray *fields)
             return;
         s->focus = 2;
         s->field = hit;
-        if (f->kind == FIELD_CHECK || f->kind == FIELD_BUTTON)
+        if (f->kind == FIELD_AREA && f->text && s->area_width > 0 && x >= s->area_x)
+            /* The caret goes where the click landed; the area was drawn focused
+             * at least once when its place is known. */
+            text_click(f->text, s->area_width, y - hit_y + f->text->first_row, x - s->area_x);
+        else if (f->kind == FIELD_CHECK || f->kind == FIELD_BUTTON)
             activate(s, f, 0);
         else if (f->kind == FIELD_CHOICE)
             /* The ‹<› arrow goes back; the rest of the choice goes forward. */
@@ -983,6 +1173,21 @@ static bool list_key(server_settings *s, GArray *rows, int type, uint32_t key)
     if (!ops->search)
         return false;
     size_t length = strlen(s->query);
+    /* The editing keys of the other fields: Ctrl+U or Ctrl+C clear the search,
+     * Ctrl+W takes its last word away. */
+    if (type == OK && (key == 21 || key == 3 || key == 23)) {
+        if (key == 23) {
+            while (length && s->query[length - 1] == ' ')
+                --length;
+            while (length && s->query[length - 1] != ' ')
+                --length;
+        } else
+            length = 0;
+        s->query[length] = 0;
+        s->list_selected = 0;
+        s->selected[0] = 0;
+        return true;
+    }
     if ((type == KEY_CODE_YES && key == KEY_BACKSPACE) ||
         (type == OK && (key == 127 || key == 8))) {
         while (length && (s->query[length - 1] & 0xc0) == 0x80)
@@ -1020,18 +1225,45 @@ static void form_key(server_settings *s, GArray *fields, int type, uint32_t key)
             s->focus = 3;
         return;
     }
+    if ((up || down) && f->kind == FIELD_AREA && f->text && s->area_width > 0) {
+        /* Between the lines of the text first; past its first or last, the form. */
+        static text_layout layout;
+        text_measure(f->text, s->area_width, &layout);
+        if (up ? layout.cursor_row > 0 : layout.cursor_row + 1 < layout.rows) {
+            text_edit(f->text, type, key, s->area_width, true);
+            return;
+        }
+    }
     if (up || down) {
         move_field(s, fields, up ? -1 : 1);
         return;
     }
-    if (f->kind == FIELD_TEXT || f->kind == FIELD_SECRET) {
+    /* Long forms, as a role's permissions: PgUp/PgDn go half a form at a
+     * time and Home/End to its ends, never out of it; text fields keep Home
+     * and End for their line. */
+    bool page = type == KEY_CODE_YES && (key == KEY_PPAGE || key == KEY_NPAGE);
+    bool edge = type == KEY_CODE_YES && (key == KEY_HOME || key == KEY_END) && !typed(f);
+    if (page || edge) {
+        int step = key == KEY_PPAGE || key == KEY_HOME ? -1 : 1;
+        int moves = edge ? (int)fields->len : MAX(1, (s->bottom - s->top) / 2);
+        for (int i = s->field + step; moves > 0 && i >= 0 && i < (int)fields->len; i += step)
+            if (focusable(&g_array_index(fields, admin_field, i))) {
+                s->field = i;
+                --moves;
+            }
+        s->confirm = -1;
+        return;
+    }
+    if (typed(f)) {
         if (enter) {
             const admin_tab_ops *ops = ops_of(s->tab);
             if (ops->submit)
                 ops->submit(s);
             return;
         }
-        if (f->text && text_edit(f->text, type, key, TEXT_LIMIT * 2 + 1, false)) {
+        bool area = f->kind == FIELD_AREA && s->area_width > 0;
+        if (f->text &&
+            text_edit(f->text, type, key, area ? s->area_width : TEXT_LIMIT * 2 + 1, area)) {
             s->dirty = true;
             s->error[0] = 0;
             if (f->id == s->invalid_id && s->invalid_tab == s->tab)
@@ -1084,11 +1316,41 @@ void server_settings_key(server_settings *s, int type, uint32_t key)
         mouse(s, rows, fields);
         goto done;
     }
+    int leaving = s->leave_to;
+    bool closing = s->close_asked;
+    s->leave_to = 0;
+    s->close_asked = false;
     if (type == OK && key == 27) {
-        server_settings_close(s);
+        if (unsaved(s) && !closing) {
+            s->close_asked = true;
+            snprintf(s->error, sizeof(s->error), "%s",
+                     _("Alterações não salvas. Esc de novo fecha sem salvar."));
+        } else
+            server_settings_close(s);
+        goto done;
+    }
+    if (shortcut_is(type, key, KEYMAP_SERVER_SAVE)) {
+        if (ops->saves && ops->submit)
+            ops->submit(s);
         goto done;
     }
     bool has_list = ops->list, has_form = any_focusable(fields);
+    /* Alt+←/→ change the tab from anywhere, Alt+↑/↓ step through the tabs,
+     * the list, the form and Fechar, in the order Tab follows. */
+    if (type == KEY_CODE_YES && (key == TEXT_ALT_LEFT || key == TEXT_ALT_RIGHT)) {
+        switch_tab(s, tab_index(s) + (key == TEXT_ALT_LEFT ? -1 : 1), leaving);
+        goto done;
+    }
+    if (type == KEY_CODE_YES && (key == TEXT_ALT_UP || key == TEXT_ALT_DOWN)) {
+        int step = key == TEXT_ALT_UP ? -1 : 1;
+        for (int next = s->focus + step; next >= 0 && next <= 3; next += step)
+            if (!(next == 1 && !has_list) && !(next == 2 && !has_form)) {
+                s->focus = next;
+                s->confirm = -1;
+                break;
+            }
+        goto done;
+    }
     if ((type == OK && key == '\t') || (type == KEY_CODE_YES && key == KEY_BTAB)) {
         int step = type == OK ? 1 : 3;
         for (int i = 0; i < 4; ++i) {
@@ -1103,7 +1365,7 @@ void server_settings_key(server_settings *s, int type, uint32_t key)
     switch (s->focus) {
     case 0:
         if (type == KEY_CODE_YES && (key == KEY_LEFT || key == KEY_RIGHT))
-            switch_tab(s, tab_index(s) + (key == KEY_LEFT ? -1 : 1));
+            switch_tab(s, tab_index(s) + (key == KEY_LEFT ? -1 : 1), leaving);
         else if (enter || (type == KEY_CODE_YES && key == KEY_DOWN))
             s->focus = has_list ? 1 : has_form ? 2 : 3;
         break;
@@ -1123,11 +1385,17 @@ void server_settings_key(server_settings *s, int type, uint32_t key)
     default:
         if (type == KEY_CODE_YES && key == KEY_UP)
             s->focus = has_form ? 2 : has_list ? 1 : 0;
-        else if (enter)
+        else if (enter && unsaved(s) && !closing) {
+            s->close_asked = true;
+            snprintf(s->error, sizeof(s->error), "%s",
+                     _("Alterações não salvas. Enter de novo fecha sem salvar."));
+        } else if (enter)
             server_settings_close(s);
         break;
     }
 done:
+    if (s->open)
+        remember_focus(s, fields);
     g_array_unref(fields);
     g_array_unref(rows);
 }

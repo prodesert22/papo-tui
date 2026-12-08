@@ -25,6 +25,7 @@ CMake checks these library requirements, even in Light or Ultralight mode:
 | libcurl | 7.86, with WS/WSS, TLS and asynchronous DNS |
 | Jansson | 2.14 |
 | libunibreak | 6.1 |
+| md4c, the Markdown parser of message formatting | 0.4.8 |
 | GLib, GModule and GIO | 2.66; GIO 2.90 on Windows, which reports notification clicks |
 | zlib, to write reduced profile images as PNG | 1.2.11 |
 | libsixel | 1.8 |
@@ -58,17 +59,41 @@ compiler, build tools and system libraries used by the dependency recipes.
 The recipes build ncurses, curl, Jansson, libunibreak, libsixel, Chafa, FFmpeg,
 libplacebo, libass, libmpv and libsecret in the private prefix.
 They also build GStreamer, libnice, Opus, libsrtp, WebRTC Audio Processing and
-Abseil for voice. The compiler must support C++17 for these dependencies.
+Abseil for voice, and for screen sharing libvpx, linked statically into
+GStreamer's vpx plugin, and OpenH264. The compiler must support C++17 for these
+dependencies and NASM is needed on x86-64.
 GStreamer runtime plugins must include coreelements, audioconvert, audiomixer,
 audioresample, volume, opus, level, rtp, rtpmanager, nice, dtls, srtp, sctp,
-webrtc, webrtcdsp and autodetect, plus ALSA/PulseAudio on Linux or WASAPI2 on
-Windows. Bundled packages install these beside the media helpers. The audio
+webrtc, webrtcdsp, autodetect, app, videoconvertscale, videorate, vpx, openh264
+and videoparsersbad, plus ALSA, PulseAudio and ximagesrc on Linux or WASAPI2 and
+winscreencap on Windows. Sharing the computer's sound with a screen also uses
+libpulse directly, to follow which programs are playing; it is optional at
+build time on Linux, and a build without it shares the picture alone. On Linux a package also has `va`, in a `hardware`
+directory inside its plugin directory: the program loads it the first time the
+graphics card may be used for a screen, since loading it opens the card. A build against the system's GStreamer shares and shows
+screens in each format whose plugin is installed: vpx for VP8 and VP9, openh264
+and videoparsersbad for H.264. On Linux it uses the graphics card for screens
+when the `va` plugin is installed too (`gst-plugin-va` on Arch; part of
+`gstreamer1.0-plugins-bad` on Debian and Ubuntu and of
+`gstreamer1-plugins-bad-free` on Fedora).
+Linux hosts need the X11, Xext, Xfixes and Xdamage development packages for
+ximagesrc. Bundled packages install these beside the media helpers. The audio
 worker starts lazily when devices or voice are used; Ultralight still supports
 voice without enabling images or video.
 
 The media recipes enable VA-API decoding through DRM on Linux and D3D11VA on
 Windows. Hardware decoding needs a compatible driver on the runtime host;
 libmpv's `auto-copy` mode falls back to CPU decoding when it is unavailable.
+
+A Linux package bundles every library but two besides glibc: `libva.so.2` and
+`libva-drm.so.2` are the system's. VA-API's library loads the system's graphics
+driver, and a driver works only with the library version it was built for or a
+later one, so a copy from the build host opens no driver of a newer system. The
+DEB, RPM and Arch packages declare the library, at the build host's version or
+later; the build's copies are kept in `lib/papo-tui/fallback`, which nothing
+searches unless a launcher puts it on the library path, as the AppImage's
+`AppRun` does for a system without the library or with an older one.
+`dist/package.py` refuses a stage that has the library beside the bundled ones.
 No desktop graphics context is required. Character conversion uses Chafa's
 bounded worker pool; no additional rendering library is needed.
 
@@ -91,7 +116,7 @@ The release RPM is built on **Fedora 44**.
 
 ```sh
 sudo dnf install gcc gcc-c++ make cmake ninja-build pkgconf-pkg-config autoconf automake \
-    libtool flex bison nasm python3 python3-pip python3-devel curl git ca-certificates \
+    libtool flex bison nasm which python3 python3-pip python3-devel curl git ca-certificates \
     openssl-devel zlib-devel ncurses-devel glib2-devel pango-devel cairo-devel librsvg2-devel \
     fontconfig-devel freetype-devel fribidi-devel harfbuzz-devel pulseaudio-libs-devel \
     alsa-lib-devel libgcrypt-devel libsecret-devel libva-devel libdrm-devel hwdata google-noto-color-emoji-fonts
@@ -105,7 +130,7 @@ minimum above. Enable CodeReady Linux Builder for the development packages:
 ```sh
 sudo subscription-manager repos --enable "codeready-builder-for-rhel-10-$(arch)-rpms"
 sudo dnf install gcc gcc-c++ make cmake ninja-build pkgconf-pkg-config autoconf automake \
-    libtool flex bison nasm python3 python3-pip python3-devel curl git ca-certificates \
+    libtool flex bison nasm which python3 python3-pip python3-devel curl git ca-certificates \
     openssl-devel zlib-ng-compat-devel ncurses-devel glib2-devel pango-devel cairo-devel librsvg2-devel \
     fontconfig-devel freetype-devel fribidi-devel harfbuzz-devel pulseaudio-libs-devel \
     alsa-lib-devel libgcrypt-devel libsecret-devel libva-devel libdrm-devel hwdata
@@ -332,6 +357,155 @@ macOS on ARM64) run on every PR. Sanitizers and coverage
 use separate Linux x86_64 jobs; CI never multiplies build and test concurrency
 by starting three variants on one runner.
 
+A native build like this one uses your distribution's compiler and libraries.
+CI does not, so a native pass does not predict CI. Before pushing, run the CI
+jobs themselves as described below.
+
+### Reproduce CI locally
+
+On GitHub, each Linux job runs inside one container image, and `tools/ci.py`
+runs the same jobs in the same image on your machine. The image holds the whole
+toolchain: Ubuntu 24.04 packages from a dated archive snapshot, GCC 13, CMake
+3.31.6, Ninja 1.13.2, Clang 18's analyzer, CPython 3.13.18 with
+`requirements/ci-linux-py313.txt`, actionlint, and every library from
+`dist/dependencies.json`, already compiled. A job compiles only Papo TUI.
+
+You need Docker with Buildx and Python 3.10 or newer on the host. Run every
+command from the checkout or a worktree:
+
+```sh
+python3 tools/ci.py run                      # quality, release, sanitizers and coverage together
+python3 tools/ci.py run quality              # formatting, lint, contract and workflow checks
+python3 tools/ci.py run linux-release --stage build
+python3 tools/ci.py run linux-sanitizers -- --case 'emojis-terminal/EmojiTerminal.test_grouping_survives_prepend_scroll_and_resize'
+python3 tools/ci.py shell                    # interactive shell in the same image
+```
+
+The jobs are `quality`, `linux-release`, `linux-sanitizers` and
+`linux-coverage`. With no job named, they all run in parallel and write their
+logs to `build/toolchain/logs`. Builds go to `build/toolchain/<arch>/<variant>`,
+apart from native builds; reports go to each build's `ci-logs`. Options after
+`--` go to `dist/build.py`'s test stage, as in
+[Select or reproduce a test](#select-or-reproduce-a-test). `quality` also
+builds a release tree of its own in `build/toolchain/<arch>/analysis` and runs
+Clang's static analyzer on it: the same optimized build that the release
+packaging analyzes, so a finding that only shows there fails the pull request
+first.
+
+On GitHub, a pull request runs `linux-release` and `windows-release` in groups
+of feature areas on each architecture, each group on its own runner with the
+same 4 CPUs and 4 concurrent tests, so the jobs finish in a few minutes instead
+of a quarter of an hour. `tests/ci_groups.json` lists the groups of each
+platform and the areas of `tests/areas.json` each one runs, chosen so the jobs
+last about as long; a group that takes longer runs in parts, such as Linux's
+`media` in two. A test of several areas runs in the first group, in the order of
+the file, that lists one of them, so every test runs in exactly one job. Each
+job builds the variant and runs its group: its name says which, as in
+**Linux (x86_64, conversations)** or **Build (windows, aarch64, messages-media)**.
+`linux-sanitizers` runs in two parts, every second scenario in name order.
+
+A local run without `--group` runs every test; to repeat what one job ran, pass
+its group, and its part when the group has several:
+
+```sh
+python3 tools/ci.py run linux-release --stage test -- --group conversations
+python3 tools/ci.py run linux-release --stage test -- --group media --shard 2/2
+python3 tools/ci.py run windows-release --stage test -- --group messages-media
+```
+
+When the balance of the groups drifts, move areas between them in
+`tests/ci_groups.json`; `tests/distribution` checks that each area belongs to
+one group of each platform and that the workflow runs every group and part.
+
+The image's name ends in a hash of the files it is built from. They are listed
+in `IMAGE_INPUTS` in `tools/ci.py`: the Dockerfile in `dist/ci/`, the system
+package list, the dependency locks and recipes, and the Python lock. The first
+run downloads the published image for that hash from
+`ghcr.io/prodesert22/papo-tui-ci`. When a change to those files has not been
+published yet, the first run builds the image from your checkout instead, which
+takes about 40 minutes. CI publishes the new image when the change is pushed,
+and pulling it then gives you the same bytes.
+
+Once an image was pulled or pushed, its id is recorded in
+`build/toolchain/images.json`, and later runs use it without asking the
+registry while the local image is still that one. An image that was only built
+locally is not recorded, so every run still looks for the published one.
+`--refresh` asks the registry anyway.
+
+Each job runs as your user and, as on a GitHub runner, gets 4 CPUs and 16 GB
+of memory. `--fast` lifts those limits so iteration uses every CPU; use a run
+without it before pushing, because tests that depend on timing are checked
+under the runner's limits. `--committed` tests a clean clone of `HEAD`, as
+GitHub checks it out, without uncommitted or ignored files. `--fresh` discards
+the job's previous build tree. `--full` runs the scheduled variant: every
+scenario under sanitizers or coverage, and repeats of the timing-sensitive
+scenarios.
+
+To check that a GitHub run used the same tools as yours, compare the
+environment each one recorded:
+
+```sh
+python3 tools/ci.py compare <run-id> --variant release
+```
+
+It lists the compiler, CMake, FFmpeg, fonts, Python packages and toolchain
+image of both runs, and exits with an error when any of them differ.
+
+To change the toolchain, edit one of the image's inputs, for example a version
+in `dist/dependencies.json` or a package in `dist/linux-deps.sh`, and move
+`APT_SNAPSHOT` in `dist/ci/Dockerfile` to a newer date when the system packages
+should change. Then run any job: the new image is built locally and published
+by CI after the push. An image tag is never overwritten. Linux ARM64 uses the
+same Dockerfile on a native GitHub runner; running it locally on x86_64 needs
+QEMU emulation and is much slower.
+
+#### Windows
+
+The Windows jobs use a pinned toolchain too. Instead of an image, it is an
+archive of `C:\papo-ci`, published beside the Linux image as
+`windows-<arch>-<hash>`. It holds MSYS2 with the packages listed in
+`dist/windows/toolchain.json`, CPython 3.13.18 with
+`requirements/ci-windows-py313.txt`, and the locked libraries, already
+compiled. `dist/windows/toolchain.py` builds it, and its hash covers the inputs
+listed in `TOOLCHAIN_INPUTS` in `tools/ci_windows.py`. The checkout is always
+reached through `C:\papo-ci\src`, so a GitHub runner and your machine compile
+the same paths.
+
+MSYS2 has no dated package snapshots, so its packages are fixed when an archive
+is built and stay fixed until an input changes. To take newer MSYS2 packages,
+change `epoch` in `dist/windows/toolchain.json`. The list of installed packages
+is kept in `C:\papo-ci\msys2-packages.txt`.
+
+On Windows, run the job with any Python 3.12 or newer:
+
+```sh
+python tools/ci.py run windows-release
+python tools/ci.py run windows-release --stage test -- --case windows-terminal
+```
+
+On Linux, the same command hands the job to the Windows 11 x86_64 VM described
+below and follows its log. Windows ARM64 runs only on GitHub, with its own
+pinned archive.
+
+```sh
+python3 tools/ci.py run windows-release
+python3 tools/ci.py run linux-release windows-release   # Linux and Windows together
+```
+
+The VM is a [dockur/windows](https://github.com/dockur/windows) container named
+`papo-windows`, using KVM, with 4 CPUs and 16 GB like a GitHub runner
+(`CPU_CORES=4`, `RAM_SIZE=16G`): with more CPUs, timing differences seen on
+GitHub do not show. Its folders are under `build/windows-vm` of the main
+checkout. `storage` holds the disk. `oem` receives `tools/windows_vm/install.bat`
+and `tools/windows_vm/loop.bat`, with the Python 3.13 installer and the MSYS2
+base installer named in those scripts. `shared` is the VM's
+`\\host.lan\Data`. On first logon, the VM installs Python and MSYS2 and
+registers the job loop. `tools/ci.py` copies the files a commit would hold to
+`shared/ci/<job>/src` and queues `shared/jobs/job.sh`. The VM then unpacks the
+published Windows archive, or builds it the first time, and writes the log and
+exit code beside the copy. Set `PAPO_WINDOWS_VM` to use a VM folder elsewhere,
+and `PAPO_WINDOWS_CONTAINER` for another container name.
+
 ### Select or reproduce a test
 
 Every unittest method has a stable CTest name. Graphics scenarios additionally
@@ -356,8 +530,9 @@ On a 24-CPU host the whole suite took about 4 minutes with 12 processes and
 about 12 minutes with four; keep such comparisons under `build/reports/`.
 Multiple local `--variants release,sanitizers,coverage` execute sequentially.
 For separate compilation and test stages, run the build command with
-`--build-only`, then repeat it with `--test-only`. CI saves verified dependencies
-between these stages, so test failures preserve the compiled dependency cache.
+`--build-only`, then repeat it with `--test-only`. On Windows, CI saves verified
+dependencies between these stages, so test failures preserve the compiled
+dependency cache; on Linux the dependencies are part of the toolchain image.
 
 ### Run only the tests a change affects
 
@@ -409,9 +584,31 @@ ctest --test-dir build/ci/release --output-on-failure -L '^area:voice$'
 python tools/quality.py
 ```
 
-A test's `send()` delivers input; it does not establish that rendering or a
-network operation has finished. Shared terminal helpers belong in
-`tests/support`, with explicit waits for visible state or mock events. Test
+Terminal tests drive `papo-tui-test`, built with `BUILD_TESTING` and never
+installed: the same objects as `papo-tui` plus `src/app/test_sync.c`, which takes
+the place of the empty `test_sync_none.c` every other target gets. Started by the
+harness with `PAPO_TEST_SYNC=1` on a terminal, it writes private `OSC 7777`
+messages made of numbers only (`tests/support/terminal_sync.py`): when the first
+screen can be drawn, when each frame begins and ends, how many network requests
+and how much local work (worker tasks, media waiting for a download) are still
+running, and when the input before a marker was handled. `send()` and `click()`
+write the keys followed by a marker, a private character, and return after the
+program acknowledged it and settled. `resize()` waits for a frame at the new size.
+`read()` returns once every marker was acknowledged, no frame is half written and
+the work has finished, except the requests a fixture keeps waiting on purpose
+with `MockServer.withhold()` or `hold()`: the test decides when those answer.
+A wait that runs out fails with what the program last said, its output and its
+screen. Inside a paste, or after an unfinished escape sequence, no marker is sent;
+`send_raw()` types without a marker for tests of timing itself. `poll()` returns
+when its time is up and is only for measuring output while it flows, as the
+playback cadence checks do. Tests of the executable itself, `message-send-product`
+and Windows, where ConPTY is not synchronized yet, drive `papo-tui` with
+`sync=False`: `read()` then returns only when output has paused, which does not
+tell an answer still on its way from one that never comes, so wait for the state
+the next step depends on. `dist/package.py` refuses a package that contains
+`papo-tui-test` or an executable that knows `PAPO_TEST_SYNC`. Shared terminal
+helpers belong in `tests/support`, with explicit waits for visible state or
+mock events. Test
 modules must be importable without consuming arguments or starting services.
 Register probe shutdown with the mock's `client_cleanup` so the client can
 finish its HTTP/WS close handshake before the server and handlers stop.
@@ -483,6 +680,70 @@ CI sets `PAPO_TEST_REQUIRED=1`: an ignored case fails unless its exact ID and
 reason are declared for that platform in `tests/platforms.json`. Ad hoc local
 runs still report capability skips explicitly.
 
+### Measure unstable tests
+
+One green run says little about a test that fails once in a hundred. Two
+commands measure that on Linux, in the CI image and with a job's 4 CPUs and
+16 GB:
+
+```sh
+python3 tools/ci.py stability linux-release --runs 20
+python3 tools/ci.py stress 'session-terminal/SessionTerminal.test_refresh_revocation_returns_editable_login' --copies 64 --runs 300
+```
+
+`stability` repeats a whole job. `stress` repeats one scenario, `--copies` at a
+time, which shows races that need a busy machine; `--copies 1` runs it alone. It
+refuses several copies of a scenario that CTest never runs beside others that
+share its resources. Each run keeps the scenario's own time limit.
+
+Both test a frozen copy of the checkout, including uncommitted files, so you can
+go on editing while they run. Nothing is committed: the copy is identified by
+its commit and a hash of its files, and is refused if it changed later. `--ref`
+measures a commit instead, even one older than these commands, when its
+toolchain image is published or local. Neither command builds an image, and
+both stop when less than 20 GiB of disk are free.
+
+Neither command retries anything:
+
+- A series counts an attempt as **clean** only when every case the build
+  registers ran exactly once and passed, or skipped itself as it declares. A
+  failed, missing, repeated, unexpected or never started case, a process killed
+  for lack of memory or unreadable results make it **failed**.
+- An attempt that does not finish is **interrupted**. Its cases prove nothing,
+  and it ends a streak of clean runs, so stopping a run that is going badly does
+  not hide it.
+- An attempt that Docker could not start is **not-started**. It is recorded but
+  does not count.
+- An interrupted or not-started attempt stops the series. The same command
+  continues it, up to `--runs` clean or failed attempts in total. A series
+  refuses to continue with another source, toolchain, kernel or CPU layout;
+  `--name` starts another one.
+- `clean_rate_lower_bound_95` appears only when no attempt of the series failed
+  or was interrupted. After a failure, fix its cause and start a new series:
+  repeating the same revision until enough runs in a row are clean is retrying
+  until it passes. The bound also assumes independent runs under the same
+  conditions, so keep the machine free of other work. 60 clean runs support
+  "at least 95% of full runs are clean" with 95% confidence. They do not prove
+  that no rare failure is left, and say nothing about Windows.
+
+Before and after each run, the results and CTest's recorded durations are moved
+out of the build tree. With those durations, CTest starts the slowest tests
+first. A build tree that is used again, as `tools/ci.py run` does, therefore
+runs its tests in another order than the fresh checkout of a GitHub runner.
+
+Results are under `build/stability`. A series in `series/<name>` holds
+`attempts.jsonl` (every attempt), `cases.jsonl` (every case of every attempt,
+with its source, toolchain, layout and load), `summary.json`, and the logs, JUnit
+results and diagnostics of each attempt in `runs`. A stress run in
+`stress/<time>-<source>-<case>` holds `results.jsonl`, `summary.json` and each
+run's output and reports. The frozen copies and their build trees are in
+`sources`. Nothing is deleted automatically.
+
+`silent_timeouts` counts waits of the test harness that ran out without failing
+their test: `resize`, when `papo-tui` did not redraw at the new size. The test
+then went on with a screen that was not ready, so look there first when it fails
+later. Each case's `result.json` lists its own.
+
 ### Voice call diagnostics
 
 To diagnose a voice call against a real instance, set `PAPO_VOICE_DIAGNOSTICS`
@@ -496,8 +757,28 @@ microphone packet gate and, every 2 seconds, the RTP statistics:
 - the server's receiver reports for your audio;
 - inbound packets for each audio slot.
 
+It also names what each screen is decoded and encoded with, the graphics
+card's elements or the processor's: `screen decoder for line 0: vah264dec`,
+`screen encoder: vah264enc, sized by vapostproc, 4000 kbit/s`, and a line for
+each one that failed and gave its place to the next. When the computer's sound
+goes with a shared screen it says so, and names each program whose sound it
+takes by the sound server's number for its stream: `screen sound: what other
+programs play`, `screen sound: program 167`, `screen sound: program 167 left:
+…`.
+
 ICE credentials, DTLS fingerprints, candidate addresses and connection
 addresses are removed. Keep these files under `build/`.
+
+### Video player diagnostics
+
+To see whether the graphics card decodes a video, set `PAPO_VIDEO_DIAGNOSTICS`
+to a file path, for example
+`PAPO_VIDEO_DIAGNOSTICS=build/video.log ./build/papo-tui`. On Linux the file is
+created with mode 0600. Each video opened adds `open hwdec auto-copy`, or
+`open hwdec no` when **Aceleração por hardware** is unchecked, and libmpv's
+answer follows as `decoder hwdec-current <name>`: `no` for the processor,
+otherwise the interface in use, such as `vaapi-copy` or `d3d11va-copy`. Nothing
+about what is played is recorded.
 
 ### Notification sounds
 
@@ -639,8 +920,8 @@ It holds the installed tree under one folder, `papo-tui-<v>/`, with the word
 folder of the expected version, `bin/papo-tui`, the word, and no link or entry
 leaving the folder (`src/platform/self_install.c`,
 `tests/unit/test_self_install.c`). An archive packed by hand without the word is
-downloaded and then refused. `dist/linux-release.sh` and `dist/release.py` do
-not list this format yet.
+downloaded and then refused. `dist/linux-release.sh` makes it on Ubuntu;
+`dist/release.py` does not list this format yet.
 
 Before replacing a folder the program checks that every name at its top and
 one level down (`bin/…`, `lib/…`, `share/…`) also exists in the new tree, so a
@@ -725,11 +1006,11 @@ From a checkout of that build system, copy this repository's recipe and run:
 
 ```sh
 mkdir -p packages/papo-tui
-cp /path/to/papo-tui/dist/termux/build.sh packages/papo-tui/build.sh
+cp /path/to/papo-tui/dist/termux/build.sh packages/papo-tui/
 ./scripts/run-docker.sh ./build-package.sh -I -a aarch64 papo-tui
 ```
 
-The recipe pins the v1.0.0-beta.2 source archive and its SHA-256. It targets Android 9
+The recipe pins the v1.0.0 source archive and its SHA-256. It targets Android 9
 (API 28), uses published Termux dependencies and disables desktop credential
 storage, desktop notifications and native desktop file dialogs. The Termux
 ncurses package contains a patched 6.5 snapshot; the recipe permits that version
@@ -916,6 +1197,33 @@ both ZIP and installer. For ARM64, use the CLANGARM64 build and `aarch64` in
 both commands. The package tool also writes the application and dependency
 source archives.
 
+To build every Linux and Windows package of an existing release tag on
+GitHub's native x86_64 and ARM64 runners, which also covers Windows on ARM64
+that a x86_64 host cannot emulate, run the **Release packages** workflow by
+hand:
+
+```sh
+gh workflow run release-packages.yml -f tag=v1.0.0
+gh run download <run-id> --pattern 'packages-*'
+```
+
+`-f systems=linux` or `-f systems=windows` packages only that system.
+
+Linux runs the steps of a release in CI, `dist/ci_linux.py` included, except
+that each distribution builds without running the suite again: CI ran it on
+the same tree in its toolchain, while some media tests fail in the plain
+distribution containers. Each package is then installed and the installed
+program tested, as for the 1.0.0 pre-releases. Each Windows architecture builds
+and tests in its pinned toolchain, as in CI, then runs
+`dist/windows/package-release.sh`, with the runner's WSL launcher removed so
+that the native Python finds the toolchain's `bash`. Both check that the tag
+names the checked-out version. The tooling that runs on the runner itself,
+`dist/release.py`, `dist/assemble.py`, `dist/arch/verify.sh` and
+`dist/windows/verify.py`, comes from the
+workflow's revision, so its fixes also apply to older tags; the program and its
+packages come from the tag alone. The packages come back as the
+`packages-<system>-<arch>` artifacts, unsigned; the workflow publishes nothing.
+
 ### Complete Linux release matrix and checksums
 
 On a native Ubuntu runner, install **Docker Engine**, enable access to its
@@ -949,8 +1257,10 @@ architectures into one directory, validate the complete release and create
 python dist/release.py v0.5.0 --assets build/artifacts
 ```
 
-This final check requires the complete asset set, including source archives;
-it rejects missing or extra artifacts. It does not publish a release. For a
+This final check requires the complete asset set, including the source archive
+`papo-tui-<version>-source.tar.gz`; it rejects missing or extra artifacts, so
+the dependency and Flatpak `*sources.tar.gz` archives, which are never
+published, must be left out. It does not publish a release. For a
 single local package, use its per-format commands above without this final
 all-platform check.
 
@@ -974,27 +1284,66 @@ alongside them. This manual command does not validate release completeness.
 Prepare versions on `dev` and open a pull request to `main`. Release-preparation
 commit titles use English and start with `Release MAJOR.MINOR.PATCH: ...`.
 Update CMakeLists.txt, CHANGELOG.md and the complete versioned release notes,
-consolidating Unreleased and leaving it empty in the same commit. Release
-automation requires a push to main that increases the CMake version; published
-releases and existing tags are never replaced or moved.
+consolidating Unreleased and leaving it empty in the same commit.
 
-A pre-release such as **0.6.0-beta.1** is published from its tag instead of
+Before merging, rehearse the release on the pull request's branch:
+
+```sh
+gh workflow run release.yml --ref release-1.0.2
+```
+
+The rehearsal checks the version and its notes as the tag will, then runs the
+release's builds, tests and packages on every target, without creating a tag
+or a release. Merging into `main` releases nothing by itself. After the merge,
+sign an annotated tag on the merge commit and push it:
+
+```sh
+git switch main && git pull --ff-only
+git tag --sign v1.0.2 --message "Papo TUI 1.0.2"
+git push origin v1.0.2
+```
+
+The tag runs the Release workflow. It refuses a tag whose signature GitHub does
+not verify, a final tag whose commit is not on `main`, and a tag that differs
+from the CMake version or has no notes. It builds, tests and packages every
+target, then creates a **draft** release with the packages, the source archive
+and `SHA256SUMS`. The sources of the dependencies are never release assets: they
+stay in the run's `sources-*` artifacts, which expire, so keep a copy of them.
+A published release is never replaced.
+
+Build the Termux package from the tag (see [Termux](#termux-android-arm64)),
+setting `TERMUX_PKG_VERSION` and `TERMUX_PKG_SHA256` in the copied recipe to the
+tag and its archive,
+`https://codeload.github.com/prodesert22/papo-tui/tar.gz/refs/tags/v1.0.2`.
+Then sign the release on the machine that holds the release key:
+
+```sh
+dist/sign-release.sh v1.0.2 /path/to/termux-packages/output/papo-tui_1.0.2_aarch64.deb
+```
+
+It needs gh, Docker, Python 3 and gpg with the key's passphrase cached by
+gpg-agent. It downloads the draft into `build/sign-v1.0.2`, signs the DEBs with
+debsigs, the RPMs with rpmsign, the Flatpak commits, the Arch packages with a
+detached `.sig` and every file with an armored `.asc`, and writes `SHA256SUMS`
+and its signature. It then checks each signature, that signing changed nothing
+but signatures, that the x86_64 packages install and that the files are the
+release's set. It publishes nothing: it prints the two commands that replace the
+draft's files with the signed ones and publish the draft.
+
+A pre-release such as **0.6.0-beta.1** comes from its own branch instead of
 `main`. In CMakeLists.txt, keep the next version in `project(... VERSION 0.6.0)`
 and set `PAPO_VERSION_PRERELEASE` to `alpha.N`, `beta.N` or `rc.N`; leave it
 empty for the final release. Add `releases/v0.6.0-beta.1.md`, without a
 CHANGELOG.md entry and without emptying Unreleased, which the final release
-consolidates. Commit, push the branch, then push an annotated tag at that
-commit:
+consolidates. Commit, push the branch, then push a signed tag at that commit:
 
 ```sh
-git tag --annotate v0.6.0-beta.1 --message v0.6.0-beta.1
+git tag --sign v0.6.0-beta.1 --message "Papo TUI 0.6.0-beta.1"
 git push origin v0.6.0-beta.1
 ```
 
-The tag runs the same builds, tests and packages as a final release and
-publishes them as a GitHub pre-release that never becomes the latest release.
+The tag runs the same builds, tests and packages as a final release and drafts
+a GitHub pre-release, which publishing never makes the latest release.
 Package versions keep the label where each format orders it before the final
 version: `0.6.0~beta.1` in DEB and RPM, `0.6.0beta1` in the Arch package and
-`0.6.0-beta.1` in file names and `papo-tui --version`. A tag that does not
-match the CMake version, or has no notes, publishes nothing. Merging a
-pre-release version into `main` creates no tag.
+`0.6.0-beta.1` in file names and `papo-tui --version`.

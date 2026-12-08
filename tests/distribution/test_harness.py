@@ -1,5 +1,6 @@
 """Regression tests for discovery, isolation, reports and synthetic server failure propagation."""
 
+import http.client
 import importlib.util
 import json
 import os
@@ -7,9 +8,11 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import urllib.error
 import urllib.request
 import websocket
 
@@ -114,6 +117,69 @@ class HarnessTests(unittest.TestCase):
         self.assertFalse(server.thread.is_alive())
         self.assertEqual(server.server.fileno(), -1)
 
+    def request(self, server, path, answers):
+        """GET path in another thread, adding its status, or None when the server closed it."""
+
+        def get():
+            try:
+                with urllib.request.urlopen(server.url + path, timeout=5) as response:
+                    answers.append((path, response.status))
+            except urllib.error.HTTPError as error:
+                answers.append((path, error.code))
+                error.close()
+            except (OSError, http.client.HTTPException):
+                answers.append((path, None))
+
+        thread = threading.Thread(target=get)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        return thread
+
+    def test_only_the_next_matching_answer_is_held(self):
+        answers = []
+        with MockServer() as server:
+            held = server.hold("GET", "/server")
+            waiting = self.request(server, "/server?query=1", answers)
+            self.assertTrue(held.reached.wait(5))
+            for path in ("/health", "/server"):
+                self.request(server, path, answers).join(5)
+            self.assertEqual(answers, [("/health", 200), ("/server", 200)])
+            # The server had already handled the request: only its answer was missing.
+            self.assertEqual(sum("/server" in request[1] for request in server.requests), 2)
+            held.release()
+            waiting.join(5)
+            # The query plays no part in the match, and an error is an answer like any other.
+            self.assertEqual(answers[-1], ("/server?query=1", 404))
+
+    def test_an_answer_that_is_never_released_fails_the_test(self):
+        server, answers = MockServer(), []
+        with self.assertRaisesRegex(AssertionError, "GET /papo/health was held .* not released"):
+            with server:
+                server.hold("GET", "/health", seconds=0.01)
+                self.request(server, "/health", answers).join(5)
+        self.assertEqual(answers, [("/health", None)])
+        self.assertFalse(server.thread.is_alive())
+
+    def test_a_held_answer_never_blocks_shutdown_or_a_restart(self):
+        answers = []
+        with MockServer() as server:
+            held = server.hold("GET", "/health", seconds=60)
+            self.request(server, "/health", answers)
+            self.assertTrue(held.reached.wait(5))
+            server.power_off()
+            self.assertFalse(server.server.handlers)
+            server.power_on()
+            # A hold whose request never came does not survive the restart either.
+            self.request(server, "/health", answers).join(5)
+            self.assertEqual(answers[-1], ("/health", 200))
+            held = server.hold("GET", "/server", seconds=60)
+            last = self.request(server, "/server", answers)
+            self.assertTrue(held.reached.wait(5))
+        last.join(5)
+        self.assertFalse(last.is_alive())
+        self.assertFalse(server.thread.is_alive())
+        self.assertFalse(server.server.handlers)
+
     def test_websocket_client_finishes_close_before_handlers_stop(self):
         server = MockServer()
         with server:
@@ -168,6 +234,29 @@ class HarnessTests(unittest.TestCase):
                     )
                 )
                 self.assertFalse(report["success"])
+
+    def test_runner_reports_silent_timeouts_without_failing_the_case(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            script = directory / "fixture.py"
+            script.write_text(
+                "import unittest\nimport test_context\n"
+                "class Cases(unittest.TestCase):\n"
+                "    def test_waited(self): test_context.silent_timeouts.append('resize')\n",
+                encoding="utf-8",
+            )
+            command = [sys.executable, str(ROOT / "tests/support/run_case.py")]
+            command += ["--script", str(script), "--case", "Cases.test_waited", "--"]
+            env = dict(os.environ, PAPO_TEST_REPORTS=str(directory / "results"))
+            result = subprocess.run(command, env=env, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            report = json.loads(
+                (directory / "results/fixture.Cases.test_waited/result.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertTrue(report["success"])
+            self.assertEqual(report["silent_timeouts"], ["resize"])
 
     def test_runner_preserves_explicit_skip_and_already_closed_terminal(self):
         with tempfile.TemporaryDirectory() as folder:

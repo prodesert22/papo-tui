@@ -5,6 +5,41 @@ if(PAPO_VOICE)
     target_link_libraries(voice-test PRIVATE papo_auth)
     target_compile_options(voice-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
     papo_add_test(NAME voice-state-unit COMMAND voice-test LABELS voice)
+    # A plugin no installation has, in a directory inside another, as a package keeps the plugins of
+    # a graphics card inside its plugin directory.
+    add_library(gstpapotest MODULE tests/support/voice_test_plugin.c)
+    target_link_libraries(gstpapotest PRIVATE PkgConfig::GSTREAMER)
+    set_target_properties(
+        gstpapotest
+        PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-plugins/hardware"
+                   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-plugins/hardware")
+    add_executable(voice-codec-test tests/unit/test_voice_codec.c)
+    target_link_libraries(voice-codec-test PRIVATE papo_auth)
+    target_compile_options(voice-codec-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    add_dependencies(voice-codec-test gstpapotest)
+    papo_add_test(
+        NAME
+        voice-codec-unit
+        COMMAND
+        voice-codec-test
+        "${CMAKE_CURRENT_BINARY_DIR}/test-plugins"
+        LABELS
+        voice
+        media)
+    add_executable(voice-standins-test tests/unit/test_voice_standins.c
+                                       tests/support/voice_standins.c)
+    target_include_directories(voice-standins-test PRIVATE tests/support)
+    target_link_libraries(voice-standins-test PRIVATE papo_auth)
+    target_compile_options(voice-standins-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    papo_add_test(
+        NAME
+        voice-standins-unit
+        COMMAND
+        voice-standins-test
+        LABELS
+        voice
+        media)
+    papo_set_tests_properties(voice-standins-unit PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(voice-audio-test tests/integration/test_voice_audio.c
                                     tests/support/voice_devices.c)
     target_include_directories(voice-audio-test PRIVATE tests/support)
@@ -19,7 +54,235 @@ if(PAPO_VOICE)
         voice
         audio)
     papo_set_tests_properties(voice-audio-integration PROPERTIES TIMEOUT 25)
+    add_executable(voice-video-test tests/integration/test_voice_video.c
+                                    tests/support/voice_devices.c tests/support/voice_peer.c)
+    target_include_directories(voice-video-test PRIVATE tests/support)
+    target_link_libraries(voice-video-test PRIVATE papo_auth)
+    target_compile_options(voice-video-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    papo_add_test(
+        NAME
+        voice-video-integration
+        COMMAND
+        voice-video-test
+        LABELS
+        voice
+        media)
+    papo_set_tests_properties(voice-video-integration PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
+    papo_add_test(
+        NAME
+        voice-video-h264-integration
+        COMMAND
+        voice-video-test
+        H264
+        LABELS
+        voice
+        media)
+    papo_set_tests_properties(voice-video-h264-integration PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE
+                              77)
+    add_executable(
+        voice-hardware-receive-test
+        tests/integration/test_voice_hardware_receive.c tests/support/voice_devices.c
+        tests/support/voice_peer.c tests/support/voice_standins.c)
+    target_include_directories(voice-hardware-receive-test PRIVATE tests/support)
+    target_link_libraries(voice-hardware-receive-test PRIVATE papo_auth)
+    target_compile_options(voice-hardware-receive-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic
+                                                               -Werror)
+    papo_add_test(
+        NAME
+        voice-hardware-receive-card
+        COMMAND
+        voice-hardware-receive-test
+        card
+        LABELS
+        voice
+        media)
+    papo_add_test(
+        NAME
+        voice-hardware-receive-off
+        COMMAND
+        voice-hardware-receive-test
+        off
+        LABELS
+        voice
+        media)
+    papo_add_test(
+        NAME
+        voice-hardware-receive-breaks
+        COMMAND
+        voice-hardware-receive-test
+        breaks
+        LABELS
+        voice
+        media)
+    papo_add_test(
+        NAME
+        voice-hardware-receive-silent
+        COMMAND
+        voice-hardware-receive-test
+        silent
+        LABELS
+        voice
+        media)
+    papo_add_test(
+        NAME
+        voice-hardware-receive-refuses
+        COMMAND
+        voice-hardware-receive-test
+        refuses
+        LABELS
+        voice
+        media)
+    papo_set_tests_properties(
+        voice-hardware-receive-card
+        voice-hardware-receive-off
+        voice-hardware-receive-breaks
+        voice-hardware-receive-silent
+        voice-hardware-receive-refuses
+        PROPERTIES
+        TIMEOUT
+        40
+        SKIP_RETURN_CODE
+        77
+        RESOURCE_LOCK
+        voice-media)
+    add_executable(voice-screen-audio-test tests/integration/test_voice_screen_audio.c
+                                           tests/support/voice_devices.c tests/support/voice_peer.c)
+    target_include_directories(voice-screen-audio-test PRIVATE tests/support)
+    target_link_libraries(voice-screen-audio-test PRIVATE papo_auth)
+    target_compile_options(voice-screen-audio-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic
+                                                           -Werror)
+    papo_add_test(
+        NAME
+        voice-screen-audio-integration
+        COMMAND
+        voice-screen-audio-test
+        LABELS
+        voice
+        audio)
+    papo_set_tests_properties(voice-screen-audio-integration PROPERTIES TIMEOUT 30)
+    add_executable(voice-share-test tests/integration/test_voice_share.c
+                                    tests/support/voice_devices.c tests/support/voice_peer.c)
+    target_include_directories(voice-share-test PRIVATE tests/support)
+    target_link_libraries(voice-share-test PRIVATE papo_auth)
+    target_compile_options(voice-share-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    papo_add_test(
+        NAME
+        voice-share-integration
+        COMMAND
+        voice-share-test
+        LABELS
+        voice
+        media)
+    papo_set_tests_properties(voice-share-integration PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE 77)
+    papo_add_test(
+        NAME
+        voice-share-h264-integration
+        COMMAND
+        voice-share-test
+        H264
+        LABELS
+        voice
+        media)
+    papo_set_tests_properties(voice-share-h264-integration PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE
+                              77)
+    add_executable(voice-share-sound-test tests/integration/test_voice_share_sound.c
+                                          tests/support/voice_devices.c tests/support/voice_peer.c)
+    target_include_directories(voice-share-sound-test PRIVATE tests/support)
+    target_link_libraries(voice-share-sound-test PRIVATE papo_auth)
+    target_compile_options(voice-share-sound-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+    papo_add_test(
+        NAME
+        voice-share-sound-integration
+        COMMAND
+        voice-share-sound-test
+        LABELS
+        voice
+        media)
+    papo_set_tests_properties(voice-share-sound-integration PROPERTIES TIMEOUT 40 SKIP_RETURN_CODE
+                              77)
+    add_executable(
+        voice-hardware-share-test
+        tests/integration/test_voice_hardware_share.c tests/support/voice_devices.c
+        tests/support/voice_peer.c tests/support/voice_standins.c)
+    target_include_directories(voice-hardware-share-test PRIVATE tests/support)
+    target_link_libraries(voice-hardware-share-test PRIVATE papo_auth)
+    target_compile_options(voice-hardware-share-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic
+                                                             -Werror)
+    # Each scenario is a whole call in a process of its own.
+    foreach(
+        scenario
+        card
+        ratio
+        off
+        refuses
+        silent
+        breaks
+        sizing)
+        papo_add_test(
+            NAME
+            voice-hardware-share-${scenario}
+            COMMAND
+            voice-hardware-share-test
+            ${scenario}
+            LABELS
+            voice
+            media)
+        papo_set_tests_properties(
+            voice-hardware-share-${scenario}
+            PROPERTIES
+            TIMEOUT
+            40
+            SKIP_RETURN_CODE
+            77
+            RESOURCE_LOCK
+            voice-media)
+    endforeach()
+    # Each of these runs a WebRTC call in real time, with pauses that prove something stopped: side
+    # by side on a runner's four CPUs they slow each other past their limits. The unit tests are in
+    # the same line: the first GStreamer programs after a toolchain is installed load every plugin
+    # for the first time, and three doing it at once on Windows took 23 to 31 s each, past the limit
+    # of a call test.
+    papo_set_tests_properties(
+        voice-codec-unit
+        voice-standins-unit
+        voice-audio-integration
+        voice-video-integration
+        voice-video-h264-integration
+        voice-screen-audio-integration
+        voice-share-integration
+        voice-share-h264-integration
+        voice-share-sound-integration
+        PROPERTIES
+        RESOURCE_LOCK
+        voice-media)
 endif()
+add_executable(call-grid-test tests/unit/test_call_grid.c src/ui/components/call_grid.c)
+target_include_directories(call-grid-test PRIVATE src)
+target_compile_options(call-grid-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+papo_add_test(
+    NAME
+    call-grid-unit
+    COMMAND
+    call-grid-test
+    LABELS
+    voice
+    ui)
+add_executable(screen-capture-test tests/unit/test_screen_capture.c
+                                   src/platform/${PAPO_PLATFORM}/screen_capture.c)
+target_include_directories(screen-capture-test PRIVATE src)
+target_link_libraries(screen-capture-test PRIVATE PkgConfig::GLIB PkgConfig::GMODULE)
+if(GIO_UNIX_FOUND)
+    target_link_libraries(screen-capture-test PRIVATE PkgConfig::GIO PkgConfig::GIO_UNIX)
+endif()
+target_compile_options(screen-capture-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic -Werror)
+papo_add_test(
+    NAME
+    screen-capture-unit
+    COMMAND
+    screen-capture-test
+    LABELS
+    voice
+    platform)
 add_executable(channel-mutes-test tests/unit/test_channel_mutes.c)
 target_link_libraries(channel-mutes-test PRIVATE papo_auth)
 papo_add_test(NAME channel-mutes-unit COMMAND channel-mutes-test LABELS notifications)
@@ -255,17 +518,27 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_terminal_title.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     ui
     notifications)
+papo_add_test(
+    NAME
+    mark-read-terminal
+    COMMAND
+    ${Python3_EXECUTABLE}
+    ${PROJECT_SOURCE_DIR}/tests/terminal/test_mark_read_terminal.py
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
+    LABELS
+    notifications
+    dms)
 papo_add_test(
     NAME
     message-interactions-terminal
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_message_interactions.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     interactions)
 papo_add_test(
@@ -274,7 +547,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_discovery_terminal.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     search)
 papo_add_test(
@@ -283,7 +556,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_permissions.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     permissions)
 papo_add_test(
@@ -292,7 +565,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_members.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     members)
 papo_add_test(
@@ -301,7 +574,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_profile_edit.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     profiles)
 papo_add_test(
@@ -310,7 +583,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_password_terminal.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     auth)
 papo_add_test(
@@ -319,7 +592,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_user_settings_terminal.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     settings)
 papo_add_test(
@@ -328,7 +601,7 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/terminal/test_server_settings.py
-    $<TARGET_FILE:papo-tui>
+    $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
     LABELS
     admin)
 
@@ -338,5 +611,14 @@ papo_add_test(
     COMMAND
     ${Python3_EXECUTABLE}
     ${PROJECT_SOURCE_DIR}/tests/unit/test_terminal_stream.py
+    LABELS
+    harness)
+
+papo_add_test(
+    NAME
+    terminal-sync-unit
+    COMMAND
+    ${Python3_EXECUTABLE}
+    ${PROJECT_SOURCE_DIR}/tests/unit/test_terminal_sync.py
     LABELS
     harness)

@@ -24,6 +24,8 @@ struct inbox {
     auth_client *auth;
     json_t *dms, *notifications, *events, *presence, *seen, *viewed, *messages, *alerts, *reads,
         *batch, *journal, *fresh, *unseen, *previews;
+    /* Messages deleted while this client watched: their records are no news. */
+    json_t *deleted;
     enum operation pending, action;
     bool want_dms, want_recent, want_newer, want_older, more, read_failed, presence_ready,
         presence_partial, open_cancelled;
@@ -171,9 +173,10 @@ inbox *inbox_create(auth_client *auth)
     b->unseen = json_object();
     b->previews = json_object();
     b->conversation_reads = json_object();
+    b->deleted = json_object();
     if (!b->dms || !b->notifications || !b->events || !b->presence || !b->seen || !b->viewed ||
         !b->messages || !b->alerts || !b->reads || !b->journal || !b->unseen || !b->previews ||
-        !b->conversation_reads) {
+        !b->conversation_reads || !b->deleted) {
         inbox_destroy(b);
         return NULL;
     }
@@ -199,6 +202,7 @@ void inbox_destroy(inbox *b)
     json_decref(b->unseen);
     json_decref(b->previews);
     json_decref(b->conversation_reads);
+    json_decref(b->deleted);
     channel_mutes_destroy(b->mutes);
     channel_notifications_destroy(b->local_notifications);
     free(b);
@@ -218,6 +222,7 @@ void inbox_reset(inbox *b)
     json_object_clear(b->unseen);
     json_object_clear(b->previews);
     json_object_clear(b->conversation_reads);
+    json_object_clear(b->deleted);
     channel_mutes_destroy(b->mutes);
     b->mutes = NULL;
     channel_notifications_destroy(b->local_notifications);
@@ -415,7 +420,11 @@ void inbox_observe_message(inbox *b, const json_t *message)
                             json_integer(json_array_size(attachments)));
         if (text_field(first, "mime_type", 127, false))
             json_object_set(preview, "attachment_mime", json_object_get(first, "mime_type"));
-        if (text_field(first, "original_file_name", 255, false))
+        /* A spoiler's name stays out of alerts; its kind of file is kept. */
+        if (json_is_true(json_object_get(first, "spoiler")) ||
+            attachment_spoiler_name(s(first, "original_file_name")))
+            json_object_set_new(preview, "attachment_spoiler", json_true());
+        else if (text_field(first, "original_file_name", 255, false))
             json_object_set(preview, "attachment_name",
                             json_object_get(first, "original_file_name"));
     }
@@ -473,6 +482,34 @@ static void local_alert(inbox *b, const json_t *event)
         trim(b->alerts, 256, 1024U * 1024U, false);
     json_decref(alert);
 }
+/* A deleted message is no news. Its live events go; a persisted record stays
+ * as the server keeps it, but no longer lights a badge or raises an alert. A
+ * DM whose newest message it was is listed again for its current state. */
+static void message_deleted(inbox *b, const char *id, const char *channel)
+{
+    bounded_key(b->deleted, id, json_true());
+    for (size_t i = 0; i < json_array_size(b->events);)
+        if (!strcmp(s(json_array_get(b->events, i), "message_id"), id))
+            json_array_remove(b->events, i);
+        else
+            ++i;
+    for (size_t i = 0; i < json_array_size(b->dms); ++i) {
+        json_t *dm = json_array_get(b->dms, i);
+        if (!strcmp(s(dm, "id"), channel) &&
+            !strcmp(s(json_object_get(dm, "last_message"), "id"), id)) {
+            b->want_dms = true;
+            break;
+        }
+    }
+    json_t *mark = json_object_get(b->unseen, channel);
+    if (mark && !strcmp(s(mark, "id"), id))
+        json_object_del(b->unseen, channel);
+    ++b->revision;
+}
+bool inbox_message_deleted(const inbox *b, const char *id)
+{
+    return id && json_object_get(b->deleted, id) != NULL;
+}
 bool inbox_event(inbox *b, const json_t *event)
 {
     const char *type = s(event, "type");
@@ -490,6 +527,12 @@ bool inbox_event(inbox *b, const json_t *event)
             b->want_dms = true;
         ++b->revision;
         return ok;
+    }
+    if (!strcmp(type, "message_delete")) {
+        if (!uuid_field(event, "id") || !uuid_field(event, "channel_id"))
+            return false;
+        message_deleted(b, s(event, "id"), s(event, "channel_id"));
+        return true;
     }
     if (!strcmp(type, "presence_sync")) {
         json_t *members = json_object_get(event, "members"), *next = json_object();
@@ -933,7 +976,9 @@ size_t inbox_unread(const inbox *b)
 {
     size_t n = 0, i;
     json_t *v;
-    json_array_foreach(b->notifications, i, v) if (!json_is_true(json_object_get(v, "read")))++ n;
+    json_array_foreach(b->notifications, i,
+                       v) if (!json_is_true(json_object_get(v, "read")) &&
+                              !inbox_message_deleted(b, s(v, "message_id")))++ n;
     return n;
 }
 static uint64_t wall_seconds(void)
@@ -1089,21 +1134,78 @@ void inbox_read_through(inbox *b, const char *channel, const json_t *cursor)
 }
 static bool badge_eligible(const inbox *b, const json_t *n, bool event)
 {
-    if (json_is_true(json_object_get(n, event ? "_viewed" : "read")))
+    if (json_is_true(json_object_get(n, event ? "_viewed" : "read")) ||
+        json_object_get(b->deleted, s(n, "message_id")))
         return false;
     const char *id = s(n, "message_id");
     const char *channel = event ? inbox_message_channel(b, id) : s(n, "channel_id");
     return !inbox_conversation_muted(b, channel) && !covered(b, n, event);
 }
-bool inbox_has_activity(const inbox *b)
+static const char *record_channel(const inbox *b, const json_t *n, bool event)
+{
+    return event ? inbox_message_channel(b, s(n, "message_id")) : s(n, "channel_id");
+}
+bool inbox_channel_activity(const inbox *b, const char *channel)
 {
     for (int event = 0; event < 2; ++event) {
         size_t i;
         json_t *n;
-        json_array_foreach(event ? b->events : b->notifications, i,
-                           n) if (badge_eligible(b, n, event)) return true;
+        json_array_foreach(event ? b->events : b->notifications, i, n)
+        {
+            if ((!channel || !strcmp(record_channel(b, n, event), channel)) &&
+                badge_eligible(b, n, event))
+                return true;
+        }
     }
     return false;
+}
+bool inbox_has_activity(const inbox *b)
+{
+    return inbox_channel_activity(b, NULL);
+}
+bool inbox_activity_where(const inbox *b, bool (*listed)(const void *context, const char *channel),
+                          const void *context)
+{
+    for (int event = 0; event < 2; ++event) {
+        size_t i;
+        json_t *n;
+        json_array_foreach(event ? b->events : b->notifications, i, n)
+        {
+            if (badge_eligible(b, n, event) && listed(context, record_channel(b, n, event)))
+                return true;
+        }
+    }
+    return false;
+}
+size_t inbox_mark_read(inbox *b, const char *channel)
+{
+    /* Collected first: viewing a message walks the same arrays. */
+    json_t *messages = json_array();
+    if (!messages)
+        return 0;
+    for (int event = 0; event < 2; ++event) {
+        size_t i;
+        json_t *n;
+        json_array_foreach(event ? b->events : b->notifications, i, n)
+        {
+            bool done = json_is_true(json_object_get(n, event ? "_viewed" : "read"));
+            if (!done && (!channel || !strcmp(record_channel(b, n, event), channel)))
+                json_array_append_new(messages, json_string(s(n, "message_id")));
+        }
+    }
+    size_t count = json_array_size(messages), i;
+    json_t *id;
+    json_array_foreach(messages, i, id) inbox_view_message(b, json_string_value(id));
+    json_decref(messages);
+    if (channel && json_object_get(b->unseen, channel))
+        json_object_del(b->unseen, channel);
+    else if (!channel)
+        json_object_clear(b->unseen);
+    /* Asked for again by the user: an earlier failed batch may go once more. */
+    if (count)
+        b->read_failed = false;
+    ++b->revision;
+    return count;
 }
 json_t *inbox_message_preview(const inbox *b, const char *id)
 {

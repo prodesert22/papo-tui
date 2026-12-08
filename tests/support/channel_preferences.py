@@ -29,7 +29,7 @@ class ChannelPreferencesMock(R8Mock):
             self.setting_calls.append((channel["id"], body["notification_settings"]))
             self.setting_started.set()
             if self.setting_hold:
-                assert self.setting_hold.wait(8), "Settings fixture was not released"
+                assert self.withhold(8, self.setting_hold), "Settings fixture was not released"
             if self.setting_status != 200:
                 return self.setting_status, None
             channel["notification_settings"] = body["notification_settings"]

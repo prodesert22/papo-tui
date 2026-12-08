@@ -1,5 +1,6 @@
 #include "ui/screens/message_browser.h"
 #include "model/conversation/discovery.h"
+#include "model/text/spoiler.h"
 #include "model/text/translation.h"
 #include "ui/components/button.h"
 #include "ui/components/mention_popup.h"
@@ -72,8 +73,12 @@ static void content(message_browser *m, json_t *v, text_buffer *text)
     if (!*raw)
         raw = json_array_size(json_object_get(v, "attachments")) ? _("[Anexo]")
                                                                  : _("[Mensagem sem texto]");
-    /* Same bounded, control-sanitizing text and mention projection as notifications. */
-    text_decode_chunk(text, &raw);
+    /* Same bounded, control-sanitizing text and mention projection as
+     * notifications; spoilers stay hidden in these lists. */
+    char *hidden = spoiler_hide(raw);
+    const char *shown = hidden ? hidden : "";
+    text_decode_chunk(text, &shown);
+    g_free(hidden);
     text_mentions(text, history_mention_name, m->h);
 }
 static json_t *find_detail(message_browser *m)

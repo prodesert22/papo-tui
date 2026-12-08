@@ -16,12 +16,8 @@ OTHER = uuid(11)
 VOICE = uuid(12)
 
 
-def assert_history_reads(test, server, expected):
-    """Bound reads per opened channel, allowing cursor synchronization.
-
-    expected maps channel UUIDs to (minimum, maximum). An unlisted channel
-    fails even when its request fits inside the total request budget.
-    """
+def history_reads(server):
+    """How many times the mock answered each channel's history read, by channel UUID."""
     counts = {}
     for method, path, *_ in server.requests:
         path = urlsplit(path).path
@@ -29,6 +25,16 @@ def assert_history_reads(test, server, expected):
             continue
         channel = path.split("/")[-2]
         counts[channel] = counts.get(channel, 0) + 1
+    return counts
+
+
+def assert_history_reads(test, server, expected):
+    """Bound reads per opened channel, allowing cursor synchronization.
+
+    expected maps channel UUIDs to (minimum, maximum). An unlisted channel
+    fails even when its request fits inside the total request budget.
+    """
+    counts = history_reads(server)
     test.assertEqual(set(counts), set(expected))
     for channel, (minimum, maximum) in expected.items():
         test.assertGreaterEqual(counts[channel], minimum)
@@ -150,7 +156,7 @@ class HistoryMock(MockServer):
                 ]
             )
             if self.case == "slow":
-                time.sleep(0.4)
+                self.withhold(0.4)
             if self.case in ("forbidden", "removed", "limited", "failure"):
                 return {"forbidden": 403, "removed": 404, "limited": 429, "failure": 500}[
                     self.case
@@ -165,7 +171,9 @@ class HistoryMock(MockServer):
             cursor = query.get("last_id", [None])[0]
             if query.get("order") == ["asc"]:
                 self.newer_calls += 1
-                assert cursor and query["since"] == [STAMP]
+                # Like the backend's keyset: since is the time of the cursor message itself.
+                anchor = next((m for m in source if m["id"] == cursor), None)
+                assert cursor and query["since"] == [anchor["created_at"] if anchor else STAMP]
                 lower = int(cursor.split("-")[-1], 16) - (100 if channel == CHANNEL else 500)
                 if self.case == "newer-error" and self.newer_calls == 1:
                     return 503, None

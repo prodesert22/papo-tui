@@ -8,7 +8,7 @@ import threading
 import time
 from history_mock import HistoryMock, CHANNEL, OTHER, VOICE, uuid
 from realtime_mock import RealtimeMock
-from terminal_support import Terminal, TerminalStream, wait_for_screen
+from terminal_support import Terminal, TerminalStream, hyperlink_runs, wait_for_screen
 
 
 import terminal_history as support
@@ -160,6 +160,7 @@ class HistoryTerminal(support.HistoryTerminal):
                 # Author metadata can arrive after the page. Finish that
                 # asynchronous paint before observing navigation-only changes.
                 self.wait(terminal, "Apelido")
+                self.wait_emoji_button(terminal)
                 deadline = time.monotonic() + 5
                 stable_since = time.monotonic()
                 previous = tuple(terminal.screen.display)
@@ -259,7 +260,7 @@ class HistoryTerminal(support.HistoryTerminal):
                 def route(method, path, body):
                     if "/channels/" + OTHER + "/messages" in path:
                         pending.set()
-                        server.stopping.wait(0.5)
+                        server.withhold(0.5, server.stopping)
                     return parent(method, path, body)
 
                 server.api_handler = route
@@ -440,7 +441,7 @@ class HistoryTerminal(support.HistoryTerminal):
             def delayed_page(method, path, body):
                 if "/messages?" in path and "last_id=" in path:
                     started.set()
-                    release.wait()
+                    server.withhold(until=release)
                 return route(method, path, body)
 
             server.api_handler = delayed_page
@@ -520,7 +521,7 @@ class HistoryTerminal(support.HistoryTerminal):
             def delayed_forward(method, path, body):
                 if "/messages?order=asc" in path:
                     started.set()
-                    release.wait(8)
+                    server.withhold(8, release)
                 return route(method, path, body)
 
             server.api_handler = delayed_forward
@@ -540,8 +541,21 @@ class HistoryTerminal(support.HistoryTerminal):
                             break
                     self.assertIn(f"Mensagem {expected:04d}", "\n".join(t.screen.display))
                 t.resize(60, 100)
+                # One page at a time, each seen before the next: keys sent ahead would keep
+                # scrolling after the prefetch starts, up to the edge where loading shows.
                 for _ in range(30):
+                    before = "\n".join(t.screen.display[:-2])
                     t.send("\x1b[6~")
+                    wait_for_screen(
+                        t,
+                        lambda: started.is_set() or "\n".join(t.screen.display[:-2]) != before,
+                        "page down scrolled",
+                    )
+                    # The scroll that starts the prefetch sends it with the redraw: give the
+                    # request time to reach the server before the next page.
+                    settle = time.monotonic() + 0.5
+                    while not started.is_set() and time.monotonic() < settle:
+                        t.read(0.03)
                     if started.is_set():
                         break
                 self.assertTrue(started.is_set(), "No forward prefetch after sliding the window")
@@ -619,7 +633,8 @@ class HistoryTerminal(support.HistoryTerminal):
                 m["content"] = "á" * 8182 + "FIMDOREMOTO"
                 m["attachments"] = []
                 m["embeds"] = []
-                t.send("\x1bOF")
+                # End at the newest messages no longer reloads; Ctrl+R does.
+                t.send("\x12")
                 self.wait(t, "EMOTO")
                 self.assertIn("FIMDOR", "\n".join(t.screen.display))
             finally:
@@ -671,6 +686,134 @@ class HistoryTerminal(support.HistoryTerminal):
             finally:
                 self.assertTrue(t.close())
 
+    def test_wrapped_link_rows_are_hyperlinks_to_the_whole_address(self):
+        # A text fragment: the terminal's own detection sees one row of it.
+        url = (
+            "https://windowsforum.com/news/alleged-gta-6-xbox-executable-leak-no-playable-"
+            "windows-port-and-malware-risks.453778/#:~:text=Rather%20than%20relying%20solely"
+            "%20on%20slow%2C%20traditional,translates%20RDNA%202%20shaders%20to%20Vulkan%20SPIR-V"
+        )
+        with HistoryMock(count=1) as server:
+            server.messages[0]["content"] = (
+                f"{url}\nveja https://exemplo.org/ação|x e [SITE](https://e.io) FIM"
+            )
+            t = self.open(server)
+            try:
+                self.wait(t, "SPIR-V")
+                self.wait(t, "FIM")
+                self.wait_emoji_button(t)
+                # Opening the conversation repaints it a few times; let it settle.
+                deadline, seen, quiet = time.monotonic() + 8, -1, time.monotonic()
+                while time.monotonic() - quiet < 0.5 and time.monotonic() < deadline:
+                    t.read(0.05)
+                    if len(t.output) != seen:
+                        seen, quiet = len(t.output), time.monotonic()
+                self.assertGreaterEqual(time.monotonic() - quiet, 0.5)
+                # The last run written at each place is what the terminal holds.
+                held = {
+                    (row, column): run
+                    for run in hyperlink_runs(t.output)
+                    for row, column, *_ in [run]
+                }
+                whole = sorted(run for run in held.values() if run[3] == url)
+                self.assertGreater(len(whole), 2)  # The link wraps over several rows.
+                self.assertEqual("".join(run[4] for run in whole), url)
+                self.assertEqual(len({run[2] for run in whole}), 1)  # One link, one id.
+                for row, column, _, _, text in held.values():
+                    # Exactly the cells that show the link, nothing around them.
+                    self.assertEqual(t.screen.display[row][column : column + len(text)], text)
+                    self.assertTrue(
+                        all(t.screen.buffer[row][column + i].underscore for i in range(len(text)))
+                    )
+                # Only printable ASCII reaches the terminal as an address.
+                other = [run for run in held.values() if run[3] != url]
+                self.assertEqual(
+                    {(run[3], run[4]) for run in other},
+                    {("https://exemplo.org/a%C3%A7%C3%A3o%7Cx", "https://exemplo.org/ação|x")},
+                )
+                # Nothing is written again while the screen stays as it is.
+                t.read(1)
+                self.assertEqual(len(t.output), seen)
+            finally:
+                self.assertTrue(t.close())
+
+    def test_linux_console_gets_no_hyperlink_sequences(self):
+        with HistoryMock(count=1) as server:
+            server.messages[0]["content"] = "https://example.com/a#:~:text=b FIM"
+            t = self.open(server, terminal_type="linux")
+            try:
+                self.wait(t, "FIM")
+                t.read(0.3)
+                self.assertNotIn(b"\x1b]8;", bytes(t.output))
+            finally:
+                self.assertTrue(t.close())
+
+    def test_markdown_content_is_rendered_without_markers(self):
+        with HistoryMock(count=1) as server:
+            server.messages[0]["content"] = (
+                "**FORTE** _INCLINADO_ ~~RISCADO~~ ~~**AMBOS**~~\n__SUB__ `CODIGO` [SITE](https://e.io)\n"
+                "> CITADO\n- ITEM\n```\n**LITERAL**\n```\nDEPOIS"
+            )
+            t = self.open(server)
+            try:
+                self.wait(t, "• ITEM")
+                self.wait(t, "DEPOIS")
+
+                # Struck cells carry a combining stroke, so compare base glyphs.
+                def plain(row):
+                    line = t.screen.buffer[row]
+                    return "".join(
+                        (line[column].data or " ")[0] for column in range(t.screen.columns)
+                    )
+
+                rows = [plain(row) for row in range(t.screen.lines)]
+                screen = "\n".join(rows)
+                self.assertIn("FORTE INCLINADO RISCADO AMBOS", screen)
+                self.assertIn("SUB CODIGO SITE (https://e.io)", screen)
+                self.assertIn("│ CITADO", screen)
+                self.assertIn("**LITERAL**", screen)
+                self.assertNotIn("**FORTE**", screen)
+                self.assertNotIn("~", screen)
+                self.assertNotIn("```", screen)
+
+                def find(text):
+                    for row, line in enumerate(rows):
+                        column = line.find(text)
+                        if column >= 0:
+                            return row, column
+                    self.fail(text)
+
+                def cell(text):
+                    row, column = find(text)
+                    return t.screen.buffer[row][column]
+
+                self.assertTrue(cell("FORTE").bold)
+                self.assertTrue(cell("INCLINADO").italics)
+                self.assertFalse(cell("INCLINADO").bold)
+                self.assertEqual(cell("RISCADO").data, "R\u0336")
+                self.assertFalse(cell("RISCADO").bold)
+                self.assertEqual(cell("AMBOS").data, "A\u0336")
+                self.assertTrue(cell("AMBOS").bold)
+                self.assertTrue(cell("SITE").underscore)
+                self.assertTrue(cell("SUB").underscore)
+                self.assertFalse(cell("SUB").bold)
+                self.assertFalse(cell("SUB").italics)
+                self.assertNotEqual(cell("CODIGO").bg, cell("FORTE").bg)
+                self.assertFalse(cell("LITERAL").bold)
+                # The code block is a box: inset by one cell, and its
+                # background runs past the text across the message width.
+                row, column = find("**LITERAL**")
+                block = t.screen.buffer[row]
+                self.assertEqual(find("DEPOIS")[1], column - 1)
+                self.assertNotEqual(block[column].bg, cell("DEPOIS").bg)
+                self.assertEqual(block[column - 1].bg, block[column].bg)
+                tail = column + len("**LITERAL**")
+                self.assertTrue(
+                    all(block[x].bg == block[column].bg for x in range(tail, tail + 20))
+                )
+            finally:
+                self.assertTrue(t.close())
+
     def test_narrow_navigation_errors_and_return_account(self):
         with HistoryMock("forbidden") as server:
             t = self.open(server)
@@ -709,7 +852,8 @@ class HistoryTerminal(support.HistoryTerminal):
             t = self.open(first)
             try:
                 self.wait(t, "Mensagem 0250")
-                self.assertIn("[Comunidade]", t.screen.display[0])
+                # The tab shows the server's news until the open conversation is read.
+                self.wait(t, "[Comunidade]")
                 self.assertIn("+ Adicionar", t.screen.display[0])
                 self.assertIn("Conversar em #", "\n".join(t.screen.display))
                 self.assertNotEqual(t.screen.display[0].strip(), "")  # outer frame
@@ -824,6 +968,46 @@ class HistoryTerminal(support.HistoryTerminal):
             finally:
                 self.assertTrue(t.close())
 
+    def test_second_account_of_the_same_server_opens_its_own_tab(self):
+        with HistoryMock() as server:
+            server.accounts["maria"] = {"id": uuid(77), "cookie": "maria-fixture"}
+            t = self.open(server)
+            try:
+                # The tab shows the server's news until the open conversation is read.
+                self.wait(t, "[Comunidade]")
+                self.click_text(t, "+ Adicionar")
+                self.wait(t, "URL do servidor")
+                t.send(server.url + "\tmaria\tSynthetic!123\n")
+                # Two tabs of one server say whose each is; the new one is shown.
+                self.wait(t, "[Comunidade (maria)")
+                self.wait(t, "geral")
+                row = t.screen.display[0]
+                self.assertIn("Comunidade (josé)", row)
+                # The selected tab may carry its unread mark before the closing bracket.
+                self.assertLess(row.index("Comunidade (josé)"), row.index("[Comunidade (maria)"))
+                self.assertEqual(row.count("Comunidade"), 2)
+                self.assertEqual(sum(r[1].endswith("/auth/login") for r in server.requests), 2)
+                # The first account was neither signed out nor replaced: its tab
+                # still answers with its own session.
+                self.assertFalse(any(r[1].endswith("/auth/logout") for r in server.requests))
+                self.click_text(t, "Comunidade (josé)")
+                self.wait(t, "[Comunidade (josé)")
+                self.wait(t, "geral")
+                self.assertIn("Comunidade (maria)", t.screen.display[0])
+                cookies = {r[2] for r in server.requests if r[1].endswith("/auth/whoami")}
+                self.assertEqual(cookies, {"Auth=user-fixture", "Auth=maria-fixture"})
+                # Signing out of one account leaves the other, named as a lone server.
+                t.send("\x0c")
+                self.wait(t, "Você saiu da conta")
+                wait_for_screen(
+                    t, lambda: "Comunidade (" not in t.screen.display[0], "a lone server tab"
+                )
+                self.assertEqual(t.screen.display[0].count("Comunidade"), 1)
+                logouts = [r for r in server.requests if r[1].endswith("/auth/logout")]
+                self.assertEqual([r[2] for r in logouts], ["Auth=user-fixture"])
+            finally:
+                self.assertTrue(t.close())
+
     def test_long_remote_server_names_overflow_tabs_and_narrow_mouse_switch(self):
         with HistoryMock() as first, HistoryMock() as second:
             first.name = "Primeira界" * 8 + "\x1b]52;c;REMOTE\x07"
@@ -908,6 +1092,27 @@ class HistoryTerminal(support.HistoryTerminal):
         def history_rows(t):
             return "\n".join(line[26:] for line in t.screen.display[6:16])
 
+        def whole_view(t):
+            """Whether the view holds three consecutive messages, each drawn whole.
+
+            The mock gives message n the author n % 3: "Autor 4", "Apelido" and one it never
+            names. A redraw arrives in pieces, so a row can still be the old one, or hold a
+            new name followed by the end of the longer one it replaces."""
+            names = ("Autor 4", "Apelido", "Autor indisponível")
+            rows = [row[:-1].split() for row in history_rows(t).split("\n")[:9]]
+            numbers = []
+            for author, content, blank in zip(rows[0::3], rows[1::3], rows[2::3]):
+                if blank or content[:1] != ["Mensagem"] or len(content) != 2:
+                    return False
+                if not content[1].isdigit():
+                    return False
+                number = int(content[1])
+                # Avatar letters, the name, a separator, the date and the time.
+                if author[1:-3] != names[number % 3].split() or author[-3:-2] != ["·"]:
+                    return False
+                numbers.append(number)
+            return numbers == list(range(numbers[0], numbers[0] + 3))
+
         with RealtimeMock(count=40) as server:
             t = Terminal()
             try:
@@ -923,13 +1128,9 @@ class HistoryTerminal(support.HistoryTerminal):
                     t.send("\x1b[<64;60;10M")
                     wait_for_screen(t, lambda: history_rows(t) != before, "wheel step scrolled")
                 self.assertNotIn("Mensagem 0040", history_rows(t))
-                # Authors show as unavailable until their profiles load. Every
-                # three consecutive messages include a named author.
-                wait_for_screen(
-                    t,
-                    lambda: "Apelido" in history_rows(t) or "Autor 4" in history_rows(t),
-                    "visible authors resolved",
-                )
+                # Authors show as unavailable until their profiles load, after the scroll or
+                # during it. The reading position is taken once both redraws are whole.
+                wait_for_screen(t, lambda: whole_view(t), "messages in view with their authors")
                 reading = history_rows(t)
                 # Another user's and a webhook's messages never move the view.
                 for n, extra in (

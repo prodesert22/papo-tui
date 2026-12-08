@@ -214,12 +214,13 @@ static GVariant *player_call(remote_player *p, unsigned op, GVariant *payload)
         p->broken = true;
     return v;
 }
-static void *player_open(const char *path)
+static void *player_open(const char *path, bool hardware)
 {
     if (app_mode_get() == APP_MODE_ULTRALIGHT)
         return NULL;
     uint64_t generation = media_process_generation();
-    GVariant *v = result(rpc(MEDIA_RPC_VIDEO_OPEN, g_variant_new_string(path), NULL, NULL));
+    GVariant *v =
+        result(rpc(MEDIA_RPC_VIDEO_OPEN, g_variant_new("(sb)", path, hardware), NULL, NULL));
     if (!v)
         return NULL;
     remote_player *p = calloc(1, sizeof(*p));

@@ -2,7 +2,9 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "ui/input/text.h"
+#include "app/test_sync.h"
 #include "model/text/emoji_catalog.h"
+#include "model/text/markdown.h"
 #include "model/text/translation.h"
 #ifdef _WIN32
 #include "platform/runtime.h"
@@ -19,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 #include <wctype.h>
 #include <wordbreak.h>
 
@@ -105,6 +108,9 @@ void text_input_init(void)
         define_key(sequence, TEXT_SUPER_BACKSPACE);
     }
     define_key("\033[27;2;9~", KEY_BTAB);
+    /* What most terminals send for Shift+Tab, also the Linux console's keymap,
+     * whose description names another sequence and leaves this one unnamed. */
+    define_key("\033[Z", KEY_BTAB);
     const char suffix[] = "DCABHF";
     const int modifiers[] = {1, 2, 5, 6};
     const int plain_keys[] = {KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_HOME, KEY_END};
@@ -940,6 +946,16 @@ static capture_result capture_csi(key_binding *binding)
             return CAPTURE_IGNORED;
     }
     sequence[--used] = 0;
+    /* The Linux console sends F1 to F5 as ESC [ [ A to E. */
+    if (final == '[' && !used) {
+        uint32_t letter;
+        if (text_read_raw(&letter) != OK || letter < 'A' || letter > 'E')
+            return CAPTURE_IGNORED;
+        binding->kind = KEY_BINDING_KEY;
+        binding->code = KEY_BINDING_F1 + (unsigned)(letter - 'A');
+        binding->modifiers = 0;
+        return CAPTURE_PRESS;
+    }
     if (final == 'M' || final == 'm') {
         if (!used && final == 'M') {
             /* X10 mouse reports append three bytes after ESC [ M. */
@@ -1258,6 +1274,9 @@ int text_read_raw(uint32_t *key)
     } else if (type != ERR)
         high = 0;
 #endif
+    /* The test executable's markers are not keys; papo-tui has none (app/test_sync.h). */
+    if (type == OK && test_sync_marker(*key))
+        return ERR;
     return type;
 }
 
@@ -1417,7 +1436,10 @@ static const console_symbol console_symbols[] = {
 
 static int symbol_order(const void *key, const void *entry)
 {
-    uint32_t a = *(const uint32_t *)key, b = *(const uint32_t *)entry;
+    /* Read through the entry's type: the analyzer of an optimized build sees
+     * glibc's inline bsearch, and a cast of the entry to its first field reads
+     * as an undefined value there. */
+    uint32_t a = *(const uint32_t *)key, b = ((const console_symbol *)entry)->from;
     return a < b ? -1 : a > b;
 }
 
@@ -1455,8 +1477,10 @@ static size_t console_label(const text_buffer *source, size_t i, uint32_t *out, 
     *count = 0;
     uint32_t c = source->data[i];
     bool presentation = i + 1 < source->length && source->data[i + 1] == 0xfe0f;
-    if (c < 0x80 || (console_drawable(c) && !presentation))
+    if (c < 0x80)
         return 0;
+    /* A substitute first: a few symbols in the ranges the fonts draw, as the
+     * thin bars of ▎ and ▏, are missing from them. */
     const console_symbol *symbol =
         project_symbols
             ? bsearch(&c, console_symbols, sizeof(console_symbols) / sizeof(*console_symbols),
@@ -1466,6 +1490,8 @@ static size_t console_label(const text_buffer *source, size_t i, uint32_t *out, 
         *count = utf8_scalars(symbol->to, out, CONSOLE_LABEL);
         return presentation ? 2 : 1;
     }
+    if (console_drawable(c) && !presentation)
+        return 0;
     size_t consumed = 0;
     if (!project_emoji)
         return 0;
@@ -1785,8 +1811,9 @@ static text_cell cell(const text_buffer *buffer, size_t start, size_t end)
         return result;
     }
     /* ncurses stores one spacing character and bounded combining marks per
-     * cell. Unsupported clusters use one ASCII placeholder, without changing
-     * the underlying draft; this keeps cursor positions and wrapping exact. */
+     * cell. A cluster it cannot hold shows its first character alone, without
+     * changing the underlying draft; this keeps cursor positions and wrapping
+     * exact. */
     bool supported = end - start < CCHARW_MAX;
     size_t used = 0; /* A 16-bit wchar_t needs two units outside the BMP. */
     for (size_t i = start; i < end && supported; ++i) {
@@ -1808,9 +1835,25 @@ static text_cell cell(const text_buffer *buffer, size_t start, size_t end)
         }
     }
     if (!supported) {
+        /* The heart of ❤️, the thumb of 👍🏽, the first person of a family; a
+         * flag, two regional indicators, as a flag symbol. The width is the one
+         * of what is drawn. Anything else keeps the placeholder. */
         memset(result.glyph, 0, sizeof(result.glyph));
-        result.glyph[0] = '?';
-        result.width = 1;
+        uint32_t first = buffer->data[start];
+        if (first >= 0x1f1e6 && first <= 0x1f1ff)
+            first = 0x2691;
+        int width = papo_unicode_width(first);
+        wchar_t units[2];
+        size_t count = 0;
+        if (g_unichar_isprint(first) && width > 0 && first != 0x200d &&
+            !(first >= 0xfe00 && first <= 0xfe0f) && (count = papo_wchar_encode(first, units)) &&
+            count < CCHARW_MAX) {
+            memcpy(result.glyph, units, count * sizeof(*units));
+            result.width = width;
+        } else {
+            result.glyph[0] = '?';
+            result.width = 1;
+        }
     }
     return result;
 }
@@ -2342,9 +2385,17 @@ void text_draw(WINDOW *window, const text_buffer *buffer, const text_layout *lay
     wattrset(window, attributes);
 }
 
+/* Curses has no strikethrough attribute, so struck text carries a combining
+ * long stroke overlay; text-symbol modes and the Linux console, whose fonts
+ * lack it, dim the text instead. */
+static bool strike_overlay(void)
+{
+    return !theme_text_symbols();
+}
+
 void text_draw_styled(WINDOW *w, const text_buffer *b, const text_layout *l,
                       const unsigned char *mask, size_t length, int first, int height, int y, int x,
-                      int normal, int accent)
+                      int normal, int accent, int muted, int code)
 {
     (void)b;
     attr_t attributes = unbold_window(w);
@@ -2352,11 +2403,39 @@ void text_draw_styled(WINDOW *w, const text_buffer *b, const text_layout *l,
         const text_cell *c = &l->cells[i];
         if (c->newline || c->row < first || c->row >= first + height)
             continue;
-        bool marked = mask && c->start < length && mask[c->start];
+        unsigned char marks = mask && c->start < length ? mask[c->start] : 0;
+        int pair = normal;
+        attr_t style = A_NORMAL;
+        if (marks & MARKDOWN_MENTION) {
+            pair = accent;
+            style = A_BOLD;
+        } else {
+            if (marks & MARKDOWN_CODE) {
+                pair = code;
+                if (!theme_colors())
+                    style |= A_REVERSE;
+            } else if (marks & MARKDOWN_LINK)
+                pair = accent;
+            else if (marks & MARKDOWN_DECOR || (marks & MARKDOWN_STRIKE && !strike_overlay()))
+                pair = muted;
+            if (marks & MARKDOWN_STRIKE && !strike_overlay())
+                style |= A_DIM;
+            if (marks & (MARKDOWN_LINK | MARKDOWN_UNDERLINE))
+                style |= A_UNDERLINE;
+            if (marks & MARKDOWN_BOLD)
+                style |= A_BOLD;
+            if (marks & MARKDOWN_ITALIC)
+                style |= A_ITALIC;
+        }
+        wchar_t text[CCHARW_MAX + 1] = {0};
+        memcpy(text, c->glyph, sizeof(c->glyph));
+        if (marks & MARKDOWN_STRIKE && !(marks & MARKDOWN_MENTION) && strike_overlay()) {
+            size_t used = wcsnlen(text, CCHARW_MAX);
+            if (used && used < CCHARW_MAX)
+                text[used] = 0x0336;
+        }
         cchar_t glyph;
-        if (setcchar(&glyph, c->glyph,
-                     theme_text_attributes(marked ? A_BOLD : A_NORMAL, marked ? accent : normal),
-                     marked ? accent : normal, NULL) == OK)
+        if (setcchar(&glyph, text, theme_text_attributes(style, pair), pair, NULL) == OK)
             mvwadd_wch(w, y + c->row - first, x + c->column, &glyph);
     }
     wattrset(w, attributes);
@@ -2389,6 +2468,28 @@ bool text_decode(text_buffer *buffer, const char *utf8)
     }
     buffer->cursor = buffer->length;
     return true;
+}
+
+char *text_sanitize(const char *utf8)
+{
+    if (!utf8 || !g_utf8_validate(utf8, -1, NULL))
+        return NULL;
+    GString *out = g_string_sized_new(strlen(utf8) + 1);
+    while (*utf8) {
+        uint32_t character;
+        size_t length = papo_utf8_next(utf8, &character);
+        if (!length || length == (size_t)-1 || length == (size_t)-2) {
+            g_string_free(out, TRUE);
+            return NULL;
+        }
+        utf8 += length;
+        if (character == '\t')
+            character = ' ';
+        if (character == '\r' || (character != '\n' && !allowed(character)))
+            continue;
+        g_string_append_unichar(out, (gunichar)character);
+    }
+    return g_string_free(out, FALSE);
 }
 
 bool text_encode(const text_buffer *buffer, char output[TEXT_UTF8_BYTES])

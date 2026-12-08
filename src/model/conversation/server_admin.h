@@ -34,6 +34,9 @@ bool server_admin_allowed(history *h, role_permission permission);
 /* Validates without queueing: NULL when text is acceptable, else the reason.
  * max counts characters; 0 means only the field's own bound applies. */
 const char *server_admin_check_text(const char *text, size_t max, bool required);
+/* The same for a channel's topic, which the server takes with line breaks: up
+ * to ADMIN_TOPIC_MAX characters, none of them another control character. */
+const char *server_admin_check_topic(const char *text);
 /* "" (no color) or #RRGGBB. */
 bool server_admin_color_valid(const char *color);
 /* PATCH /server body with only the changed fields, or NULL with *problem set.
@@ -90,7 +93,10 @@ bool server_admin_role_delete(history *h, const char *id);
 bool server_admin_channel_create(history *h, const char *name, const char *type, const char *topic);
 bool server_admin_channel_save(history *h, const char *id, const char *name, const char *topic);
 bool server_admin_channel_delete(history *h, const char *id);
-bool server_admin_channel_move(history *h, const char *id, int from, int to);
+/* Moves the channel from one position to another; the server renumbers the
+ * channels in between. parent is its category: NULL keeps the one it has, ""
+ * leaves it in none and an ID puts it in that one, in the same request. */
+bool server_admin_channel_move(history *h, const char *id, int from, int to, const char *parent);
 bool server_admin_channel_role(history *h, const char *channel, const char *role,
                                const bool flags[PERMISSION_CHANNEL_COUNT]);
 bool server_admin_channel_role_remove(history *h, const char *channel, const char *role);

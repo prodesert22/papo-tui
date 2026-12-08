@@ -4,11 +4,14 @@
 #include "ui/media/message_blocks.h"
 #include "config/app_mode.h"
 #include "model/conversation/history.h"
+#include "model/text/markdown.h"
+#include "model/text/spoiler.h"
 #include "model/text/translation.h"
 #include "net/auth/session_time.h"
 #include "ui/components/theme.h"
 #include "ui/input/text.h"
 #include "ui/media/graphics.h"
+#include "ui/media/hyperlinks.h"
 #include "ui/media/message_time.h"
 #include <glib.h>
 #include <limits.h>
@@ -108,8 +111,12 @@ static bool close_in_time(const json_t *previous, const json_t *message)
 }
 bool message_same_author(const json_t *previous, const json_t *message)
 {
-    /* A local status (sending, editing) is shown in the message's own header. */
-    if (!json_is_object(previous) || !json_is_object(message) || *str(message, "_papo_status") ||
+    /* An unconfirmed send, which offers [x], joins the group and shows its
+     * status below its text. An edit awaiting the server keeps its header,
+     * where its status shows: the confirmed copy has one, marked edited. */
+    if (!json_is_object(previous) || !json_is_object(message) ||
+        (*str(message, "_papo_status") &&
+         !json_is_true(json_object_get(message, "_papo_dismiss"))) ||
         strcmp(str(previous, "channel_id"), str(message, "channel_id")) ||
         !close_in_time(previous, message))
         return false;
@@ -201,7 +208,7 @@ static bool blank(message_blocks *b, bool card, bool top, bool bottom, unsigned 
 /* Trailing spaces at a line end are invisible; when they overflow the column
  * they wrap alone into an extra empty row, so drop them before measuring.
  * Explicit newlines stay, keeping blank lines written by the author. */
-static void trim_line_ends(text_buffer *buffer)
+static void trim_line_ends(text_buffer *buffer, unsigned char *styles, const char **targets)
 {
     size_t out = 0, pending = 0;
     for (size_t at = 0; at < buffer->length; ++at) {
@@ -213,10 +220,18 @@ static void trim_line_ends(text_buffer *buffer)
         if (character == '\n')
             pending = 0;
         else
-            while (pending) {
+            /* Styles move with their scalars. */
+            for (size_t space = at - pending; pending; --pending, ++space) {
+                if (styles)
+                    styles[out] = styles[space];
+                if (targets)
+                    targets[out] = targets[space];
                 buffer->data[out++] = ' ';
-                --pending;
             }
+        if (styles)
+            styles[out] = styles[at];
+        if (targets)
+            targets[out] = targets[at];
         buffer->data[out++] = character;
     }
     buffer->length = out;
@@ -225,14 +240,28 @@ static void trim_line_ends(text_buffer *buffer)
         buffer->cursor = out;
 }
 /* Appends one wrapped column at a specified row. Other columns can occupy the
- * same rows. All terminal controls pass through the shared Unicode decoder. */
-static bool column(message_blocks *b, size_t start, const char *key, const char *value, int x,
-                   int width, bool bold, bool card, unsigned color, size_t *end)
+ * same rows. All terminal controls pass through the shared Unicode decoder.
+ * styles, when given, holds MARKDOWN_* bits for each scalar of value, which
+ * must decode without dropping any (see text_sanitize). targets, when given
+ * with styles, holds for each of those scalars the address of its bare link,
+ * owned by b, or NULL. */
+static bool column_styled(message_blocks *b, size_t start, const char *key, const char *value,
+                          size_t offset, const unsigned char *styles, size_t styles_length,
+                          const char *const *targets, int x, int width, bool bold, bool card,
+                          unsigned color, size_t *end)
 {
     if (width < 1)
         width = 1;
-    size_t base = 0, row = start;
+    size_t base = offset, style_base = 0, row = start;
     const char *p = value;
+    unsigned char *marks = NULL;
+    const char **opens = NULL;
+    if (styles && !(marks = malloc(TEXT_LIMIT + 1)))
+        return false;
+    if (styles && targets && !(opens = malloc((TEXT_LIMIT + 1) * sizeof(*opens)))) {
+        free(marks);
+        return false;
+    }
     do {
         text_buffer buffer;
         text_layout layout;
@@ -241,7 +270,7 @@ static bool column(message_blocks *b, size_t start, const char *key, const char 
         bool styled = b->resolver && (card || !strcmp(key, "content")) &&
                       mention_next(value, 0, &first_mention);
         if (!text_decode_chunk(&buffer, &p))
-            return false;
+            goto fail;
         if (styled && *p) {
             mention_range range;
             size_t from = 0, cut = (size_t)(p - begin);
@@ -251,11 +280,11 @@ static bool column(message_blocks *b, size_t start, const char *key, const char 
                 if (range.end > cut) {
                     char *prefix = g_strndup(begin, range.start);
                     if (!prefix)
-                        return false;
+                        goto fail;
                     bool ok = text_decode(&buffer, prefix);
                     g_free(prefix);
                     if (!ok)
-                        return false;
+                        goto fail;
                     p = begin + range.start;
                     break;
                 }
@@ -264,8 +293,17 @@ static bool column(message_blocks *b, size_t start, const char *key, const char 
         }
         if (styled)
             text_mentions(&buffer, b->resolver, b->resolver_context);
-        trim_line_ends(&buffer);
-        if (b->icon_resolver && (card || !strcmp(key, "content") || !strncmp(key, "reaction:", 9)))
+        if (marks) {
+            for (size_t k = 0; k < buffer.length; ++k) {
+                marks[k] = style_base + k < styles_length ? styles[style_base + k] : 0;
+                if (opens)
+                    opens[k] = style_base + k < styles_length ? targets[style_base + k] : NULL;
+            }
+            style_base += buffer.length;
+        }
+        trim_line_ends(&buffer, marks, opens);
+        if (b->icon_resolver && (card || !strcmp(key, "content") || !strcmp(key, _("reply")) ||
+                                 !strncmp(key, "reaction:", 9)))
             text_icons(&buffer, b->icon_resolver, b->icon_painter, b->icon_context);
         text_buffer visible;
         text_project(&buffer, &visible);
@@ -278,10 +316,10 @@ static bool column(message_blocks *b, size_t start, const char *key, const char 
             text_measure(&buffer, width + 1, &layout);
         for (int line = 0; line < layout.rows; ++line) {
             if (!reserve(b, row + 1))
-                return false;
+                goto fail;
             message_row *r = &b->rows[row];
             if (r->count == MESSAGE_COLUMNS)
-                return false;
+                goto fail;
             message_segment *s = &r->segments[r->count++];
             size_t first = visible.length, last = first, source_first = buffer.length;
             for (size_t k = 0; k < layout.count; ++k)
@@ -300,30 +338,57 @@ static bool column(message_blocks *b, size_t start, const char *key, const char 
                 --part.length;
             char encoded[TEXT_UTF8_BYTES];
             if (!text_encode(&part, encoded) || !(s->text = strdup(encoded)))
-                return false;
+                goto fail;
             snprintf(s->key, sizeof(s->key), "%s", key);
             s->offset = base + source_first;
             s->x = x;
             s->width = width;
             s->bold = bold;
-            if (styled) {
+            if (styled || marks) {
                 s->highlight = calloc(part.length + 1, 1);
                 s->highlight_length = part.length;
                 if (!s->highlight)
-                    return false;
-                for (size_t k = 0; k < layout.count; ++k)
-                    if (layout.cells[k].row == line && layout.cells[k].mention)
-                        for (size_t q = layout.cells[k].display_start;
-                             q < layout.cells[k].display_end && q < first + part.length; ++q)
-                            if (q >= first)
-                                s->highlight[q - first] = 1;
+                    goto fail;
+                for (size_t k = 0; k < layout.count; ++k) {
+                    const text_cell *cell = &layout.cells[k];
+                    if (cell->row != line || (!cell->mention && !marks))
+                        continue;
+                    unsigned char bits = cell->mention ? MARKDOWN_MENTION : 0;
+                    if (marks && cell->start < buffer.length)
+                        bits |= marks[cell->start];
+                    for (size_t q = cell->display_start;
+                         q < cell->display_end && q < first + part.length; ++q)
+                        if (q >= first)
+                            s->highlight[q - first] = bits;
+                }
+                /* Plain rows keep the ordinary label drawing. */
+                bool marked = false;
+                for (size_t q = 0; q < part.length && !marked; ++q)
+                    marked = s->highlight[q] != 0;
+                if (!styled && !marked) {
+                    free(s->highlight);
+                    s->highlight = NULL;
+                    s->highlight_length = 0;
+                }
+            }
+            /* The rows of a link keep its address for the terminal. */
+            for (size_t k = 0; opens && s->highlight && k < layout.count; ++k) {
+                const text_cell *cell = &layout.cells[k];
+                if (cell->row != line || cell->start >= buffer.length || !opens[cell->start])
+                    continue;
+                if (!s->links && !(s->links = calloc(part.length + 1, sizeof(*s->links))))
+                    goto fail;
+                for (size_t q = cell->display_start;
+                     q < cell->display_end && q < first + part.length; ++q)
+                    if (q >= first)
+                        s->links[q - first] = opens[cell->start];
             }
             for (size_t k = 0; k < layout.count; ++k)
                 if (layout.cells[k].row == line && layout.cells[k].icon) {
                     message_icon_region *icons =
                         realloc(r->icons, (r->icon_count + 1) * sizeof(*icons));
                     if (!icons)
-                        return false;
+                        goto fail;
                     r->icons = icons;
                     message_icon_region *icon = &r->icons[r->icon_count++];
                     memset(icon, 0, sizeof(*icon));
@@ -342,8 +407,19 @@ static bool column(message_blocks *b, size_t start, const char *key, const char 
         }
         base += buffer.length;
     } while (*p);
+    free(marks);
+    free(opens);
     *end = row;
     return true;
+fail:
+    free(marks);
+    free(opens);
+    return false;
+}
+static bool column(message_blocks *b, size_t start, const char *key, const char *value, int x,
+                   int width, bool bold, bool card, unsigned color, size_t *end)
+{
+    return column_styled(b, start, key, value, 0, NULL, 0, NULL, x, width, bold, card, color, end);
 }
 static bool text(message_blocks *b, const char *key, const char *value, int width, bool bold,
                  bool card, unsigned color)
@@ -351,6 +427,159 @@ static bool text(message_blocks *b, const char *key, const char *value, int widt
     size_t end;
     return column(b, b->count, key, value, card ? 2 : 0, width - (card ? 4 : 0), bold, card, color,
                   &end);
+}
+/* One run of lines of the rendered text, [from, to) in bytes and scalars. A
+ * run of code block lines becomes a box: its rows are inset by one cell on
+ * each side and drawn over the block background across the whole width. */
+static bool markdown_run(message_blocks *b, const markdown_text *rendered,
+                         const char *const *targets, size_t from, size_t to, size_t first,
+                         size_t last, bool code, int width)
+{
+    char *part = g_strndup(rendered->text + from, to - from);
+    if (!part)
+        return false;
+    size_t start = b->count, end;
+    bool inset = code && width > 2;
+    bool ok = column_styled(b, start, "content", part, first, rendered->styles + first,
+                            last - first, targets ? targets + first : NULL, inset ? 1 : 0,
+                            inset ? width - 2 : width, false, false, 0, &end);
+    g_free(part);
+    for (size_t i = start; ok && i < b->count; ++i)
+        b->rows[i].code = code;
+    return ok;
+}
+/* For each scalar of the rendered text, the address its bare link opens: an
+ * address written out in the text, which is what the terminal opens when its
+ * rows are hyperlinks. The label of a written link names no address of its
+ * own. The array is owned by the caller and its addresses by b; NULL without
+ * links, or without memory, when the text is only shown. */
+static const char **link_targets(message_blocks *b, const markdown_text *rendered)
+{
+    const char **targets = NULL;
+    const char *text = rendered->text;
+    size_t byte = 0, scalar = 0;
+    while (text[byte]) {
+        size_t start_byte = byte, start = scalar;
+        bool link = rendered->styles[scalar] & MARKDOWN_LINK;
+        while (text[byte] && (bool)(rendered->styles[scalar] & MARKDOWN_LINK) == link) {
+            byte = (size_t)(g_utf8_next_char(text + byte) - text);
+            ++scalar;
+        }
+        if (!link)
+            continue;
+        char *label = g_strndup(text + start_byte, byte - start_byte);
+        char *address = markdown_only_link(label);
+        g_free(label);
+        char **links = address ? realloc(b->links, (b->link_count + 1) * sizeof(*links)) : NULL;
+        if (links)
+            b->links = links;
+        if (links && !targets)
+            targets = calloc(rendered->length + 1, sizeof(*targets));
+        if (!links || !targets) {
+            g_free(address);
+            continue;
+        }
+        b->links[b->link_count++] = address;
+        for (size_t k = start; k < scalar; ++k)
+            targets[k] = address;
+    }
+    return targets;
+}
+static bool spoiler_region(message_blocks *b, size_t start, size_t rows, int width, int button_row,
+                           int button_x, int button_width, size_t index);
+/* A hidden spoiler of the text shows a block for each of its characters, so
+ * neither the history, a mouse selection nor a screen reader gets the text,
+ * and it opens no link. Line breaks stay. */
+#define SPOILER_CELL "▒"
+static bool mask_spoilers(markdown_text *rendered)
+{
+    if (!rendered->spoilers)
+        return false;
+    GString *masked = g_string_sized_new(strlen(rendered->text) + 1);
+    const char *p = rendered->text;
+    bool any = false;
+    for (size_t i = 0; i < rendered->length && *p; ++i) {
+        const char *next = g_utf8_next_char(p);
+        if (rendered->spoilers[i] && *p != '\n') {
+            g_string_append(masked, SPOILER_CELL);
+            rendered->styles[i] &= (unsigned char)~MARKDOWN_LINK;
+            any = true;
+        } else
+            g_string_append_len(masked, p, next - p);
+        p = next;
+    }
+    g_free(rendered->text);
+    rendered->text = g_string_free(masked, FALSE);
+    return any;
+}
+/* The message text with its Markdown rendered; the raw text when it cannot be.
+ * hide keeps the text's spoilers hidden: a click on a row that holds one
+ * shows them. */
+static bool markdown_content(message_blocks *b, const char *value, int width, bool hide)
+{
+    char *clean = text_sanitize(value);
+    markdown_text rendered;
+    bool ok = true;
+    /* Markers with nothing inside, such as an empty code block, stay visible. */
+    bool visible = clean && markdown_render(clean, &rendered);
+    if (visible && !rendered.text[strspn(rendered.text, " \n")]) {
+        markdown_text_free(&rendered);
+        visible = false;
+    }
+    g_free(clean);
+    if (!visible) {
+        char *masked = hide ? spoiler_hide(value) : NULL;
+        ok = (!hide || masked) &&
+             text(b, "content", masked ? masked : value, width, false, false, 0);
+        g_free(masked);
+        return ok;
+    }
+    bool masked = hide && mask_spoilers(&rendered);
+    size_t first_row = b->count;
+    /* Split the text into runs of plain lines and of code block lines. A
+     * line belongs to a block when any of its scalars, its end included, is
+     * part of one; the newline between two runs only separates their rows. */
+    const char *text = rendered.text;
+    const char **targets = link_targets(b, &rendered);
+    size_t byte = 0, scalar = 0, run_byte = 0, run_scalar = 0;
+    int run = -1;
+    for (;;) {
+        size_t line_byte = byte, line_scalar = scalar;
+        bool code = false;
+        while (text[byte] && text[byte] != '\n') {
+            code |= markdown_code_block(rendered.styles[scalar]);
+            byte = (size_t)(g_utf8_next_char(text + byte) - text);
+            ++scalar;
+        }
+        bool more = text[byte] == '\n';
+        if (more)
+            code |= markdown_code_block(rendered.styles[scalar]);
+        if (run >= 0 && code != (bool)run) {
+            if (!(ok = markdown_run(b, &rendered, targets, run_byte, line_byte - 1, run_scalar,
+                                    line_scalar - 1, run, width)))
+                break;
+            run_byte = line_byte;
+            run_scalar = line_scalar;
+        }
+        run = code;
+        if (!more) {
+            ok =
+                markdown_run(b, &rendered, targets, run_byte, byte, run_scalar, scalar, run, width);
+            break;
+        }
+        ++byte;
+        ++scalar;
+    }
+    free(targets);
+    markdown_text_free(&rendered);
+    for (size_t row = first_row; ok && masked && row < b->count; ++row) {
+        bool hidden = false;
+        for (int k = 0; k < b->rows[row].count && !hidden; ++k)
+            hidden = strstr(b->rows[row].segments[k].text, SPOILER_CELL) != NULL;
+        if (hidden)
+            ok = spoiler_region(b, row, 1, width, 0, 0, 0, HISTORY_SPOILER_TEXT);
+    }
+    return ok;
 }
 static bool emoji_content(message_blocks *b, const char *value, int width, bool graphics,
                           bool *rendered)
@@ -531,6 +760,81 @@ static bool file_card(message_blocks *b, const char *key, const char *name, int6
         b->files[b->file_count++] = (message_file_region){(int)row, button_x, 5, index};
     }
     return true;
+}
+/* What kind of file an attachment is, in a word; it never names the file. */
+static const char *attachment_kind(const char *mime, const char *name)
+{
+    return !strcmp(mime, "image/gif")                                          ? "GIF"
+           : g_str_has_prefix(mime, "image/") || attachment_is_svg(mime, name) ? _("Imagem")
+           : attachment_is_video(mime, name)                                   ? _("Vídeo")
+           : attachment_is_audio(mime, name)                                   ? _("Áudio")
+                                                                               : _("Anexo");
+}
+static int label_cells(const char *label)
+{
+    text_buffer buffer;
+    text_layout measured;
+    if (!text_decode(&buffer, label))
+        return 0;
+    text_measure(&buffer, 4096, &measured);
+    return measured.count ? measured.cells[measured.count - 1].column : 0;
+}
+static bool spoiler_region(message_blocks *b, size_t start, size_t rows, int width, int button_row,
+                           int button_x, int button_width, size_t index)
+{
+    message_spoiler_region *spoilers =
+        realloc(b->spoilers, (b->spoiler_count + 1) * sizeof(*spoilers));
+    if (!spoilers)
+        return false;
+    b->spoilers = spoilers;
+    b->spoilers[b->spoiler_count++] = (message_spoiler_region){.row = (int)start,
+                                                               .rows = (int)rows,
+                                                               .width = width,
+                                                               .button_row = button_row,
+                                                               .button_x = button_x,
+                                                               .button_width = button_width,
+                                                               .index = index};
+    return true;
+}
+/* A spoiler the reader has not shown: a card with the kind of file and its
+ * size, never its name or a preview, so nothing of it is downloaded. A click
+ * on the card, or Mostrar spoiler in the message menu, shows it. */
+static bool spoiler_card(message_blocks *b, const char *key, const char *kind, int64_t size,
+                         const char *moderation, size_t index, int width)
+{
+    int card_width = width > 56 ? 56 : width;
+    const char *label = _("[ Mostrar ]");
+    int button_width = label_cells(label);
+    bool button = button_width > 0 && card_width >= button_width + 16;
+    int button_x = button ? card_width - button_width - 2 : 0;
+    size_t start = b->count, row, end;
+    char icon_key[160], button_key[160], detail[160], size_text[48];
+    snprintf(icon_key, sizeof(icon_key), "%s:icon", key);
+    snprintf(button_key, sizeof(button_key), "%s:show", key);
+    if (!blank(b, true, true, false, 0))
+        return false;
+    row = b->count;
+    if (!column(b, row, icon_key, "▒", 2, 1, false, true, 0, &end) ||
+        !column(b, row, key, _("Spoiler"), 4, (button ? button_x - 1 : card_width - 2) - 4, true,
+                true, 0, &end))
+        return false;
+    if (button && !column(b, row, button_key, label, button_x, button_width, true, true, 0, &end))
+        return false;
+    message_file_size_label(size, size_text, sizeof(size_text));
+    if (!strcmp(moderation, "sensitive") || !strcmp(moderation, "blocked"))
+        snprintf(detail, sizeof(detail), _("%s · %s · Moderação: %s"), kind, size_text, moderation);
+    else
+        snprintf(detail, sizeof(detail), "%s · %s", kind, size_text);
+    size_t detail_row = b->count;
+    if (!column(b, detail_row, key, detail, 4, card_width - 6, false, true, 0, &end))
+        return false;
+    style(b, detail_row, true, false);
+    if (!blank(b, true, false, true, 0))
+        return false;
+    for (size_t r = start; r < b->count; ++r)
+        b->rows[r].card_width = card_width;
+    return spoiler_region(b, start, b->count - start, card_width, (int)row, button_x,
+                          button ? button_width : 0, index);
 }
 void message_reaction_label(chat_assets *assets, const json_t *emoji, char *label, size_t capacity)
 {
@@ -736,9 +1040,11 @@ static bool audio_media(message_blocks *b, json_t *message, json_t *entry, const
  * so only https addresses on these hosts are ever fetched. */
 static bool gif_path(const char *url, size_t length, size_t from)
 {
-    size_t path = from + strcspn(url + from, "?#");
-    if (path > length)
-        return false;
+    /* The address ends at length: what follows it, such as the punctuation
+     * or the || of a spoiler around it, is not part of its path. */
+    size_t path = from;
+    while (path < length && url[path] != '?' && url[path] != '#')
+        ++path;
     static const char *const extensions[] = {".gif", ".apng", ".webp"};
     for (size_t i = 0; i < G_N_ELEMENTS(extensions); ++i) {
         size_t n = strlen(extensions[i]);
@@ -785,7 +1091,11 @@ static bool gif_links(message_blocks *b, json_t *message, const char *content, i
         size_t length = strcspn(p, " \t\r\n");
         const char *token = p;
         p += length;
-        while (length && strchr(".,;:!?)>\"'", token[length - 1]))
+        while (length && *token == '|') {
+            ++token;
+            --length;
+        }
+        while (length && strchr(".,;:!?)>\"'|", token[length - 1]))
             --length;
         if (!gif_link(token, length))
             continue;
@@ -971,6 +1281,16 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
     if (author_x > width - 8)
         author_x = width - 8;
     char label[1600];
+    /* Optimistic entries carry a local status, shown at the right edge of the
+     * header, or below the text when the entry continues its author's group. */
+    const char *status = str(m, "_papo_status");
+    bool failed = !strcmp(status, _("falhou"));
+    /* An unconfirmed send ends its status with a [x] button that removes it;
+     * the segment key tells the history where to place the click target. */
+    bool dismiss = *status && json_is_true(json_object_get(m, "_papo_dismiss"));
+    char status_text[64];
+    snprintf(status_text, sizeof(status_text), "%s%s", status, dismiss ? " [x]" : "");
+    int status_width = *status ? text_label(NULL, 0, 0, 44, status_text) : 0;
     if (!continuation) {
         char timestamp[192] = "";
         if (display.timestamps)
@@ -979,9 +1299,6 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
         if (display.density != MESSAGE_DENSITY_COMPACT && !blank(b, false, false, false, 0))
             goto error;
         bool app = history_message_webhook(m);
-        /* Optimistic entries carry a local status, shown at the right edge. */
-        const char *status = str(m, "_papo_status");
-        int status_width = *status ? text_label(NULL, 0, 0, 40, status) : 0;
         bool edited = *str(m, "edited_at");
         int metadata = (*timestamp ? text_label(NULL, 0, 0, 200, timestamp) + (edited ? 12 : 3)
                                    : (edited ? 10 : 0)) +
@@ -1014,11 +1331,11 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
             goto error;
         if (status_width && status_width < width - author_x) {
             size_t status_end;
-            if (!column(b, 0, "status", status, width - status_width, status_width,
-                        !strcmp(status, "falhou"), false, 0, &status_end))
+            if (!column(b, 0, dismiss ? "status:dismiss" : "status", status_text,
+                        width - status_width, status_width, failed, false, 0, &status_end))
                 goto error;
             message_row *first = &b->rows[0];
-            first->segments[first->count - 1].muted = strcmp(status, "falhou") != 0;
+            first->segments[first->count - 1].muted = !failed;
         }
         for (size_t i = 0; i < header_end; ++i) {
             message_segment *segment = &b->rows[i].segments[0];
@@ -1033,11 +1350,14 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
                 segment->highlight[k] = segment->offset + k < name.length;
         }
         text_buffer initials = {0}, decoded;
-        if (text_decode(&decoded, author)) {
-            for (size_t k = 0; k < decoded.length && initials.length < 2; ++k)
-                if ((k == 0 || decoded.data[k - 1] == ' ') && decoded.data[k] > ' ')
-                    initials.data[initials.length++] = decoded.data[k];
-        }
+        /* Letters and digits that start words first: an emoji, which the Linux
+         * console writes as its :name:, only when the name has none. */
+        if (text_decode(&decoded, author))
+            for (int pass = 0; pass < 2 && !initials.length; ++pass)
+                for (size_t k = 0; k < decoded.length && initials.length < 2; ++k)
+                    if ((k == 0 || decoded.data[k - 1] == ' ') && decoded.data[k] > ' ' &&
+                        (pass || g_unichar_isalnum(decoded.data[k])))
+                        initials.data[initials.length++] = decoded.data[k];
         char initial_text[TEXT_UTF8_BYTES];
         if (!initials.length) {
             initials.data[0] = '?';
@@ -1060,10 +1380,16 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
         style(b, first_reply, true, false);
     }
     if (*str(m, "content")) {
-        bool enlarged;
-        if (!emoji_content(b, str(m, "content"), width, graphics, &enlarged) ||
-            (!enlarged && !text(b, "content", str(m, "content"), width, false, false, 0)) ||
-            !gif_links(b, m, str(m, "content"), width, graphics))
+        /* While its spoilers are hidden, nothing of them is enlarged or
+         * fetched: those steps read the text with the spoilers masked. */
+        bool hide = history_text_hidden(m), enlarged;
+        char *masked = hide ? spoiler_hide(str(m, "content")) : NULL;
+        const char *shown = masked ? masked : str(m, "content");
+        bool ok = (!hide || masked) && emoji_content(b, shown, width, graphics, &enlarged) &&
+                  (enlarged || markdown_content(b, str(m, "content"), width, hide)) &&
+                  gif_links(b, m, shown, width, graphics);
+        g_free(masked);
+        if (!ok)
             goto error;
     }
     size_t index;
@@ -1075,28 +1401,37 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
         const char *name = *str(item, "original_file_name") ? str(item, "original_file_name")
                                                             : _("arquivo sem nome");
         const char *mime = str(item, "mime_type");
+        json_t *size = json_object_get(item, "size_bytes");
+        bool size_known = json_is_integer(size) && json_integer_value(size) >= 0;
+        bool hidden = history_spoiler_hidden(item);
         if (app_mode_get() == APP_MODE_ULTRALIGHT) {
-            const char *kind = !strcmp(mime, "image/gif") ? "GIF"
-                               : g_str_has_prefix(mime, "image/") || attachment_is_svg(mime, name)
-                                   ? _("Imagem")
-                               : attachment_is_video(mime, name) ? _("Vídeo")
-                               : attachment_is_audio(mime, name) ? _("Áudio")
-                                                                 : _("Anexo");
-            json_t *size = json_object_get(item, "size_bytes");
+            const char *kind = attachment_kind(mime, name);
+            /* A spoiler keeps its name to itself until it is shown. */
+            if (hidden)
+                name = _("Spoiler");
             size_t length = strlen(name);
             if (length > SIZE_MAX - 128)
                 goto error;
             char *description = malloc(length + 128);
             if (!description)
                 goto error;
-            if (json_is_integer(size) && json_integer_value(size) >= 0)
+            if (size_known)
                 snprintf(description, length + 128, "%s: %s · %lld bytes", kind, name,
                          (long long)json_integer_value(size));
             else
                 snprintf(description, length + 128, "%s: %s", kind, name);
+            size_t start = b->count;
             bool ok = text(b, key, description, width, false, false, 0);
             free(description);
-            if (!ok)
+            if (!ok ||
+                (hidden && !spoiler_region(b, start, b->count - start, width, 0, 0, 0, index)))
+                goto error;
+            continue;
+        }
+        if (hidden) {
+            if (!spoiler_card(b, key, attachment_kind(mime, name),
+                              size_known ? (int64_t)json_integer_value(size) : -1,
+                              str(item, "moderation_status"), index, width))
                 goto error;
             continue;
         }
@@ -1109,7 +1444,6 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
             continue;
         }
         if (!graphics || (!image && !video)) {
-            json_t *size = json_object_get(item, "size_bytes");
             if (!file_card(b, key, name,
                            json_is_integer(size) ? (int64_t)json_integer_value(size) : -1,
                            str(item, "moderation_status"), index, width))
@@ -1254,14 +1588,23 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
                        card_width, graphics, true, color, false))
                 goto error;
         }
+        /* image_data carries the thumbnail, or the image when there is no
+         * thumbnail: only then can the image be shown. */
         if (json_is_object(json_object_get(item, "image"))) {
             if (!blank(b, true, false, false, color))
                 goto error;
-            size_t unavailable_start = b->count;
-            if (!text(b, root, _("Imagem adicional indisponível no backend."), card_width, false,
-                      true, color))
-                goto error;
-            style(b, unavailable_start, true, false);
+            snprintf(key, sizeof(key), "%s:image", root);
+            if (!json_is_object(json_object_get(item, "thumbnail"))) {
+                if (!media(b, m, item, key, "image", _("Imagem do embed"), AUTH_MEDIA_EMBED, false,
+                           card_width, graphics, true, color, false))
+                    goto error;
+            } else {
+                size_t unavailable_start = b->count;
+                if (!text(b, root, _("Imagem adicional indisponível no backend."), card_width,
+                          false, true, color))
+                    goto error;
+                style(b, unavailable_start, true, false);
+            }
         }
         json_t *v = json_object_get(item, "video");
         if (json_is_object(v)) {
@@ -1308,6 +1651,14 @@ bool message_blocks_build_visual(message_blocks *b, json_t *m, const char *autho
             goto error;
         style(b, marker, true, false);
     }
+    /* Exactly as wide as its text, so [x] is its last three cells. */
+    if (continuation && status_width && status_width <= width) {
+        size_t marker = b->count, end;
+        if (!column(b, marker, dismiss ? "status:dismiss" : "status", status_text, 0, status_width,
+                    failed, false, 0, &end))
+            goto error;
+        style(b, marker, !failed, false);
+    }
     if (!blank(b, false, false, false, 0))
         goto error;
     for (size_t i = content_start; i < b->count; ++i)
@@ -1330,12 +1681,17 @@ void message_blocks_free(message_blocks *b)
         for (int k = 0; k < b->rows[i].count; ++k) {
             free(b->rows[i].segments[k].text);
             free(b->rows[i].segments[k].highlight);
+            free(b->rows[i].segments[k].links);
         }
+    for (size_t i = 0; i < b->link_count; ++i)
+        g_free(b->links[i]);
+    free(b->links);
     for (size_t i = 0; i < b->capacity; ++i)
         free(b->rows[i].icons);
     free(b->rows);
     free(b->media);
     free(b->files);
+    free(b->spoilers);
     memset(b, 0, sizeof(*b));
 }
 void message_row_draw(WINDOW *w, const message_row *row, int y, int x, int width, int pair,
@@ -1345,7 +1701,18 @@ void message_row_draw(WINDOW *w, const message_row *row, int y, int x, int width
     width -= row->indent;
     if (width < 1)
         return;
+    bool panel = pair != THEME_HISTORY_AREA;
+    int muted = panel ? THEME_PANEL_MUTED : THEME_HISTORY_MUTED;
+    int code = panel ? THEME_FOCUS_AREA : THEME_EMBED_AREA;
     wattrset(w, COLOR_PAIR(pair));
+    if (row->code) {
+        /* A code block is a box across the message width, as in other chat
+         * clients; without colors it is drawn in reverse video. */
+        pair = code;
+        muted = panel ? THEME_FOCUS_MUTED : THEME_EMBED_MUTED;
+        wattrset(w, COLOR_PAIR(pair) | (theme_colors() ? 0 : A_REVERSE));
+        mvwhline(w, y, x, ' ', width);
+    }
     if (row->card) {
         if (row->card_width > 0 && row->card_width < width)
             width = row->card_width;
@@ -1362,7 +1729,7 @@ void message_row_draw(WINDOW *w, const message_row *row, int y, int x, int width
         if (row->card)
             text_pair = s->muted ? THEME_EMBED_MUTED : s->link ? accent : pair;
         else if (s->muted)
-            text_pair = pair == THEME_HISTORY_AREA ? THEME_HISTORY_MUTED : THEME_PANEL_MUTED;
+            text_pair = muted;
         wattrset(w, COLOR_PAIR(text_pair) | (s->bold ? A_BOLD : 0));
         if (s->highlight) {
             text_buffer buffer;
@@ -1374,7 +1741,30 @@ void message_row_draw(WINDOW *w, const message_row *row, int y, int x, int width
                                  row->header && !strcmp(s->key, "header")
                                      ? theme_member_pair(author_color, text_pair)
                                  : row->card ? THEME_EMBED_ACCENT
-                                             : accent);
+                                             : accent,
+                                 row->card ? THEME_EMBED_MUTED : muted,
+                                 row->card ? THEME_FOCUS_AREA : code);
+                /* Each run of cells of one link, as just drawn. */
+                for (size_t k = 0; s->links && k + 1 < layout.count;) {
+                    const text_cell *c = &layout.cells[k];
+                    /* A picture drawn in the text is not written again. */
+                    const char *address =
+                        !c->newline && !c->row && !c->icon && c->start < s->highlight_length
+                            ? s->links[c->start]
+                            : NULL;
+                    size_t next = k + 1;
+                    int columns = c->width;
+                    for (; address && next + 1 < layout.count; ++next) {
+                        const text_cell *n = &layout.cells[next];
+                        if (n->newline || n->row || n->icon || n->start >= s->highlight_length ||
+                            s->links[n->start] != address || n->column != c->column + columns)
+                            break;
+                        columns += n->width;
+                    }
+                    if (address)
+                        hyperlinks_offer(w, y, x + s->x + c->column, columns, address);
+                    k = next;
+                }
             }
         } else
             text_label(w, y, x + s->x, s->width, s->text);

@@ -1,6 +1,7 @@
 #ifndef PAPO_INSTANCES_H
 #define PAPO_INSTANCES_H
 #include "net/auth/client.h"
+#include "net/voice/share.h"
 #define INSTANCE_LIMIT 64
 
 typedef struct send_editor send_editor;
@@ -8,6 +9,7 @@ typedef struct session_store session_store;
 typedef struct history history;
 typedef struct desktop_notifier desktop_notifier;
 typedef struct profile_config profile_config;
+typedef struct screen_capture_session screen_capture_session;
 typedef struct {
     auth_client *auth;
     void *media; /* Owned presentation cache; callbacks avoid a UI dependency. */
@@ -25,8 +27,21 @@ typedef struct {
     bool retrying;      /* An automatic read is validating; the tab still shows offline. */
     bool offline_shown; /* Last offline state reported, to redraw when it changes. */
     char name[129], url[2049];
+    /* User id of the tab's account, kept while its server is unreachable; ""
+     * until a session or its saved session tells it. With url it identifies
+     * the tab: two accounts of one server are two tabs. */
+    char account[64];
+    /* Last username seen for that account, cut to whole characters, for the
+     * label below. */
+    char username[41];
+    /* What the tab shows: name, or "name (username)" while another tab is of
+     * the same server. Remote text, like name: draw it through the text layer. */
+    char label[176];
     /* Set when the user clicks one of this server's desktop notifications. */
     char open_channel[37], open_message[37], open_time[65];
+    /* Voice channel of this server whose call is shown instead of its chat;
+     * kept here so the call view survives switching server tabs. */
+    char call_view[37];
 } instance_connection;
 typedef struct {
     instance_connection items[INSTANCE_LIMIT];
@@ -44,13 +59,24 @@ typedef struct {
     uint64_t visual_alerts;
     bool visual_mention;
     size_t poll_cursor;
+    /* Sharing the screen on a desktop with its own chooser: the question,
+     * then the capture it granted, which lasts as long as the share, whichever
+     * server's tab is shown; while asking, the share waiting for the answer. */
+    screen_capture_session *screen_capture;
+    bool screen_capture_asking;
+    voice_share_request screen_capture_request;
+    /* Told before a tab's client is destroyed by attaching another client in
+     * its place, so an owner still holding it (a startup validation) lets go. */
+    void (*forget)(const auth_client *client);
 } instance_connections;
-/* Owns attached clients, each with its own cookies/identity. Public labels and
- * sessions live only in memory. A pending login client is owned by its caller. */
+/* Owns attached clients, each with its own cookies/identity: one tab per
+ * account of a server. Public labels and sessions live only in memory. A
+ * pending login client is owned by its caller. */
 instance_connections *instances_create(void);
 void instances_destroy(instance_connections *connections);
 bool instances_contains(const instance_connections *connections, const auth_client *auth);
-/* Takes ownership on success, replacing an older connection to the same URL. */
+/* Takes ownership on success, replacing an older connection of the same
+ * account to the same URL; another account of that URL becomes its own tab. */
 bool instances_attach(instance_connections *connections, auth_client *auth);
 /* Keeps a saved server that could not be reached as a tab without a session,
  * so it can be retried or removed later. Takes ownership on success. */

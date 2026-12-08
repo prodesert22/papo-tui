@@ -165,6 +165,27 @@ const char *attachment_path(const attachment_file *file)
 {
     return file->path;
 }
+bool attachment_spoiler_name(const char *name)
+{
+    if (!name || !g_utf8_validate(name, -1, NULL))
+        return false;
+    const char *p = name;
+    for (const char *c = name; *c; ++c)
+        if (*c == '/' || *c == '\\')
+            p = c + 1;
+    const char *prefix = "SPOILER_";
+    bool leading = true;
+    for (; *p && *prefix; p = g_utf8_next_char(p)) {
+        gunichar c = g_utf8_get_char(p);
+        if (g_unichar_iscntrl(c) || (leading && g_unichar_isspace(c)))
+            continue;
+        leading = false;
+        if (c != (gunichar)(unsigned char)*prefix)
+            return false;
+        ++prefix;
+    }
+    return !*prefix;
+}
 const char *attachment_name(const attachment_file *file)
 {
     return file->name;

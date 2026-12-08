@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "config/read_state.h"
+#include "model/conversation/channel_order.h"
 #include "model/conversation/history.h"
 #include "model/text/mentions.h"
 #include "net/auth/session_time.h"
@@ -77,6 +78,11 @@ struct history {
     struct history_actions *actions;
     struct history_discovery *discovery;
     GHashTable *costs;
+    /* Attachment UUIDs whose spoiler the reader chose to show, for this
+     * account's session on this server; owned keys, oldest first in
+     * revealed_order (borrowed), bounded by HISTORY_REVEALED_LIMIT. */
+    GHashTable *revealed;
+    GQueue revealed_order;
     uint64_t cost_sequence, cost_sweep, maintenance, directory_used;
     void (*media_update)(void *, const json_t *);
     void *media_context;
@@ -92,6 +98,11 @@ struct history {
      * message sent, so a read is never repeated automatically. */
     char read_channel[37], read_message[37], read_time[65];
     json_t *sent_reads;
+    /* Conversations the user asked to mark read, sent one at a time;
+     * read_manual names the read in flight as one of them. */
+    json_t *mark_reads;
+    bool read_manual;
+    unsigned mark_failed;
     uint64_t read_after;
     uint64_t read_save_after;
     char read_url[2049], read_user[37];
@@ -134,6 +145,8 @@ struct history {
     /* Periodic channel list refresh for preferences changed on other devices. */
     uint64_t settings_refresh_at;
     bool background_channels, request_background;
+    /* Set while the list comes from the permission snapshot, not from a request. */
+    bool quiet_channels;
     enum request_kind pending;
     bool retry_requested;
     bool want_channels, want_messages, want_authors, older, newer, more, newer_more, evicted;
@@ -212,6 +225,8 @@ void history_internal_user_settings_response(history *h, json_t *body, long code
 void history_internal_server_admin_destroy(history *h);
 bool history_internal_server_admin_mutating(history *h);
 bool history_internal_server_admin_dispatch(history *h);
+/* An emoji was created: the settings' emoji list, when read whole, gets it. */
+void history_internal_server_admin_emoji_created(history *h);
 void history_internal_server_admin_response(history *h, json_t *body, long code, bool uncertain);
 void history_internal_discovery_destroy(history *h);
 void history_internal_discovery_recover(history *h);
@@ -225,6 +240,8 @@ void history_internal_actions_destroy(history *h);
 bool history_internal_actions_dispatch(history *h, bool foreground);
 void history_internal_actions_response(history *h, json_t *body, long code, bool uncertain);
 void history_internal_actions_users(history *h, json_t *ids, json_t *seen);
+/* A jump failed and its notice stays in view until the retry. */
+bool history_internal_jump_notice(const history *h);
 /* Adds the authors of referenced messages and the listed reactors to ids. */
 bool history_internal_actions_protect(const history *h, json_t *ids);
 /* The user's name is known; a placeholder from a role event is not. */
@@ -239,6 +256,7 @@ bool history_internal_remember_read(history *h, json_t *message);
 bool history_internal_read_needed(const history *h, const json_t *channel);
 bool history_internal_read_send(history *h, const char *channel, const char *id, const char *time);
 bool history_internal_read_dispatch(history *h);
+bool history_internal_mark_dispatch(history *h);
 void history_internal_read_response(history *h, long code);
 /* Server read position of a channel as (time, id); borrowed strings. */
 bool history_internal_server_read(const history *h, const json_t *channel, const char **id,

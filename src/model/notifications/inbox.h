@@ -35,6 +35,16 @@ size_t inbox_unread(const inbox *box);
 /* Activity badges exclude notification records covered by successful reads.
  * The server marks records read when a conversation read is registered. */
 bool inbox_has_activity(const inbox *box);
+/* The same for the records of one conversation; NULL channel is any. */
+bool inbox_channel_activity(const inbox *box, const char *channel);
+/* The same, only for records whose conversation listed() accepts; one pass. */
+bool inbox_activity_where(const inbox *box,
+                          bool (*listed)(const void *context, const char *channel),
+                          const void *context);
+/* Asked for by the user: views every unread record of channel (NULL: all of
+ * this instance), queueing the persisted ones for one PUT read_notification
+ * batch, whatever their conversation's read position. Returns how many. */
+size_t inbox_mark_read(inbox *box, const char *channel);
 void inbox_read_through(inbox *box, const char *channel, const json_t *cursor);
 /* Same as inbox_read_through with a borrowed (time, id) read position. */
 void inbox_read_until(inbox *box, const char *channel, const char *id, const char *time);
@@ -63,6 +73,8 @@ void inbox_view_message(inbox *box, const char *message_id);
 void inbox_read_conversation(inbox *box, const char *channel_id);
 bool inbox_conversation_unseen(const inbox *box, const char *channel_id);
 bool inbox_message_viewed(const inbox *box, const char *message_id);
+/* The message was deleted while this client was connected. */
+bool inbox_message_deleted(const inbox *box, const char *message_id);
 size_t inbox_unseen_conversations(const inbox *box);
 const char *inbox_notice(const inbox *box);
 const char *inbox_presence(const inbox *box, const char *user);

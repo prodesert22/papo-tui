@@ -3,13 +3,19 @@
 from test_context import main as test_main
 
 import importlib.util
+import itertools
 from pathlib import Path
 import socket
 import sys
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 import pyte
+
+import terminal_support
+import test_context
 
 
 def load_backend():
@@ -104,6 +110,29 @@ class WindowsTerminalLifecycle(unittest.TestCase):
         terminal.configuration.cleanup.assert_called_once()
 
 
+class WindowsTerminalResize(unittest.TestCase):
+    def resize(self, framed, alive=True):
+        """Resize while the bottom border shows framed() times; returns the waits counted."""
+        terminal = backend.WindowsTerminal.__new__(backend.WindowsTerminal)
+        terminal.screen = pyte.Screen(80, 24)
+        terminal.child = SimpleNamespace(setwinsize=Mock(), isalive=Mock(return_value=alive))
+        terminal.read = Mock()
+        terminal.framed = Mock(side_effect=framed)
+        clock = itertools.count()
+        with (
+            patch.object(backend.time, "monotonic", lambda: next(clock)),
+            patch.object(test_context, "silent_timeouts", []) as counted,
+        ):
+            terminal.resize(30, 100)
+        terminal.child.setwinsize.assert_called_once_with(30, 100)
+        return counted
+
+    def test_only_a_resize_that_runs_out_of_time_is_counted(self):
+        self.assertEqual(self.resize(itertools.repeat(False)), ["resize"])
+        self.assertEqual(self.resize(iter([False, False, True])), [])
+        self.assertEqual(self.resize(itertools.repeat(False), alive=False), [])
+
+
 class WindowsTerminalReads(unittest.TestCase):
     def terminal(self):
         receiver, sender = socket.socketpair()
@@ -145,6 +174,49 @@ class WindowsTerminalReads(unittest.TestCase):
         sender.close()
         terminal.read(0.03)
         self.assertEqual(terminal.output, b"")
+
+    def test_a_redraw_that_arrives_in_pieces_is_read_whole(self):
+        terminal, sender = self.terminal()
+        sender.sendall(b"top")
+        # The second piece comes after the read's time is up, before the pause that ends it.
+        late = threading.Timer(0.1, sender.sendall, [b" bottom"])
+        late.start()
+        self.addCleanup(late.join)
+        with patch.object(terminal_support, "FRAME_PAUSE", 0.5):
+            terminal.read(0.03)
+        self.assertEqual(terminal.screen.display[0].rstrip(), "top bottom")
+
+    def test_output_that_never_pauses_extends_a_read_by_a_limited_time(self):
+        terminal, sender = self.terminal()
+        playing = threading.Event()
+
+        def video():
+            while not playing.wait(0.005):
+                sender.sendall(b".")
+
+        # The output already flows when the read starts: on a busy runner, the writer may first
+        # run after the read's own time, which would end the read before any output.
+        sender.sendall(b".")
+        writer = threading.Thread(target=video)
+        writer.start()
+        self.addCleanup(writer.join)
+        self.addCleanup(playing.set)
+        with (
+            patch.object(terminal_support, "FRAME_PAUSE", 0.2),
+            patch.object(terminal_support, "FRAME_LIMIT", 0.3),
+        ):
+            started = time.monotonic()
+            terminal.read(0.03)
+            lasted = time.monotonic() - started
+        self.assertGreaterEqual(lasted, 0.3)
+        self.assertLess(lasted, 2)
+
+    def test_a_read_without_output_lasts_only_its_time(self):
+        terminal, _ = self.terminal()
+        with patch.object(terminal_support, "FRAME_PAUSE", 5):
+            started = time.monotonic()
+            terminal.read(0.03)
+        self.assertLess(time.monotonic() - started, 1)
 
 
 if __name__ == "__main__":

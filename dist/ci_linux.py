@@ -134,7 +134,6 @@ def main():
     jobs = max(1, args.jobs // workers)
     logs = root / "logs"
     logs.mkdir(exist_ok=True)
-    (logs / "flatpak-sdk-ready").unlink(missing_ok=True)
     for name in IMAGES:
         (root / name / "source/build/release-deps/.papo-prepared").unlink(missing_ok=True)
 
@@ -156,8 +155,6 @@ def main():
                         stderr=subprocess.STDOUT,
                         check=True,
                     )
-                    if command[:2] == ["flatpak", "install"]:
-                        (logs / "flatpak-sdk-ready").touch()
         except (subprocess.CalledProcessError, OSError) as error:
             code = getattr(error, "returncode", 1)
             print(
@@ -180,9 +177,6 @@ def main():
         )
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             output.write(f"dependencies-ready={str(ready).lower()}\n")
-            output.write(
-                f"flatpak-sdk-ready={str((logs / 'flatpak-sdk-ready').is_file()).lower()}\n"
-            )
     if any(result["exit_code"] for result in results):
         raise SystemExit(1)
     # Reuse the release assembler to reject differing common source assets.

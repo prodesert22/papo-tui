@@ -55,6 +55,12 @@
     {"glob": "tools/translations.py", "areas": ["language"]},
 
     {"glob": "src/net/voice/**", "areas": ["voice"]},
+    {"glob": "src/ui/screens/conversation/call.c", "areas": ["voice", "ui"]},
+    {"glob": "src/ui/components/call_grid.*", "areas": ["voice", "ui"]},
+    {"glob": "src/platform/screen_capture.h", "areas": ["voice", "platform"]},
+    {"glob": "src/platform/*/screen_capture.c", "areas": ["voice", "platform"]},
+    {"glob": "src/platform/system_audio*", "areas": ["voice", "platform"]},
+    {"glob": "src/platform/*/system_audio*", "areas": ["voice", "platform"]},
     {"glob": "src/config/audio.*", "areas": ["voice", "audio"]},
     {"glob": "src/config/player_volume.*", "areas": ["audio", "media"]},
     {"glob": "src/ui/media/sound*", "areas": ["audio", "notifications"]},
@@ -82,6 +88,7 @@
     {"glob": "src/ui/components/emoji_picker.*", "areas": ["emoji"]},
     {"glob": "src/ui/media/emoji_*", "areas": ["emoji", "media"]},
     {"glob": "src/model/text/mentions.*", "areas": ["text"]},
+    {"glob": "src/model/text/markdown.*", "areas": ["text"]},
     {"glob": "src/ui/components/mention_popup.*", "areas": ["text"]},
 
     {"glob": "src/model/notifications/**", "areas": ["notifications", "dms"]},

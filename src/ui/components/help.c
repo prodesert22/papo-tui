@@ -12,6 +12,9 @@
 enum { FOCUS_SWITCH, FOCUS_CLOSE, FOCUS_SEARCH, FOCUS_TABLE };
 
 #define ALT_ARROWS N_("Alt+← / → / ↑ / ↓")
+/* In the settings windows: the tabs and the areas. */
+#define ALT_TABS N_("Alt+← / →")
+#define ALT_AREAS N_("Alt+↑ / ↓")
 typedef struct {
     help_context contexts;
     const char *keys, *function;
@@ -51,7 +54,8 @@ static const help_row rows[] = {
     {HELP_SERVER_TABS, N_("↓"), N_("Entrar nos controles Canais/DMs")},
     {HELP_SERVER_TABS, N_("+ Adicionar"), N_("Conectar outro servidor")},
     {HELP_SERVER_TABS, N_("{k:conversation.menu} / {k:lists.menu} / clique direito"),
-     N_("Abrir o menu do servidor, com Configurações do servidor e Remover servidor")},
+     N_("Abrir o menu do servidor, com Configurações do servidor, Marcar como lido quando há "
+        "novidades e Remover servidor")},
     {HELP_SERVER_TABS, N_("Delete"),
      N_("Remover o servidor da lista e apagar a sessão salva neste computador")},
     {HELP_HEADER | HELP_CHANNELS, N_("Canais / DMs"),
@@ -72,6 +76,25 @@ static const help_row rows[] = {
      N_("Alternar o foco entre áudio, microfone e Configurações")},
     {HELP_CHANNELS | HELP_VOICE, N_("[Sair da chamada]"),
      N_("Encerrar a chamada; navegar preserva a conexão")},
+    {HELP_HEADER | HELP_CALL | HELP_VOICE, N_("[Chamada] / [Chat]"),
+     N_("Alternar o canal de voz entre a chamada e as mensagens")},
+    {HELP_CALL | HELP_VOICE, N_("↑↓←→ / Home / End"), N_("Escolher um participante")},
+    {HELP_CALL | HELP_VOICE, N_("PgUp / PgDn / roda"), N_("Rolar a grade da chamada")},
+    {HELP_CALL | HELP_VOICE, N_("Enter / clique numa tela"),
+     N_("Assistir à tela compartilhada ao vivo; ← e → passam a outra tela")},
+    {HELP_CALL | HELP_VOICE, N_("Enter / clique direito"),
+     N_("Ver o perfil do participante; na tela ao vivo, Esc ou clique direito voltam à grade")},
+    {HELP_CALL | HELP_VOICE, N_("↓ na última linha / Tab"),
+     N_("Ir aos botões da chamada; ← e → percorrem os botões")},
+    {HELP_CALL | HELP_VOICE, N_("{k:call.microphone} / {k:call.output}"),
+     N_("Ligar ou desligar o microfone ou o áudio da chamada")},
+    {HELP_CALL | HELP_VOICE, N_("{k:call.leave}"), N_("Entrar na chamada ou sair dela")},
+    {HELP_CALL | HELP_VOICE, N_("{k:call.share}"),
+     N_("Compartilhar a sua tela na chamada, ou parar de compartilhar")},
+    {HELP_CALL | HELP_VOICE, N_("{k:call.screen_audio}"),
+     N_("Ouvir ou silenciar o áudio da tela ao vivo, quando ela tem som")},
+    {HELP_CALL | HELP_VOICE, N_("{k:call.refresh}"),
+     N_("Capturar de novo as miniaturas das telas compartilhadas")},
     {HELP_CONVERSATION | HELP_VOICE, N_("Tecla configurada / segurar botão"),
      N_("Transmitir com pressionar para falar; a combinação ou o botão 4/5 do mouse é "
         "escolhido em Configurações > Áudio")},
@@ -83,6 +106,10 @@ static const help_row rows[] = {
      N_("Abrir o menu do canal, DM, membro ou mensagem")},
     {HELP_DM_LIST, N_("{k:conversation.close_dm}"), N_("Fechar a DM selecionada")},
     {HELP_CHANNELS, N_("↑ no início / Esc"), N_("Voltar aos controles da lista ou ao histórico")},
+    {HELP_CHANNELS | HELP_VOICE, N_("Enter na chamada atual"),
+     N_("Mostrar a chamada em que você está no lugar do histórico")},
+    {HELP_CONVERSATION | HELP_CHANNELS | HELP_CALL | HELP_VOICE, N_("{k:call.view}"),
+     N_("Mostrar a chamada do canal de voz aberto ou voltar ao chat")},
     {HELP_HISTORY, N_("↑↓ / roda"), N_("Rolar o histórico sem mudar de conversa")},
     {HELP_HISTORY, N_("Arrastar o mouse"),
      N_("Selecionar texto do histórico e copiá-lo ao soltar")},
@@ -106,6 +133,8 @@ static const help_row rows[] = {
      N_("Colar arquivos ou imagens do clipboard, quando disponível")},
     {HELP_EDITOR, N_("{k:conversation.retry_send}"),
      N_("Tentar novamente o último envio com falha; envios incertos pedem confirmação")},
+    {HELP_EDITOR, N_("{k:conversation.cancel_send}"),
+     N_("Cancelar o envio mais recente em andamento ou tirá-lo da fila")},
     {HELP_EDITOR, N_("Ctrl+C"), N_("Limpar o campo de edição")},
     {HELP_EDITOR | HELP_FIELDS, N_("Ctrl+W / Ctrl+Backspace"), N_("Apagar a palavra anterior")},
 #ifdef __APPLE__
@@ -140,6 +169,8 @@ static const help_row rows[] = {
     {HELP_SELECTION, N_("{k:selection.reply} / {k:selection.react} / {k:selection.reactors}"),
      N_("Responder, adicionar reação ou ver quem reagiu, se permitido")},
     {HELP_SELECTION, N_("←→ / Enter"), N_("Escolher e abrir a mídia da mensagem")},
+    {HELP_SELECTION, N_("Delete"),
+     N_("Tirar da fila, cancelar ou descartar o envio não confirmado selecionado")},
     {HELP_SELECTION, N_("Esc / Tab"),
      N_("Sair da seleção e voltar ao foco anterior ou à próxima área")},
     {HELP_SETTINGS_BUTTON, N_("Enter / Espaço"), N_("Abrir as configurações do aplicativo")},
@@ -149,6 +180,8 @@ static const help_row rows[] = {
     {HELP_EDITOR_BUTTONS, N_("← / →"), N_("Escolher um anexo ou um dos botões Anexar e Emojis")},
     {HELP_EDITOR_BUTTONS, N_("Enter"),
      N_("Abrir o botão selecionado ou a confirmação de remover anexo")},
+    {HELP_EDITOR_BUTTONS, N_("Espaço / clique no nome"),
+     N_("Marcar ou desmarcar o anexo selecionado como spoiler")},
     {HELP_EDITOR_BUTTONS, N_("{k:conversation.attach} / {k:conversation.emojis}"),
      N_("Anexar arquivos ou abrir o seletor de emojis")},
     {HELP_EDITOR_BUTTONS | HELP_SETTINGS_BUTTON, N_("Esc"), N_("Voltar ao editor ou ao histórico")},
@@ -171,6 +204,7 @@ static const help_row rows[] = {
     {HELP_MEMBER_PROFILE | HELP_CONFIRM, N_("Tab / ←→ / Enter"),
      N_("Escolher um botão e confirmar; ações destrutivas não são automáticas")},
     {HELP_MEMBER_PROFILE | HELP_CONFIRM, N_("Esc"), N_("Cancelar e voltar sem executar a ação")},
+    {HELP_MEMBER_PROFILE, N_("{k:members.copy_link}"), N_("Copiar o link de redefinição de senha")},
     {HELP_EMOJIS, N_("Tab / Shift+Tab"), N_("Percorrer busca, fontes e emojis")},
     {HELP_EMOJIS, N_("↑↓←→ / Enter"), N_("Escolher e inserir um emoji ou reação")},
     {HELP_EMOJIS, N_("{k:app.refresh}"), N_("Atualizar os emojis do servidor")},
@@ -207,8 +241,10 @@ static const help_row rows[] = {
     {HELP_SETTINGS, N_("Tab / ↑↓"),
      N_("Percorrer as configurações e os modos Normal, Light e Ultralight")},
     {HELP_SETTINGS, N_("←→ / clique nas abas"),
-     N_("Trocar entre Perfil, Aparência, Áudio, Acessibilidade, Atalhos, Atualizações, Conta e "
-        "Sobre")},
+     N_("Trocar entre Perfil, Aparência, Notificações, Áudio, Acessibilidade, Atalhos, "
+        "Atualizações, Sistema, Conta e Sobre")},
+    {HELP_SETTINGS, ALT_TABS, N_("Ir à aba anterior ou à próxima de qualquer lugar")},
+    {HELP_SETTINGS, ALT_AREAS, N_("Ir às abas, à seção ou aos botões, acima ou abaixo")},
     {HELP_SETTINGS, N_("Enter / clique"), N_("Aplicar ou cancelar as configurações")},
     {HELP_SETTINGS, N_("Áudio: ↑↓ / ←→ / Enter"),
      N_("Escolher dispositivos, ajustar volumes, testar o microfone e configurar pressionar para "
@@ -221,7 +257,7 @@ static const help_row rows[] = {
      N_("Definir, adicionar, remover ou restaurar as teclas da função; Esc cancela a captura")},
     {HELP_SETTINGS, N_("Perfil: ↑↓ / Enter"),
      N_("Editar apelido, frases, descrição, status, avatar e banner deste servidor; Enter salva")},
-    {HELP_SETTINGS, N_("Perfil: Shift+Enter"), N_("Quebrar linha na descrição")},
+    {HELP_SETTINGS, N_("Perfil: Shift+Enter / Ctrl+N"), N_("Quebrar linha na descrição")},
     {HELP_SETTINGS, N_("Conta: Alterar senha"),
      N_("Trocar a senha deste servidor após confirmar; encerra todas as sessões da conta, "
         "inclusive "
@@ -233,9 +269,13 @@ static const help_row rows[] = {
     {HELP_SETTINGS, N_("Sobre: Enter / clique"), N_("Copiar o link do código-fonte")},
     {HELP_SETTINGS, N_("Esc / {k:conversation.settings}"), N_("Fechar as configurações")},
     {HELP_SERVER_SETTINGS, N_("←→ nas abas / clique"),
-     N_("Trocar entre Visão geral, Cargos, Canais, Emojis, Membros e Auditoria; só aparecem as "
-        "abas que suas permissões permitem")},
+     N_("Trocar entre Visão geral, Cargos, Canais, Emojis, Webhooks, Membros e Auditoria; só "
+        "aparecem as abas que suas permissões permitem")},
+    {HELP_SERVER_SETTINGS, ALT_TABS,
+     N_("Ir à aba anterior ou à próxima de qualquer lugar; com alterações não salvas, repita "
+        "para descartá-las")},
     {HELP_SERVER_SETTINGS, N_("Tab / Shift+Tab"), N_("Percorrer abas, lista, formulário e Fechar")},
+    {HELP_SERVER_SETTINGS, ALT_AREAS, N_("Ir às abas, à lista, ao formulário ou a Fechar")},
     {HELP_SERVER_SETTINGS, N_("↑↓ / PgUp / PgDn na lista"),
      N_("Escolher um item; Enter abre o formulário, Carregar mais busca a próxima página")},
     {HELP_SERVER_SETTINGS, N_("Membros: digitar na lista"), N_("Filtrar membros pelo nome")},
@@ -244,8 +284,12 @@ static const help_row rows[] = {
     {HELP_SERVER_SETTINGS, N_("↑↓ / Enter / Espaço no formulário"),
      N_("Editar campos, marcar caixas e acionar botões; Enter num campo salva")},
     {HELP_SERVER_SETTINGS, N_("← / → numa opção"), N_("Trocar o valor da opção")},
+    {HELP_SERVER_SETTINGS, N_("{k:server_settings.save}"),
+     N_("Salvar o formulário aberto nas configurações do servidor")},
     {HELP_SERVER_SETTINGS, N_("Botões de exclusão"), N_("Pressione duas vezes para confirmar")},
-    {HELP_SERVER_SETTINGS, N_("Esc / [Fechar]"), N_("Fechar as configurações do servidor")},
+    {HELP_SERVER_SETTINGS, N_("Esc / [Fechar]"),
+     N_("Fechar as configurações do servidor; com alterações não salvas, repita para fechar sem "
+        "salvar")},
     {HELP_IMAGE, N_("← / →"), N_("Trocar a imagem na galeria")},
     {HELP_MEDIA, N_("{k:media.info} / [Info]"), N_("Mostrar ou ocultar as propriedades da mídia")},
     {HELP_MEDIA, N_("PgUp / PgDn / roda"), N_("Rolar as propriedades quando abertas")},
@@ -320,10 +364,23 @@ static const char *row_keys(const help_row *row)
 }
 /* Alt+arrows switch virtual consoles on the Linux console, never reaching
  * the application; Tab and Shift+Tab move the focus there. */
+/* Keys the Linux console never tells apart from plain ones, or keeps for
+ * itself, as Shift+Page Up for its scrollback. */
+static bool console_lacks(const char *keys)
+{
+    static const char *const rows[] = {"Ctrl+← / Ctrl+→", "Shift+setas", "Ctrl+Shift+setas",
+                                       "Ctrl+Shift+C", "Shift+PgUp/PgDn"};
+    for (size_t i = 0; i < sizeof(rows) / sizeof(*rows); ++i)
+        if (!strcmp(keys, rows[i]))
+            return true;
+    return false;
+}
 static bool row_available(const help_row *row)
 {
     return (!(row->contexts & HELP_VOICE) || voice_available()) &&
-           !(theme_linux_console() && !strcmp(row->keys, ALT_ARROWS));
+           !(theme_linux_console() &&
+             (console_lacks(row->keys) || !strcmp(row->keys, ALT_ARROWS) ||
+              !strcmp(row->keys, ALT_TABS) || !strcmp(row->keys, ALT_AREAS)));
 }
 
 static const char *row_scope(help_context context)
@@ -551,10 +608,11 @@ bool help_key(help_modal *h, int type, uint32_t key)
         *scroll = last;
     return true; /* Never route help input to an underlying editor or action. */
 }
-static void table_rule(WINDOW *w, int y, int column, chtype left, chtype middle, chtype right)
+static void table_rule(WINDOW *w, int pair, int y, int column, chtype left, chtype middle,
+                       chtype right)
 {
     int width = getmaxx(w);
-    wattrset(w, COLOR_PAIR(THEME_BORDER));
+    wattrset(w, COLOR_PAIR(pair));
     mvwhline(w, y, 2, ACS_HLINE, width - 4);
     mvwaddch(w, y, 1, left);
     mvwaddch(w, y, column - 1, middle);
@@ -637,7 +695,9 @@ WINDOW *help_draw(help_modal *h)
     if (h->scroll[h->global] > last)
         h->scroll[h->global] = last;
     int scroll = h->scroll[h->global];
-    wattrset(w, COLOR_PAIR(THEME_BORDER));
+    /* The table's rules take the accent while it has the focus. */
+    int border = h->focus == FOCUS_TABLE ? THEME_PANEL_ACCENT : THEME_BORDER;
+    wattrset(w, COLOR_PAIR(border));
     mvwvline(w, table + 1, 1, ACS_VLINE, height - table - 5);
     mvwvline(w, table + 1, column - 1, ACS_VLINE, height - table - 5);
     mvwvline(w, table + 1, width - 2, ACS_VLINE, height - table - 5);
@@ -661,7 +721,7 @@ WINDOW *help_draw(help_modal *h)
         }
         int separator = first_row + total + count - scroll;
         if (separator >= first_row && separator < first_row + h->rows)
-            table_rule(w, separator, column, ACS_LTEE, ACS_PLUS, ACS_RTEE);
+            table_rule(w, border, separator, column, ACS_LTEE, ACS_PLUS, ACS_RTEE);
         total += heights[i];
     }
     if (!total) {
@@ -671,9 +731,9 @@ WINDOW *help_draw(help_modal *h)
         wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
         text_draw(w, &empty, h->layout, 0, h->rows, first_row, column + 1);
     }
-    table_rule(w, table, column, ACS_ULCORNER, ACS_TTEE, ACS_URCORNER);
-    table_rule(w, table + 2, column, ACS_LTEE, ACS_PLUS, ACS_RTEE);
-    table_rule(w, height - 4, column, ACS_LLCORNER, ACS_BTEE, ACS_LRCORNER);
+    table_rule(w, border, table, column, ACS_ULCORNER, ACS_TTEE, ACS_URCORNER);
+    table_rule(w, border, table + 2, column, ACS_LTEE, ACS_PLUS, ACS_RTEE);
+    table_rule(w, border, height - 4, column, ACS_LLCORNER, ACS_BTEE, ACS_LRCORNER);
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
     text_label(w, height - 3, 2, width - 4,
                K_("{k:conversation.search}: buscar · ↑↓: rolar · Esc: fechar"));

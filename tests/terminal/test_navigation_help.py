@@ -70,6 +70,21 @@ class NavigationHelp(HistoryTerminal):
                 self.assertTrue(all(ch in ("q", "─") for ch in line[middle + 1 : right]))
         self.assertGreaterEqual(dividers, 2 if entries and t.screen.lines >= 24 else 1)
 
+    def test_keys_the_decoder_does_not_know_do_nothing(self):
+        # xterm's modified Page Up/Down, Home and End: ncurses numbers them
+        # from its key limit, where they once became Ctrl+S (Settings),
+        # Ctrl+N, Ctrl+Q, Ctrl+Backspace or an Alt arrow.
+        with ChannelPreferencesMock() as server:
+            t = self.open(server)
+            t.send("rascunho intacto")
+            self.wait(t, "rascunho intacto")
+            for key in ("\x1b[5;5~", "\x1b[6;5~", "\x1b[5;3~", "\x1b[1;3H", "\x1b[1;3F"):
+                t.send(key)
+                t.read(0.3)
+                self.assertNotIn("Perfil", self.screen(t))
+                self.assertIn("rascunho intacto", self.screen(t))
+                self.assertIn("Foco: Mensagem", self.screen(t))
+
     def test_context_filters_editor_history_channels_and_members(self):
         with ChannelPreferencesMock() as server:
             t = self.open(server)

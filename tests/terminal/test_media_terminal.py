@@ -233,6 +233,56 @@ class MediaTerminal(support.MediaTerminal):
             finally:
                 self.assertTrue(t.close())
 
+    def show_spoiler(self, terminal):
+        self.wait(terminal, "[ Mostrar ]")
+        for row, line in enumerate(terminal.screen.display):
+            if "[ Mostrar ]" in line:
+                terminal.click(row, wcswidth(line[: line.index("[ Mostrar ]")]) + 1)
+                return
+        self.fail("Missing [ Mostrar ]")
+
+    def attachment_requests(self, server):
+        return sum("/attachments/" in r[1] for r in server.requests)
+
+    def test_spoiler_media_is_neither_requested_nor_drawn_until_shown(self):
+        for protocol in protocols("sixel", "kitty", "iterm2"):
+            for mime, content in (("image/png", self.images["png"]), ("video/mp4", self.video)):
+                with (
+                    self.subTest(protocol=protocol, mime=mime),
+                    self.serve(content, mime, name="the-ending") as server,
+                ):
+                    server.messages[0]["attachments"][0]["spoiler"] = True
+                    t = self.open(server, protocol=protocol)
+                    try:
+                        self.wait(t, "[ Mostrar ]")
+                        # Even a video's automatic cover waits for the reader.
+                        t.read(1)
+                        self.assertEqual(self.attachment_requests(server), 0)
+                        self.assertEqual(t.stream.frames, [])
+                        self.assertNotIn("the-ending", "\n".join(t.screen.display))
+                        self.show_spoiler(t)
+                        self.wait_frames(t)
+                        self.assertTrue(
+                            any(r[1].endswith("/attachments/" + uuid(901)) for r in server.requests)
+                        )
+                        self.assertNotIn("[ Mostrar ]", "\n".join(t.screen.display))
+                    finally:
+                        self.assertTrue(t.close())
+
+    def test_spoiler_image_waits_for_the_reader_with_chafa_characters(self):
+        with self.serve(self.images["png"], "image/png", name="the-ending") as server:
+            server.messages[0]["attachments"][0]["spoiler"] = True
+            t = self.open(server, sixel=False)
+            try:
+                self.wait(t, "[ Mostrar ]")
+                t.read(1)
+                self.assertEqual(self.attachment_requests(server), 0)
+                self.show_spoiler(t)
+                self.settled(t, lambda: self.attachment_requests(server) == 1)
+                self.assertEqual(t.stream.frames, [])
+            finally:
+                self.assertTrue(t.close())
+
     def test_kitty_image_formats_use_graphics_pixels_and_delete_on_switch(self):
         for ext, mime in [
             ("png", "image/png"),
@@ -611,7 +661,7 @@ class MediaTerminal(support.MediaTerminal):
                         return 200, dict(updated=1)
                     if "/attachments/" in path:
                         requested.set()
-                        release.wait(5)
+                        server.withhold(5, release)
                     return original(method, path, body)
 
                 server.api_handler = route
@@ -693,7 +743,7 @@ class MediaTerminal(support.MediaTerminal):
                             and "order=asc" in path
                             and "/messages?" in path
                         ):
-                            time.sleep(0.8)
+                            server.withhold(0.8)
                             return 503, None
                         if method == "GET" and path.split("?")[0].endswith("/pinned"):
                             return 200, dict(
@@ -2364,6 +2414,29 @@ class MediaTerminal(support.MediaTerminal):
                 t.resize(30, 100)
                 self.wait_frames(t)
                 self.wait(t, "indisponível no backend")
+                self.assertEqual(sum("/embeds/" in r[1] for r in server.requests), 1)
+            finally:
+                self.assertTrue(t.close())
+
+    def test_embed_with_only_an_image_shows_it_from_image_data(self):
+        # Without a thumbnail, image_data is the embed's image.
+        with self.serve(self.images["png"], "image/png", embed=True) as server:
+            server.messages[0]["embeds"] = [
+                {
+                    "id": uuid(902),
+                    "source_type": "custom",
+                    "title": "Embed fixture",
+                    "image": {"mime_type": "image/png", "size_bytes": len(self.images["png"])},
+                }
+            ]
+            t = self.open(server, protocol="kitty")
+            try:
+                self.wait_frames(t)
+                self.assertNotIn("indisponível no backend", "\n".join(t.screen.display))
+                self.assertEqual(sum("/embeds/" in r[1] for r in server.requests), 1)
+                t.send("\n")
+                self.wait(t, "[Info]")
+                self.wait(t, "Imagem do embed")
                 self.assertEqual(sum("/embeds/" in r[1] for r in server.requests), 1)
             finally:
                 self.assertTrue(t.close())

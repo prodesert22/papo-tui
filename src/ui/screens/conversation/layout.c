@@ -160,9 +160,9 @@ cached_layout *conversation_find_layout(view *ui, size_t index, int width)
         *conversation_str(m, "reply_to") ? history_reference_revision(ui->model) : 0;
     graphics_terminal terminal = graphics_terminal_get();
     bool graphics = terminal.supported && ui->media;
-    /* An optimistic entry keeps its own header, which carries the status tag; the
-     * first new message keeps its own below the "Novas mensagens" separator. */
-    bool continuation = !pending && index && index != ui->marker_index &&
+    /* An optimistic send continues its author's group like the message it
+     * becomes; the first new message keeps its header below "Novas mensagens". */
+    bool continuation = index && index != ui->marker_index &&
                         message_same_author(conversation_entry(ui, index - 1), m);
     uint64_t assets = chat_assets_emoji_revision(history_assets(ui->model));
     uint64_t display = message_display_revision();
@@ -352,6 +352,11 @@ int conversation_walk(view *ui, int first, bool paint, bool save, int *anchor)
         }
         bool selected = (ui->navigating || ui->context_open || ui->reactors_open) &&
                         !strcmp(ui->selected_message, conversation_str(m, "id"));
+        /* Unconfirmed sends carry their outbox operation in the entry ID. */
+        bool pending = conversation_entry_pending(ui, i);
+        size_t operation = pending && !strncmp(conversation_str(m, "id"), "pending-", 8)
+                               ? (size_t)g_ascii_strtoull(conversation_str(m, "id") + 8, NULL, 10)
+                               : 0;
         bool editing = !strcmp(ui->edit_message, conversation_str(m, "id"));
         bool replying =
             !*ui->edit_message && !strcmp(conversation_reply_target(ui), conversation_str(m, "id"));
@@ -368,8 +373,8 @@ int conversation_walk(view *ui, int first, bool paint, bool save, int *anchor)
         bool continuation = cached->continuation;
         if (!continuation)
             group_start = total;
-        bool followed = !conversation_entry_pending(ui, i + 1) && i + 1 != ui->marker_index &&
-                        message_same_author(m, conversation_entry(ui, i + 1));
+        bool followed =
+            i + 1 != ui->marker_index && message_same_author(m, conversation_entry(ui, i + 1));
         bool compact_end = ui->visible == 1 && i + 1 == entries;
         int measured_rows = cached->height;
         if (!bordered && ((followed && !spaced) || compact_end) && measured_rows &&
@@ -441,11 +446,12 @@ int conversation_walk(view *ui, int first, bool paint, bool save, int *anchor)
                                            line - total);
         if (paint && ui->body && total + height > first && border_start < first + ui->visible) {
             int top = MAX(border_start, first), bottom = MIN(total + height, first + ui->visible);
-            /* Unconfirmed sends have no server identity to select or act on. */
-            if (!conversation_entry_pending(ui, i))
-                conversation_message_hit(ui, conversation_str(m, "id"), MESSAGE_HIT,
-                                         getbegy(ui->body) + ui->history_top + top - first,
-                                         getbegx(ui->body), bottom - top, getmaxx(ui->body), 0);
+            /* Unconfirmed sends have no server identity: selecting one only
+             * offers to cancel, dequeue or discard the send. */
+            conversation_message_hit(ui, conversation_str(m, "id"),
+                                     pending ? PENDING_HIT : MESSAGE_HIT,
+                                     getbegy(ui->body) + ui->history_top + top - first,
+                                     getbegx(ui->body), bottom - top, getmaxx(ui->body), operation);
             if (bordered) {
                 if (selected && ui->selected_media >= blocks->media_count)
                     ui->selected_media = 0;
@@ -529,6 +535,15 @@ int conversation_walk(view *ui, int first, bool paint, bool save, int *anchor)
                             mvwhline(ui->body, y, 2 + r->x + r->indent + r->segments[k].x, ' ',
                                      r->segments[k].width);
                         }
+                for (int k = 0; pending && k < r->count; ++k)
+                    if (!strcmp(r->segments[k].key, "status:dismiss") &&
+                        r->segments[k].width >= 3) {
+                        int x = 2 + r->x + r->indent + r->segments[k].x + r->segments[k].width - 3;
+                        mvwchgat(ui->body, y, x, 3, A_BOLD, THEME_PANEL_ACTIVE, NULL);
+                        conversation_message_hit(ui, conversation_str(m, "id"), DISMISS_HIT,
+                                                 getbegy(ui->body) + y, getbegx(ui->body) + x, 1, 3,
+                                                 operation);
+                    }
                 if (r->count && !strcmp(r->segments[0].key, "reply"))
                     conversation_message_hit(
                         ui, conversation_str(m, "id"), REPLY_HIT, getbegy(ui->body) + y,
@@ -543,6 +558,19 @@ int conversation_walk(view *ui, int first, bool paint, bool save, int *anchor)
                                              getbegy(ui->body) + y,
                                              getbegx(ui->body) + 2 + r->indent + r->x + file->x, 1,
                                              file->width, file->index);
+                }
+                for (size_t k = 0; k < blocks->spoiler_count; ++k) {
+                    const message_spoiler_region *spoiler = &blocks->spoilers[k];
+                    if ((int)row < spoiler->row || (int)row >= spoiler->row + spoiler->rows)
+                        continue;
+                    int x = 2 + r->indent + r->x;
+                    if ((int)row == spoiler->button_row && spoiler->button_width)
+                        mvwchgat(ui->body, y, x + spoiler->button_x, spoiler->button_width, A_BOLD,
+                                 THEME_PANEL_ACTIVE, NULL);
+                    conversation_message_hit(ui, conversation_str(m, "id"), SPOILER_HIT,
+                                             getbegy(ui->body) + y, getbegx(ui->body) + x, 1,
+                                             MIN(spoiler->width, width - r->indent - r->x),
+                                             spoiler->index);
                 }
                 for (size_t k = 0; k < blocks->reaction_count; ++k) {
                     const message_reaction_region *reaction = &blocks->reactions[k];

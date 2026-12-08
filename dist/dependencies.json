@@ -4,7 +4,7 @@
     {
       "name": "ncurses",
       "version": "6.6",
-      "url": "https://invisible-mirror.net/archives/ncurses/ncurses-6.6.tar.gz",
+      "url": "https://ftp.gnu.org/gnu/ncurses/ncurses-6.6.tar.gz",
       "sha256": "355b4cbbed880b0381a04c46617b7656e362585d52e9cf84a67e2009b749ff11",
       "buildsystem": "autotools",
       "archive": "ncurses-6.6.tar.gz"
@@ -32,6 +32,14 @@
       "sha256": "9c4fad6e517338a098373acc9f35579ae2c325e6446666fb9ac2666ba15ceba4",
       "buildsystem": "autotools",
       "archive": "libunibreak-8.0.tar.gz"
+    },
+    {
+      "name": "md4c",
+      "version": "0.6.0",
+      "url": "https://codeload.github.com/mity/md4c/tar.gz/refs/tags/v0.6.0",
+      "sha256": "4d151298125a81da3b2efa2e0eed8bdb7a9318569804e4fa4d7a2375ab83ef70",
+      "buildsystem": "cmake",
+      "archive": "md4c-0.6.0.tar.gz"
     },
     {
       "name": "libsixel",
@@ -118,6 +126,22 @@
       "sha256": "6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1",
       "buildsystem": "meson",
       "archive": "opus-1.6.1.tar.gz"
+    },
+    {
+      "name": "libvpx",
+      "version": "1.17.0",
+      "url": "https://github.com/webmproject/libvpx/archive/v1.17.0/libvpx-1.17.0.tar.gz",
+      "sha256": "1020f184046187baa2985dbde38e0691f49c44088bca7a1842b0236c6081dc0a",
+      "buildsystem": "autotools",
+      "archive": "libvpx-1.17.0.tar.gz"
+    },
+    {
+      "name": "openh264",
+      "version": "2.7.0",
+      "url": "https://github.com/cisco/openh264/archive/v2.7.0/openh264-2.7.0.tar.gz",
+      "sha256": "5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d",
+      "buildsystem": "meson",
+      "archive": "openh264-2.7.0.tar.gz"
     },
     {
       "name": "libsrtp",

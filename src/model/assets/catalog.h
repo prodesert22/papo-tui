@@ -26,6 +26,10 @@ void chat_assets_destroy(chat_assets *a);
 /* Drop raster files; keep public emoji names for textual presentation. */
 void chat_assets_clear_media(chat_assets *a);
 void chat_assets_emojis_request(chat_assets *a, bool refresh);
+/* Someone created an emoji on the server: the ones created after the newest
+ * known are read, without reading the whole list again. The image never comes
+ * with the realtime event, so it is read from the list like the others. */
+void chat_assets_emoji_created(chat_assets *a);
 bool chat_assets_emojis_wanted(const chat_assets *a);
 const char *chat_assets_emojis_path(chat_assets *a);
 bool chat_assets_emojis_response(chat_assets *a, json_t *response, long status);

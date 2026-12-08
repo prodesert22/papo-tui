@@ -67,7 +67,7 @@ static void fields(server_settings *s, GArray *out)
                        ? _("Quem entrar precisará desta senha. Ela não fica salva no aplicativo.")
                        : _("Deixe vazia para manter a senha atual."));
     }
-    admin_field_add(out, FIELD_BUTTON, SAVE, _("Salvar alterações"));
+    admin_field_add(out, FIELD_BUTTON, SAVE, _("Salvar alterações"))->pending = s->dirty;
 }
 static void save(server_settings *s)
 {
@@ -125,4 +125,5 @@ const admin_tab_ops tab_overview = {
     .fields = fields,
     .activate = activate,
     .submit = save,
+    .saves = true,
 };

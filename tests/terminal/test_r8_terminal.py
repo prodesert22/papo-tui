@@ -313,10 +313,10 @@ class R8Terminal(support.R8Terminal):
                 def route(method, path, body):
                     if method == "GET" and path.split("?")[0].endswith("/dms/" + DM):
                         if phase == "GET":
-                            time.sleep(0.7)
+                            server.withhold(0.7)
                         return 200, dm()
                     if method == "POST" and path.endswith("/dms") and phase == "POST":
-                        time.sleep(0.7)
+                        server.withhold(0.7)
                     return original(method, path, body)
 
                 server.api_handler = route
@@ -1328,7 +1328,7 @@ class R8Terminal(support.R8Terminal):
             t.close()
             # DMs are listed after the channels; the restart still waits for
             # the last conversation instead of opening the first channel.
-            restarted = self.login(server, environment=environment)
+            restarted = self.login(server, opened="DMs", environment=environment)
             self.wait(restarted, "DM com Bia · Histórico")
             self.wait(restarted, "Mensagem direta")
             self.assertNotIn("# geral · Histórico", "\n".join(restarted.screen.display))
@@ -1356,7 +1356,7 @@ class R8Terminal(support.R8Terminal):
                     break
             self.assertTrue(path.exists())
             before = sum("/messages" in r[1] for r in server.requests)
-            restarted = self.login(server, environment=environment)
+            restarted = self.login(server, opened="DMs", environment=environment)
             restarted.read(0.3)
             # Neither tab carries a dot: Canais would show it in column 10 and
             # DMs, right after a Canais tab without one, in column 17.
@@ -1423,7 +1423,7 @@ class R8Terminal(support.R8Terminal):
             path = t.configuration.name + "/papo-tui/config.json"
             with open(path) as f:
                 config = json.load(f)
-            self.assertEqual(config["version"], 15)
+            self.assertEqual(config["version"], 18)
             self.assertFalse(config["desktop_notifications"])
             self.assertFalse(config["notification_preview"])
             t.resize(14, 44)
@@ -1706,7 +1706,12 @@ class R8Terminal(support.R8Terminal):
                 "read of the message shown in the open channel",
             )
             self.wait(t, "[Comunidade]")
-            self.assertNotIn(UNREAD_DOT, "\n".join(line[:25] for line in t.screen.display))
+            # The dot clears once the read's answer is drawn, after the server receives it.
+            wait_for_screen(
+                t,
+                lambda: UNREAD_DOT not in "\n".join(line[:25] for line in t.screen.display),
+                "unread dot left after reading",
+            )
 
     def test_read_seen_shortly_after_input_survives_the_read_pause(self):
         """Without focus reports, a message counts as seen for 2 s after input.

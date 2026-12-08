@@ -197,6 +197,68 @@ class MemberMedia(unittest.TestCase):
                     helper.doCleanups()
                     helper.tearDown()
 
+    def test_profile_card_shows_the_emoji_of_the_status_phrase_and_description(self):
+        with self.fixture() as server:
+            picture = base64.b64encode(media.MediaTerminal.images["png"]).decode()
+            emojis = [
+                dict(
+                    id=media.uuid(900),
+                    name="gato 界",
+                    format="PNG",
+                    image_blob=picture,
+                    created_at="2026-10-14T10:00:00.000000Z",
+                )
+            ]
+            parent = server.api_handler
+
+            def route(method, path, body):
+                if method == "GET" and urlsplit(path).path.endswith("/emojis"):
+                    return 200, {"emojis": emojis, "has_more": False}
+                return parent(method, path, body)
+
+            server.api_handler = route
+            bob = next(user for user in server.members if user["username"] == "bob")
+            bob["status_message"] = "Em foco 😀"
+            server.description = "Gosto de :gato 界: e café"
+            helper = media.MediaTerminal()
+            helper.include_icons = True
+            terminal = helper.open(server, protocol="kitty", size=(44, 180))
+            try:
+                helper.wait_frames(terminal)
+                terminal.send("\x15")
+                self.wait(terminal, "Membros (6)")
+                terminal.send("/bob\n")
+                self.wait(terminal, "Membros (1)")
+                terminal.send("\n")
+                self.wait(terminal, "@bob")
+                self.wait(terminal, "Em foco")
+                self.wait(terminal, "Gosto de")
+
+                def row(text):
+                    return next(i for i, line in enumerate(terminal.screen.display) if text in line)
+
+                def pictures(text):
+                    stream = terminal.stream
+                    at, left = row(text), terminal.screen.display[row(text)].index(text)
+                    return {
+                        (int(p[b"i"]), int(p[b"p"]))
+                        for p, point in zip(stream.placements, stream.placement_positions)
+                        if point[0] == at and point[1] > left
+                    } & stream.live_placements
+
+                self.settled(terminal, lambda: bool(pictures("Em foco") and pictures("Gosto de")))
+                # Each picture stands where its text was.
+                self.assertNotIn("😀", terminal.screen.display[row("Em foco")])
+                self.assertNotIn(":gato 界:", terminal.screen.display[row("Gosto de")])
+                self.assertIn("e café", terminal.screen.display[row("Gosto de")])
+                # They belong to the card and go away with it.
+                shown = pictures("Em foco") | pictures("Gosto de")
+                terminal.send("\x1b")
+                self.settled(terminal, lambda: "@bob" not in self.screen(terminal))
+                self.settled(terminal, lambda: not shown & terminal.stream.live_placements)
+            finally:
+                self.assertTrue(terminal.close())
+
     def test_drawer_avatars_stay_under_settings_and_the_media_viewer(self):
         for protocol in protocols("kitty"):
             with self.subTest(protocol=protocol), self.fixture() as server:
@@ -265,6 +327,72 @@ class MemberMedia(unittest.TestCase):
                     self.assertTrue(terminal.close())
                     helper.doCleanups()
                     helper.tearDown()
+
+    def test_emoji_suggestions_show_their_pictures_over_the_settings_window(self):
+        with self.fixture() as server:
+            picture = base64.b64encode(media.MediaTerminal.images["png"]).decode()
+            emojis = [
+                dict(
+                    id=media.uuid(900),
+                    name="gato 界",
+                    format="PNG",
+                    image_blob=picture,
+                    created_at="2026-10-14T10:00:00.000000Z",
+                )
+            ]
+            parent = server.api_handler
+
+            def route(method, path, body):
+                if method == "GET" and urlsplit(path).path.endswith("/emojis"):
+                    return 200, {"emojis": emojis, "has_more": False}
+                return parent(method, path, body)
+
+            server.api_handler = route
+            helper = media.MediaTerminal()
+            helper.include_icons = True
+            terminal = helper.open(server, protocol="kitty", size=(44, 180))
+            try:
+                helper.wait_frames(terminal)
+                terminal.send("\x13")
+                self.wait(terminal, "Seu perfil em")
+                self.wait(terminal, "Descrição:")
+                # The description, the third field of the form.
+                # A space of the name is typed as an underscore.
+                terminal.send("\x1bOB" * 3 + "\x15Gosto de :gato_界")
+                self.wait(terminal, "Emojis ·")
+                self.wait(terminal, "gato 界")
+
+                def box():
+                    """Rows and columns of the suggestions, inside their border."""
+                    display = terminal.screen.display
+                    top = next(i for i, line in enumerate(display) if "Emojis ·" in line)
+                    left = display[top].index("Emojis ·")
+                    bottom = next(
+                        i for i in range(top + 1, len(display)) if "Tab/Enter" in display[i]
+                    )
+                    return top, bottom, left - 4, left + 48
+
+                def tiles():
+                    top, bottom, left, right = box()
+                    stream = terminal.stream
+                    return {
+                        (int(p[b"i"]), int(p[b"p"]))
+                        for p, (y, x) in zip(stream.placements, stream.placement_positions)
+                        if top < y < bottom and left <= x < right
+                    } & stream.live_placements
+
+                # The server's emoji is listed with its picture, over the window.
+                self.settled(terminal, lambda: bool(tiles()))
+                shown = tiles()
+                self.assertIn("Seu perfil em", self.screen(terminal))
+                terminal.send("\t")
+                self.settled(terminal, lambda: "Emojis ·" not in self.screen(terminal))
+                # Taken: its name is in the field, and the pictures of the list are gone.
+                self.wait(terminal, "Gosto de :gato 界:")
+                self.settled(terminal, lambda: not shown & terminal.stream.live_placements)
+                self.assertIn("Seu perfil em", self.screen(terminal))
+            finally:
+                self.assertTrue(terminal.close())
 
     def test_settings_perfil_previews_the_avatar_and_banner_inside_the_window(self):
         for protocol in protocols("kitty", "sixel", "iterm2"):

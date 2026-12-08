@@ -5,7 +5,7 @@ from test_context import main as test_main
 import time
 import unittest
 from urllib.parse import urlsplit
-from history_mock import CHANNEL, OTHER, uuid, assert_history_reads
+from history_mock import CHANNEL, OTHER, uuid, assert_history_reads, history_reads
 from realtime_mock import RealtimeMock
 from terminal_support import Terminal
 
@@ -30,7 +30,7 @@ class TypingServer(RealtimeMock):
                 return 503, None
             users = [dict(self.users[id]) for id in body["ids"] if id in self.users]
             if self.summary_delay:
-                time.sleep(self.summary_delay)
+                self.withhold(self.summary_delay)
             return 200, users
         return super().route(method, path, body)
 
@@ -163,6 +163,11 @@ class TypingTerminal(unittest.TestCase):
             terminal.click(5, 4)
             self.wait(terminal, "# outro · Histórico")
             self.assertNotIn("digitando", self.line(terminal))
+            # The header is drawn at once, and the channel's history is read afterwards, when the
+            # request budget allows it: count the reads once that one has arrived.
+            deadline = time.monotonic() + 8
+            while OTHER not in history_reads(server) and time.monotonic() < deadline:
+                terminal.read(0.03)
             assert_history_reads(self, server, {CHANNEL: (1, 2), OTHER: (1, 1)})
 
     def test_expiry_is_refreshed_and_disconnect_clears_indicator(self):

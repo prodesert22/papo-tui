@@ -14,8 +14,10 @@
 #include "platform/clipboard.h"
 #include "platform/file_transfer.h"
 #include "platform/runtime.h"
+#include "platform/screen_capture.h"
 #include "platform/unicode.h"
 #include "ui/components/button.h"
+#include "ui/components/call_grid.h"
 #include "ui/components/emoji_picker.h"
 #include "ui/components/file_picker.h"
 #include "ui/components/help.h"
@@ -23,6 +25,7 @@
 #include "ui/components/quick_switcher.h"
 #include "ui/components/server_settings.h"
 #include "ui/components/settings.h"
+#include "ui/components/share_dialog.h"
 #include "ui/components/status_bar.h"
 #include "ui/components/terminal_title.h"
 #include "ui/components/theme.h"
@@ -43,8 +46,8 @@
 #include <time.h>
 #include <wctype.h>
 
-#define PASTE_START (KEY_MAX + 1)
-#define PASTE_END (KEY_MAX + 2)
+#define PASTE_START TEXT_PASTE_START
+#define PASTE_END TEXT_PASTE_END
 /* Server tabs take the top rows, like on the sign-in screen: one row on wide
  * screens, plus the [Canais]/[Conversa] switch on narrow ones. The frame's top
  * edge sits right below them and the content right below that edge. The focus
@@ -52,7 +55,7 @@
 #define TABS_ROWS (COLS >= 80 ? 1 : 2)
 #define CONTENT_Y (TABS_ROWS + 1)
 /* Options of the message context menu. */
-#define MESSAGE_ACTIONS 10
+#define MESSAGE_ACTIONS 13
 
 enum {
     SERVER_TABS,
@@ -71,8 +74,38 @@ enum {
     VOICE_OUTPUT_BUTTON,
     VOICE_MICROPHONE_BUTTON,
     VOICE_LEAVE_BUTTON,
-    VOICE_PTT_BUTTON
+    VOICE_PTT_BUTTON,
+    /* The call view replaces the history of a voice channel: its tile grid,
+     * its control bar and the header button that switches chat and call. */
+    CALL_GRID,
+    CALL_BAR,
+    CALL_VIEW_BUTTON
 };
+/* Tiles the call view lists, sharers first; a larger call scrolls past them. */
+#define CALL_TILE_LIMIT 128
+/* Buttons of the call view's control bar. */
+typedef enum {
+    CALL_JOIN,
+    CALL_BACK,
+    CALL_PREVIOUS,
+    CALL_NEXT,
+    CALL_SCREEN_AUDIO,
+    CALL_SHARE,
+    CALL_MICROPHONE,
+    CALL_OUTPUT,
+    CALL_REFRESH,
+    CALL_CHAT,
+    CALL_LEAVE,
+    CALL_BUTTONS
+} call_button;
+/* The last frame captured of a member's shared screen, as a cache image. A
+ * newer one waits in next until it is ready to paint: put in its place at
+ * once, the tile would be empty meanwhile, every second for your own screen. */
+typedef struct {
+    char user[37];
+    media_resource *image, *next;
+    uint64_t taken, failed;
+} call_thumbnail;
 typedef enum {
     DRAW_ALL,
     DRAW_CONVERSATION,
@@ -96,7 +129,9 @@ typedef struct {
     size_t bytes;
     message_blocks blocks;
 } cached_layout;
-enum { MESSAGE_HIT, REPLY_HIT, REACTION_HIT, DOWNLOAD_HIT };
+/* PENDING_HIT covers an unconfirmed send and DISMISS_HIT its [x] button; their
+ * index is the outbox operation. */
+enum { MESSAGE_HIT, REPLY_HIT, REACTION_HIT, DOWNLOAD_HIT, PENDING_HIT, DISMISS_HIT, SPOILER_HIT };
 /* A cell of the history in message coordinates: the line within the message,
  * counted from its first row, and the body column. Survives scrolling and
  * pages loaded before it. */
@@ -133,6 +168,8 @@ typedef struct {
         reactor_users_focus;
     char selected_message[37], action_channel[37], reaction_target[37];
     char dm_context_id[37];
+    /* The context menu belongs to this unconfirmed send of the open channel. */
+    uint64_t pending_context;
     char channel_context_id[37];
     /* The context menu belongs to server tab server_context_index. */
     bool server_context;
@@ -146,6 +183,8 @@ typedef struct {
     uint64_t action_generation;
     size_t selected_media;
     int return_focus, menu_selected, menu_x, menu_y, selection_pending;
+    /* End in message selection: select the newest entry once loading ends. */
+    bool select_latest;
     int reactor_first[2], reactor_cursor, reactor_user;
     WINDOW *context_window;
     message_hit hits[2048];
@@ -165,6 +204,7 @@ typedef struct {
     bool server_settings_presented, viewer_presented;
     help_modal help;
     quick_switcher switcher;
+    share_dialog share;
     bool list_dms, initial_channel_pending;
     /* Conversation to open first: the one shown last on this server. The
      * initial channel waits briefly for it before falling back to the first. */
@@ -192,6 +232,36 @@ typedef struct {
     size_t highlighted, active_tab, tab_cursor, first_tab;
     click_range members_hit;
     click_range voice_output_hit, voice_microphone_hit, voice_leave_hit, voice_ptt_hit;
+    /* Call view (call.c); the connection's call_view names its channel.
+     * call_users lists the tiles of the last paint, sharers first;
+     * call_selected keeps the selected member when the order changes. Rows
+     * and hits are relative to the body window. */
+    char call_selected[37];
+    char call_users[CALL_TILE_LIMIT][37];
+    size_t call_count, call_cursor;
+    int call_first_row, call_grid_top, call_grid_height, call_bar_y;
+    call_grid_layout call_grid;
+    call_button call_focus_button;
+    call_button call_buttons[CALL_BUTTONS];
+    click_range call_button_hits[CALL_BUTTONS];
+    int call_button_count;
+    unsigned call_compact; /* Buttons drawn with their mark only, by call_button. */
+    click_range call_view_hit;
+    /* Thumbnails of the screens shared in the call, captured one at a time;
+     * call_capturing names the one being captured. */
+    call_thumbnail call_thumbnails[CALL_TILE_LIMIT];
+    size_t call_thumbnail_count;
+    char call_capturing[37];
+    /* The screen shown live over the whole area, when not empty. The shown
+     * frame is painted until the next one is encoded; both are owned here. */
+    char call_expanded[37];
+    media_resource *call_live_shown, *call_live_next;
+    uint64_t call_live_due, call_live_retry;
+    int call_live_top, call_live_rows, call_live_columns;
+    /* The frame size last asked of the call, and the state last painted. */
+    int call_live_width, call_live_height, call_live_state;
+    /* The state of your own share last seen, for its notices. */
+    int call_share_state;
     click_range tab_hits[INSTANCE_LIMIT], add_hit, back_hit, next_hit, channels_hit,
         conversation_hit, search_hit, pins_hit, attach_button_hit, emoji_button_hit;
     char anchor[37];
@@ -263,8 +333,37 @@ typedef struct {
     history *profile_target, *profile_watch;
     uint64_t profile_generation, profile_revision;
     char profile_notice[256], profile_seen[256];
+    /* The channel, DM or server menu opened over news, so it offers Marcar
+     * como lido; fixed while it is open, so its items keep their places. */
+    bool menu_mark_read;
 } view;
 help_context conversation_help_context(view *ui, const char **area);
+/* Call view (call.c). The open conversation is a voice channel, so its call
+ * can be shown instead of its chat. */
+bool conversation_call_available(view *ui);
+/* The history area shows the call of the open voice channel. */
+bool conversation_call_shown(view *ui);
+/* Shows the call of the open voice channel, or its chat again. */
+void conversation_call_toggle(view *ui);
+/* Opens the active call of this server in the call view; false when this
+ * server has no active call. */
+bool conversation_call_open_active(view *ui);
+/* Keeps the focus on what the history area shows; true when it moved. */
+bool conversation_call_sync(view *ui);
+void conversation_call_draw(view *ui);
+/* Captures the thumbnails the grid shows; true when one changed. */
+bool conversation_call_poll(view *ui);
+/* Gives back the thumbnails and stops capturing. */
+void conversation_call_close(view *ui);
+/* [Compartilhar] in the share dialog: starts sharing what was chosen. */
+void conversation_call_share(view *ui);
+/* A screen is shown live: input waits only briefly so frames keep coming. */
+bool conversation_call_live(view *ui);
+/* Esc over the call view: from a live screen back to the grid. */
+bool conversation_call_back(view *ui);
+bool conversation_call_key(view *ui, int type, uint32_t key, bool enter);
+/* Clicks and the wheel over the call view or its header button. */
+bool conversation_call_mouse(view *ui, const MEVENT *event);
 const char *conversation_str(const json_t *obj, const char *key);
 size_t conversation_list_index(view *ui, size_t row);
 size_t conversation_list_count(view *ui);
@@ -284,6 +383,13 @@ bool conversation_layout(view *ui);
 bool conversation_hit(click_range range, int x);
 int conversation_tab_width(view *ui, size_t index, int available);
 /* A floating settings panel (application or server) holds the keyboard. */
+/* The text being typed in a settings window where ":" offers the emoji
+ * suggestions of the message box: a channel's topic, or the account's status
+ * phrase or description. NULL elsewhere. window is that settings window. */
+text_buffer *conversation_modal_emoji_field(view *ui, WINDOW **window, int *y, int *x);
+/* A key or a click for those suggestions while they are shown over a settings
+ * window; true when it was theirs and the window must not get it. */
+bool conversation_modal_emoji_input(view *ui, int type, uint32_t key);
 static inline bool conversation_panel_open(const view *ui)
 {
     return ui->settings.open || ui->server_settings.open;
@@ -292,7 +398,7 @@ static inline bool conversation_panel_open(const view *ui)
  * take every key and keep reads, pastes and push-to-talk away from the history. */
 static inline bool conversation_overlay_open(const view *ui)
 {
-    return ui->help.open || ui->switcher.open;
+    return ui->help.open || ui->switcher.open || ui->share.open;
 }
 /* Ctrl+K: lists the conversations every server has loaded and opens the one
  * chosen, switching server tabs when needed. */
@@ -329,6 +435,8 @@ cached_layout *conversation_find_layout(view *ui, size_t index, int width);
 size_t conversation_entry_count(view *ui);
 json_t *conversation_entry(view *ui, size_t index);
 bool conversation_entry_pending(view *ui, size_t index);
+/* Cancels, dequeues or discards an unconfirmed send and reports it in the footer. */
+void conversation_withdraw_send(view *ui, uint64_t id);
 void conversation_account_layout(view *ui, cached_layout *c);
 int conversation_walk(view *ui, int first, bool paint, bool save, int *anchor);
 /* Builds released blocks again; NULL when the message cannot be laid out. */

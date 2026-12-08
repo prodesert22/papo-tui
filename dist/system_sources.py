@@ -20,6 +20,16 @@ def run(*args, cwd=None):
     subprocess.run(list(map(str, args)), cwd=cwd, check=True, env=dict(os.environ, LC_ALL="C"))
 
 
+def msys_bash():
+    """MSYS2's bash, beside its cygpath. Named alone, Windows looks for a program in
+    System32 before PATH, and GitHub's runners have the WSL launcher there."""
+    cygpath = shutil.which("cygpath")
+    bash = Path(cygpath).with_name("bash.exe") if cygpath else None
+    if not bash or not bash.is_file():
+        raise RuntimeError("MSYS2's bash is required beside cygpath")
+    return bash
+
+
 def collect(stage, prefix, destination):
     manifests = list(stage.rglob("runtime-libraries.json"))
     if len(manifests) != 1:
@@ -120,16 +130,17 @@ def collect_msys(package, destination):
         if srcinfo.is_file()
         else []
     )
+    bash = msys_bash()
     if keys:
         run(
-            "bash",
+            bash,
             "-lc",
             'gpg --batch --keyserver hkps://keyserver.ubuntu.com --recv-keys "$@"',
             "papo-keys",
             *keys,
         )
     run(
-        "bash",
+        bash,
         "-lc",
         'cd "$1" && makepkg-mingw --allsource --nodeps --noconfirm',
         "papo-sources",
@@ -138,7 +149,9 @@ def collect_msys(package, destination):
     # The all-source archive includes exact upstream sources and packaging patches.
     complete = list(recipes[0].parent.glob("*.src.tar.*"))
     if not complete:
-        raise RuntimeError("MSYS2 did not produce a complete source archive")
+        # makepkg-mingw once ended without output or error here: name what it left behind.
+        found = sorted(path.name for path in recipes[0].parent.iterdir())
+        raise RuntimeError(f"MSYS2 did not produce a complete source archive for {base}: {found}")
     for source in complete:
         shutil.copy2(source, destination / source.name)
     remove_tree(work)

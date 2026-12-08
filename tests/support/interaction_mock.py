@@ -1,7 +1,6 @@
 """Documented message/reaction behavior with deterministic, synthetic data."""
 
 import copy
-import time
 from urllib.parse import urlsplit, parse_qs
 from realtime_mock import RealtimeMock
 from history_mock import OTHER, STAMP, uuid, HistoryMock
@@ -68,7 +67,7 @@ class InteractionMock(RealtimeMock):
             message = parsed.path.rsplit("/", 1)[-1]
             self.mutation_calls.append((method, message, copy.deepcopy(body)))
             if self.mutation_delay:
-                time.sleep(self.mutation_delay)
+                self.withhold(self.mutation_delay)
             if self.mutation_status:
                 return self.mutation_status, None
             target = next(
@@ -130,7 +129,7 @@ class InteractionMock(RealtimeMock):
                 }
             self.reaction_calls.append((method, message, copy.deepcopy(body)))
             if self.reaction_delay:
-                time.sleep(self.reaction_delay)
+                self.withhold(self.reaction_delay)
             if self.reaction_status:
                 return self.reaction_status, None
             assert set(body) in ({"unicode"}, {"emoji_id"})

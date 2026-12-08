@@ -37,6 +37,10 @@ typedef struct {
     bool bold, muted, link;
     unsigned char *highlight;
     size_t highlight_length;
+    /* Owned, or NULL without links: for each scalar of text, as in
+     * highlight, the address that its bare link opens. The addresses are
+     * borrowed from the blocks of the message. */
+    const char **links;
 } message_segment;
 typedef struct {
     int index, row, height, x, width;
@@ -63,6 +67,7 @@ typedef struct {
     text_icon_painter icon_painter;
     void *icon_context;
     bool header, reaction;
+    bool code; /* A line of a code block: drawn on the block background. */
     int indent;
 } message_row;
 typedef void (*message_media_measure)(void *context, const message_media *item, int available_width,
@@ -78,11 +83,21 @@ typedef struct {
     int row, x, width;
     size_t index;
 } message_file_region;
+/* A spoiler attachment not shown yet: its card covers rows from row, and a
+ * click anywhere on them shows it. The [ Mostrar ] button, when the card has
+ * room for it (button_width > 0), sits at button_x on button_row. index is the
+ * position in the message's "attachments" array. */
+typedef struct {
+    int row, rows, width, button_row, button_x, button_width;
+    size_t index;
+} message_spoiler_region;
 typedef struct {
     message_reaction_region reactions[20];
     size_t reaction_count;
     message_file_region *files;
     size_t file_count;
+    message_spoiler_region *spoilers;
+    size_t spoiler_count;
     message_row *rows;
     size_t count, capacity;
     int height; /* Physical rows after wrapping image tiles. */
@@ -96,6 +111,8 @@ typedef struct {
     text_icon_resolver icon_resolver;
     text_icon_painter icon_painter;
     void *icon_context;
+    char **links; /* Owned addresses of the bare links in the text. */
+    size_t link_count;
 } message_blocks;
 void message_reaction_label(chat_assets *assets, const json_t *emoji, char *label, size_t capacity);
 /* "2.46 KB" style size shown in file cards. */

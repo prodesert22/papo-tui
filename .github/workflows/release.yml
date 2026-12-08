@@ -1,27 +1,27 @@
 name: Release
-run-name: Release ${{ github.ref_name }}
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && format('Release rehearsal on {0}', github.ref_name) || format('Release {0}', github.ref_name) }}
 on:
+  # A release starts from a signed tag pushed by hand on the commit to release: v1.0.2, or
+  # v1.1.0-beta.1 for a pre-release. Merging into main creates no tag.
   push:
-    branches: [main]
-    # Pre-releases (v0.6.0-beta.1) are published from a tag pushed by hand.
-    tags: ['v*.*.*-*']
-    paths: [CMakeLists.txt]
+    tags: ['v*.*.*']
+  # A rehearsal runs the release's checks and packages on any branch, without a tag or a release.
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   identity:
-    if: github.event_name == 'push'
-    permissions:
-      contents: write
     runs-on: ubuntu-24.04
     outputs:
-      enabled: ${{ steps.identity.outputs.enabled }}
+      ref: ${{ steps.identity.outputs.ref }}
       tag: ${{ steps.identity.outputs.tag }}
       version: ${{ steps.identity.outputs.version }}
       prerelease: ${{ steps.identity.outputs.prerelease }}
+      publish: ${{ steps.identity.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,60 +31,72 @@ jobs:
         env:
           RELEASE_EVENT: ${{ github.event_name }}
           RELEASE_REF: ${{ github.ref }}
-          PREVIOUS_SHA: ${{ github.event.before }}
+          RELEASE_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$RELEASE_EVENT" != push ]; then
-            echo 'enabled=false' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          case "$RELEASE_REF" in
-            refs/heads/main)
-              version="$(python3 dist/release.py --changed-since "$PREVIOUS_SHA")"
-              if [ -z "$version" ]; then
-                echo 'enabled=false' >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              RELEASE_TAG="v$version"
-              prerelease=false
-              git fetch --no-tags origin main
-              python3 dist/release.py "$RELEASE_TAG" --require-main
-              ;;
-            refs/tags/v*.*.*-*)
-              # The tag exists already: it must name a pre-release of the
-              # checked-out version, with its notes. Final tags never publish.
+          case "$RELEASE_EVENT:$RELEASE_REF" in
+            push:refs/tags/v*)
               RELEASE_TAG="${RELEASE_REF#refs/tags/}"
-              prerelease=true
-              python3 dist/release.py "$RELEASE_TAG" --require-head >/dev/null
+              # The tag names the version this commit declares, with its notes.
+              version="$(python3 dist/release.py "$RELEASE_TAG" --require-head)"
+              # Only a tag signed by a key that GitHub verifies for its author starts a release.
+              object="$(git rev-parse "$RELEASE_REF")"
+              test "$(git cat-file -t "$object")" = tag || { echo 'The release tag must be annotated and signed'; exit 1; }
+              verified="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" --jq .verification.verified)"
+              test "$verified" = true || { echo 'The release tag has no verified signature'; exit 1; }
+              case "$version" in
+                *-*) prerelease=true ;;
+                *)
+                  # A final release is a commit of main.
+                  prerelease=false
+                  git fetch --no-tags origin main
+                  python3 dist/release.py "$RELEASE_TAG" --require-main >/dev/null
+                  ;;
+              esac
+              if state="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
+                test "$state" = true || { echo 'Refusing to replace a published release'; exit 1; }
+              fi
+              ref="$RELEASE_TAG"
+              publish=true
+              ;;
+            workflow_dispatch:*)
+              # The version the branch declares, checked as its tag would be.
+              version="$(python3 dist/release.py --project-version)"
+              python3 dist/release.py "v$version" >/dev/null
+              case "$version" in *-*) prerelease=true ;; *) prerelease=false ;; esac
+              RELEASE_TAG=""
+              ref="$RELEASE_SHA"
+              publish=false
               ;;
             *)
-              echo 'enabled=false' >> "$GITHUB_OUTPUT"
-              exit 0
+              echo "Not a release: $RELEASE_EVENT $RELEASE_REF"
+              exit 1
               ;;
           esac
-          if state="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>/dev/null)"; then
-            test "$state" = true || { echo 'Refusing to replace a published release'; exit 1; }
-          fi
-          if [ "$prerelease" = true ]; then
-            version="$(python3 dist/release.py "$RELEASE_TAG" --require-head)"
-          else
-            version="$(python3 dist/release.py "$RELEASE_TAG" --ensure-tag --require-head --require-main)"
-          fi
           {
-            echo 'enabled=true'
+            echo "ref=$ref"
             echo "tag=$RELEASE_TAG"
             echo "version=$version"
             echo "prerelease=$prerelease"
+            echo "publish=$publish"
           } >> "$GITHUB_OUTPUT"
   checks:
     needs: identity
-    if: needs.identity.outputs.enabled == 'true'
+    # CI publishes its toolchain image when a release changes the image's inputs.
+    permissions:
+      contents: read
+      packages: write
     uses: ./.github/workflows/ci.yml
     with:
-      ref: ${{ needs.identity.outputs.tag }}
+      ref: ${{ needs.identity.outputs.ref }}
       release: true
-  publish:
+      version: ${{ needs.identity.outputs.version }}
+  # The packages are signed on the maintainer's machine, so the workflow stops at a draft:
+  # dist/sign-release.sh downloads it, signs every file and replaces them, then the draft is
+  # published. A rehearsal ends after the checks.
+  draft:
     needs: [identity, checks]
+    if: needs.identity.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -102,25 +114,23 @@ jobs:
         run: |
           python3 dist/assemble.py build/downloads build/artifacts
           python3 dist/release.py "$RELEASE_TAG" --require-head --assets build/artifacts
-      - name: Publish validated release
+          python3 dist/release.py "$RELEASE_TAG" --notes build/release-notes.md
+      - name: Draft the release for signing
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.identity.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.identity.outputs.version }}
           PRERELEASE: ${{ needs.identity.outputs.prerelease }}
         run: |
-          # A pre-release is marked as such and never becomes the latest release.
-          if [ "$PRERELEASE" = true ]; then
-            kind=(--prerelease)
-            latest=(--prerelease --latest=false)
-          else
-            kind=()
-            latest=(--latest)
-          fi
+          # A pre-release is marked as such; publishing never makes it the latest release.
+          if [ "$PRERELEASE" = true ]; then kind=(--prerelease); else kind=(); fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             state="$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)"
             test "$state" = true || { echo 'Refusing to replace a published release'; exit 1; }
           else
-            gh release create "$RELEASE_TAG" --draft "${kind[@]}" --verify-tag --title "$RELEASE_TAG" --notes-file "releases/$RELEASE_TAG.md"
+            gh release create "$RELEASE_TAG" --draft "${kind[@]}" --verify-tag \
+              --title "Papo TUI $RELEASE_VERSION" --notes-file build/release-notes.md
           fi
           gh release upload "$RELEASE_TAG" build/artifacts/* --clobber
-          gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" --notes-file "releases/$RELEASE_TAG.md" --draft=false "${latest[@]}"
+          gh release edit "$RELEASE_TAG" --title "Papo TUI $RELEASE_VERSION" \
+            --notes-file build/release-notes.md --draft=true

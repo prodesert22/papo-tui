@@ -8,6 +8,8 @@ from tools.contract import ROOT
 USER = str(UUID(int=1))
 PEER = str(UUID(int=2))
 CHANNEL = str(UUID(int=3))
+# An entry into a voice call; the server makes it opaque, here a UUID.
+VOICE_PEER = str(UUID(int=11))
 DM = str(UUID(int=4))
 DATE = "2026-10-12T12:00:00Z"
 
@@ -74,6 +76,7 @@ def build_cases():
         "type": "text",
         "position": 1,
         "topic": None,
+        "parent_id": None,
         "permissions": [],
         "created_at": DATE,
         "last_message": None,
@@ -222,6 +225,42 @@ def build_cases():
         media="multipart/form-data",
     )
     add("message_reply_created", "/messages", "post", dict(data[1], reply_to=data[0]["id"]), 201)
+    add(
+        "message_spoiler_request",
+        "/messages",
+        "post",
+        {"channel_id": CHANNEL, "content": "", "spoiler_attachments": "[0,2]"},
+        request=True,
+        media="multipart/form-data",
+    )
+    spoiler_attachments = [
+        {
+            "id": str(UUID(int=70 + number)),
+            "mime_type": "image/png",
+            "original_file_name": f"fixture-{number}.png",
+            "size_bytes": 128,
+            "created_at": DATE,
+            "moderation_status": "clean",
+            "spoiler": number != 1,
+        }
+        for number in range(3)
+    ]
+    add(
+        "message_spoiler_created",
+        "/messages",
+        "post",
+        dict(data[0], content="", attachments=spoiler_attachments),
+        201,
+    )
+    add(
+        "message_spoiler_not_boolean",
+        "/messages",
+        "post",
+        dict(data[0], attachments=[dict(spoiler_attachments[0], spoiler="true")]),
+        201,
+        valid=False,
+        purpose="spoiler é booleano no Attachment",
+    )
     reaction_path = "/channels/{channel_id}/messages/{message_id}/reactions"
     for label, emoji in (
         ("unicode", {"unicode": "👍"}),
@@ -561,6 +600,20 @@ def build_cases():
         {"old_position": 2, "new_position": 1},
         request=True,
     )
+    add(
+        "channel_category_request",
+        "/channels/{channel_id}/change_position",
+        "put",
+        {"old_position": 2, "new_position": 3, "parent_id": str(UUID(int=5))},
+        request=True,
+    )
+    add(
+        "channel_uncategorized_request",
+        "/channels/{channel_id}/change_position",
+        "put",
+        {"old_position": 3, "new_position": 1, "parent_id": ""},
+        request=True,
+    )
     channel_flags = {
         "read_channel": True,
         "send_messages": True,
@@ -626,7 +679,7 @@ def build_cases():
         "webhook_update_request",
         "/webhooks/{webhook_id}",
         "patch",
-        {"display_name": "Robô de deploy", "avatar": "iVBORw0KGgo=", "avatar_format": "PNG"},
+        {"display_name": "Robô de deploy", "avatar": "iVBORw0KGgo=", "avatar_format": "png"},
         request=True,
     )
     add("webhook_update_response", "/webhooks/{webhook_id}", "patch", webhook)
@@ -709,6 +762,7 @@ def build_events():
             "channel_type": "text",
             "position": 1,
             "topic": None,
+            "parent_id": None,
         },
         {
             "type": "channel_update",
@@ -716,8 +770,19 @@ def build_events():
             "name": "fixture-geral",
             "position": 1,
             "topic": None,
+            "parent_id": str(UUID(int=5)),
         },
         {"type": "channel_delete", "channel_id": CHANNEL},
+        {
+            "type": "emoji_created",
+            "emoji": {
+                "id": str(UUID(int=9)),
+                "name": "fixture_festa",
+                "format": "PNG",
+                "created_by": USER,
+                "created_at": "2026-10-12T08:00:00.227984-04:00",
+            },
+        },
         {"type": "dm_update", "dm": direct},
         {
             "type": "new_notification",
@@ -749,10 +814,103 @@ def build_events():
             "unicode": "👍",
             "count": 2,
         },
+        {
+            "type": "voice_joined",
+            "channel_id": CHANNEL,
+            "members": [
+                {
+                    "user_id": PEER,
+                    "muted": False,
+                    "camera_on": False,
+                    "screen_sharing": True,
+                    "screen_audio": True,
+                }
+            ],
+            "active_speakers": [PEER],
+        },
+        {
+            "type": "voice_state_update",
+            "channel_id": CHANNEL,
+            "user_id": PEER,
+            "muted": True,
+            "camera_on": False,
+            "screen_sharing": True,
+            "screen_audio": False,
+        },
+        {
+            "type": "voice_state_update",
+            "channel_id": CHANNEL,
+            "user_id": PEER,
+            "muted": False,
+            "camera_on": False,
+            "screen_sharing": False,
+        },
+        {
+            "type": "voice_audio_routes",
+            "channel_id": CHANNEL,
+            "routes": [
+                {"track_id": "papo-audio-0", "user_id": PEER, "kind": "audio"},
+                {"track_id": "papo-screen-audio-0", "user_id": PEER, "kind": "screen_audio"},
+            ],
+        },
+        # papo-backend#57: each entry into a call has a peer_id, which the
+        # events meant for it carry, and the route snapshots are numbered.
+        {
+            "type": "voice_joined",
+            "channel_id": CHANNEL,
+            "peer_id": VOICE_PEER,
+            "video_codec": "vp8",
+            "members": [],
+            "active_speakers": [],
+        },
+        {
+            "type": "voice_audio_routes",
+            "channel_id": CHANNEL,
+            "peer_id": VOICE_PEER,
+            "revision": 1,
+            "routes": [{"track_id": "papo-audio-0", "user_id": PEER, "kind": "audio"}],
+        },
+        {
+            "type": "voice_video_routes",
+            "channel_id": CHANNEL,
+            "peer_id": VOICE_PEER,
+            "revision": 2,
+            "routes": [
+                {
+                    "track_id": "papo-video-0",
+                    "user_id": PEER,
+                    "kind": "screen",
+                    "rtp_route_id": 4294967295,
+                }
+            ],
+        },
+        {
+            "type": "voice_video_routes",
+            "channel_id": CHANNEL,
+            "peer_id": VOICE_PEER,
+            "revision": 3,
+            "routes": [],
+        },
+        {"type": "active_speaker_update", "channel_id": CHANNEL, "user_ids": [PEER]},
+        {"type": "voice_leave", "channel_id": CHANNEL, "user_id": PEER},
+        {"type": "voice_leave", "channel_id": CHANNEL, "user_id": USER, "peer_id": VOICE_PEER},
         {"type": "presence_activity"},
         {"type": "heartbeat"},
         {"type": "heartbeat_ack"},
         {"type": "error", "message": "Erro sintético", "code": "fixture_error"},
+        {
+            "type": "error",
+            "message": "sala de voz encerrada",
+            "code": "voice-room-closed",
+            "channel_id": CHANNEL,
+        },
+        {
+            "type": "error",
+            "message": "SDP inválido",
+            "code": "voice-invalid-sdp",
+            "channel_id": CHANNEL,
+            "peer_id": VOICE_PEER,
+        },
         {"type": "future_event", "payload": {"fixture": True}},
     ]
 

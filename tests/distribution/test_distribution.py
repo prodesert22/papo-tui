@@ -1,5 +1,6 @@
 """Distribution invariants: reject incomplete releases, unsafe archives and bad locks."""
 
+from contextlib import redirect_stdout
 import hashlib
 import importlib.util
 import io
@@ -15,6 +16,8 @@ import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
+import urllib.error
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "dist"))
@@ -113,6 +116,64 @@ class DistributionTests(unittest.TestCase):
                     )
                     subprocess.run([str(installed / "bin/papo-tui")], env=environment, check=True)
 
+    def test_msys2_sources_run_the_toolchains_bash_not_the_wsl_launcher(self):
+        # Named alone, Windows finds a program in System32 before PATH, and the
+        # WSL launcher there failed the Windows packages of 1.0.1.
+        import system_sources
+
+        with tempfile.TemporaryDirectory(prefix="papo msys ") as directory:
+            root = Path(directory)
+            tools = root / "msys64/usr/bin"
+            tools.mkdir(parents=True)
+            (tools / "cygpath.exe").touch()
+            (tools / "bash.exe").touch()
+            destination = root / "system-sources"
+            destination.mkdir()
+            commands = []
+
+            def which(name):
+                return str(tools / "cygpath.exe") if name == "cygpath" else None
+
+            def capture(*args):
+                if args[:2] == ("pacman", "-Q"):
+                    return "mingw-w64-clang-x86_64-brotli 1.2.1-1"
+                if args[0] == "bsdtar":
+                    return "pkgbase = mingw-w64-brotli\npkgver = 1.2.1-1"
+                return "/" + Path(args[-1]).name
+
+            def run(*args, cwd=None):
+                commands.append(args)
+                if args[:2] == ("pacman", "-Sw"):
+                    cache = destination / "binary-package-cache"
+                    (cache / "mingw-w64-clang-x86_64-brotli-1.2.1-1-any.pkg.tar.zst").touch()
+                elif args[:2] == ("bsdtar", "-xf"):
+                    recipe = Path(args[-1]) / "mingw-w64-brotli"
+                    recipe.mkdir()
+                    (recipe / "PKGBUILD").touch()
+                    (recipe / ".SRCINFO").write_text("\tvalidpgpkeys = ABCD\n", encoding="utf-8")
+                elif "makepkg-mingw" in str(args[2]):
+                    recipe = destination / "mingw-w64-brotli-sources/mingw-w64-brotli"
+                    (recipe / "mingw-w64-brotli-1.2.1-1.src.tar.zst").touch()
+
+            with (
+                patch.object(system_sources.shutil, "which", which),
+                patch.object(system_sources, "capture", capture),
+                patch.object(system_sources, "run", run),
+                patch.object(
+                    system_sources.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(b"x")
+                ),
+            ):
+                system_sources.collect_msys("mingw-w64-clang-x86_64-brotli", destination)
+            shells = [c for c in commands if "-lc" in c]
+            self.assertEqual(len(shells), 2, commands)  # The recipe's keys, then makepkg.
+            for command in shells:
+                self.assertEqual(command[0], tools / "bash.exe")
+            self.assertTrue((destination / "mingw-w64-brotli-1.2.1-1.src.tar.zst").is_file())
+            (tools / "bash.exe").unlink()
+            with patch.object(system_sources.shutil, "which", which):
+                with self.assertRaisesRegex(RuntimeError, "bash"):
+                    system_sources.msys_bash()
+
     def test_checksums_and_unique_sources(self):
         lock = json.loads((ROOT / "dist/dependencies.json").read_text(encoding="utf-8"))
         self.assertEqual(len(lock["sources"]), len({x["name"] for x in lock["sources"]}))
@@ -152,6 +213,16 @@ class DistributionTests(unittest.TestCase):
         self.assertIn("--disable-gpl", ffmpeg["config-opts"])
         self.assertIn("--disable-nonfree", ffmpeg["config-opts"])
         self.assertIn("--enable-vaapi", ffmpeg["config-opts"])
+        self.assertEqual(
+            ffmpeg["config-opts"].count("--disable-protocols"), 1, "only listed protocols are built"
+        )
+        protocols = next(x for x in ffmpeg["config-opts"] if x.startswith("--enable-protocol="))
+        # The player reads files, and HTTP only from its loopback relay of a video still being
+        # downloaded; nothing else reaches the network.
+        self.assertEqual(
+            set(protocols.split("=", 1)[1].split(",")) & {"http", "tcp", "https", "tls", "udp"},
+            {"http", "tcp"},
+        )
         mpv = next(x for x in manifest["modules"] if x["name"] == "mpv")
         self.assertIn("-Dvaapi=enabled", mpv["config-opts"])
         self.assertIn("-Dvaapi-drm=enabled", mpv["config-opts"])
@@ -468,6 +539,30 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(changes["libintl.8.dylib"], ("-id", "@rpath/libintl.8.dylib"))
             self.assertTrue((libraries / "libintl.8.dylib").is_file())
 
+    def test_static_libvpx_links_with_its_thread_libraries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory) / "prefix with spaces"
+            pc = prefix / "lib/pkgconfig"
+            pc.mkdir(parents=True)
+            (pc / "vpx.pc").write_text(
+                "prefix=/usr\nlibdir=${prefix}/lib\nincludedir=${prefix}/include\n"
+                "Name: vpx\nDescription: synthetic libvpx metadata\nVersion: 1.17.0\n"
+                "Libs: -L${libdir} -lvpx -lm\nLibs.private: -lm -lpthread\n"
+                "Cflags: -I${includedir}\n"
+            )
+            bootstrap.link_vpx_threads(prefix)
+            # Cached prefixes pass through the same change again.
+            bootstrap.link_vpx_threads(prefix)
+            flags = shlex.split(
+                subprocess.check_output(
+                    ["pkg-config", "--libs", "vpx"], env={"PKG_CONFIG_LIBDIR": str(pc)}, text=True
+                )
+            )
+            # Without --static, as the GStreamer plugin's build asks.
+            self.assertEqual(flags.count("-lpthread"), 1)
+            self.assertEqual(flags.count("-lm"), 1)
+            self.assertIn("-lvpx", flags)
+
     def test_ncurses_pkg_config_uses_native_relocatable_paths(self):
         with tempfile.TemporaryDirectory() as directory:
             prefix = Path(directory) / "prefix with spaces"
@@ -493,6 +588,20 @@ class DistributionTests(unittest.TestCase):
                 self.assertIn("-I" + str(prefix / "include"), flags)
                 self.assertIn("-L" + str(prefix / "lib"), flags)
                 self.assertNotIn("/d/cache/deps", (pc / (name + ".pc")).read_text(encoding="utf-8"))
+
+    def test_the_build_without_voice_defines_everything_the_voice_header_declares(self):
+        # The Termux package is built without voice calls, which no CI job is: a function the
+        # interface calls and that build lacks shows only when that package is linked.
+        header = (ROOT / "src/net/voice/client.h").read_text(encoding="utf-8")
+        stub = (ROOT / "src/net/voice/stub.c").read_text(encoding="utf-8")
+        declared = set(re.findall(r"\b(voice_[a-z_0-9]+)\s*\(", header))
+        defined = set(
+            re.findall(
+                r"^[A-Za-z_][A-Za-z_0-9 \*]*?\b(voice_[a-z_0-9]+)\s*\([^;{]*\)\s*\{", stub, re.M
+            )
+        )
+        self.assertGreater(len(declared), 40)
+        self.assertEqual(sorted(declared - defined), [])
 
     def test_termux_recipe_bundles_unicode_segmentation_library(self):
         recipe = (ROOT / "dist/termux/build.sh").read_text(encoding="utf-8")
@@ -540,10 +649,36 @@ class DistributionTests(unittest.TestCase):
             original.write_bytes(b"upstream")
             target = root / "target"
             target.write_bytes(b"existing")
-            with self.assertRaises(RuntimeError):
-                bootstrap.download(original.as_uri(), "0" * 64, target)
+            with patch.object(bootstrap, "RETRY_SECONDS", (0, 0)), redirect_stdout(io.StringIO()):
+                with self.assertRaises(RuntimeError):
+                    bootstrap.download(original.as_uri(), "0" * 64, target)
             self.assertEqual(target.read_bytes(), b"existing")
             self.assertFalse((root / "target.part").exists())
+
+    def test_download_survives_a_mirror_that_fails_before_it_answers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = root / "original"
+            original.write_bytes(b"upstream")
+            digest = hashlib.sha256(b"upstream").hexdigest()
+            opened = urllib.request.urlopen
+            attempts = []
+
+            def flaky(url, timeout):
+                attempts.append(url)
+                if len(attempts) == 1:
+                    raise urllib.error.URLError("timed out")
+                return opened(url, timeout=timeout)
+
+            with (
+                patch.object(bootstrap, "RETRY_SECONDS", (0, 0)),
+                patch.object(bootstrap.urllib.request, "urlopen", flaky),
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                bootstrap.download(original.as_uri(), digest, root / "target")
+            self.assertEqual((root / "target").read_bytes(), b"upstream")
+            self.assertEqual(len(attempts), 2)
+            self.assertIn("Retrying target", output.getvalue())
 
     def test_dependency_kit_only_contains_declared_release_fonts(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -662,6 +797,58 @@ class DistributionTests(unittest.TestCase):
                 struct.pack_into("<H", header, 18, 62)
                 worker.write_bytes(header)
                 package.smoke(stage, "test", "x86_64")
+                # The test executable and its signal never reach a package.
+                (stage / "bin/papo-tui-test").write_bytes(header)
+                with self.assertRaisesRegex(RuntimeError, "contains the test executable"):
+                    package.smoke(stage, "test", "x86_64")
+                (stage / "bin/papo-tui-test").unlink()
+                (stage / "bin/papo-tui").write_bytes(bytes(header) + b"\0PAPO_TEST_SYNC\0")
+                with self.assertRaisesRegex(RuntimeError, "synchronization signal"):
+                    package.smoke(stage, "test", "x86_64")
+
+    def test_a_linux_package_takes_va_api_from_the_system_and_keeps_the_cards_plugin_apart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            libraries = stage / "lib/papo-tui"
+            plugins = stage / "bin/papo-backends/gstreamer-1.0"
+            (libraries / "fallback").mkdir(parents=True)
+            (plugins / "hardware").mkdir(parents=True)
+            with self.assertRaisesRegex(RuntimeError, "missing the graphics card's plugin"):
+                package.graphics_layout(stage)
+            (plugins / "hardware/libgstva.so").touch()
+            with self.assertRaisesRegex(RuntimeError, "missing the fallback libva.so.2"):
+                package.graphics_layout(stage)
+            (libraries / "fallback/libva.so.2").touch()
+            with self.assertRaisesRegex(RuntimeError, "missing the fallback libva-drm.so.2"):
+                package.graphics_layout(stage)
+            (libraries / "fallback/libva-drm.so.2").touch()
+            package.graphics_layout(stage)
+            # Beside the others, the build's copy would be found before the system's.
+            (libraries / "libva.so.2").touch()
+            with self.assertRaisesRegex(RuntimeError, "instead of the system's"):
+                package.graphics_layout(stage)
+            (libraries / "libva.so.2").unlink()
+            # Loaded with the others, the plugin would open the card in every call.
+            (plugins / "libgstva.so").touch()
+            with self.assertRaisesRegex(RuntimeError, "beside the ones loaded at once"):
+                package.graphics_layout(stage)
+            (plugins / "libgstva.so").unlink()
+            package.graphics_layout(stage)
+        # The packages that can say what they need name the library; the AppImage's launcher
+        # chooses between the system's and the fallback.
+        recipe = (ROOT / "dist/arch/PKGBUILD.in").read_text(encoding="utf-8")
+        self.assertRegex(recipe, r"depends=\(.*'libva'.*\)")
+        packaging = (ROOT / "cmake/Packaging.cmake").read_text(encoding="utf-8")
+        self.assertIn("libva2 (>= ${PAPO_LIBVA_VERSION}), libva-drm2", packaging)
+        self.assertIn("libva >= ${PAPO_LIBVA_VERSION}", packaging)
+        launcher = (ROOT / "dist/appimage/AppRun").read_text(encoding="utf-8")
+        self.assertIn("usr/lib/papo-tui/fallback", launcher)
+        self.assertIn("LD_LIBRARY_PATH", launcher)
+        # Flatpak builds the plugin against its runtime's library, which is the system's there.
+        self.assertIn("-Dva=enabled", bootstrap.voice_meson_options("gst-plugins-bad"))
+        self.assertNotIn(
+            "-Dva=enabled", bootstrap.voice_meson_options("gst-plugins-bad", windows=True)
+        )
 
     def test_each_package_is_marked_with_a_channel_the_program_knows(self):
         # The words written by the packaging script are the ones the program reads.

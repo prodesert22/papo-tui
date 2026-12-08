@@ -121,7 +121,8 @@ static void transport_test(voice_audio *audio, const audio_config *config)
     g_signal_connect(rtc, "pad-added", G_CALLBACK(remote_track), remote);
     g_assert_cmpint(gst_element_set_state(remote, GST_STATE_PLAYING), !=, GST_STATE_CHANGE_FAILURE);
     json_t *empty = json_array();
-    g_assert(voice_audio_start(audio, 2, config, 8, empty, false));
+    g_assert(
+        voice_audio_start(audio, 2, config, &(voice_offer_layout){.microphones = 8}, empty, false));
     json_decref(empty);
     gint baseline = test_voice_audible_buffers();
     bool connected = false, offered = false;
@@ -227,7 +228,8 @@ int main(void)
     json_t *event = wait_event(audio, "devices");
     test_voice_devices_select(&config, json_object_get(event, "devices"));
     json_decref(event);
-    g_assert(voice_audio_start(audio, 1, &config, 8, NULL, true));
+    g_assert(
+        voice_audio_start(audio, 1, &config, &(voice_offer_layout){.microphones = 8}, NULL, true));
     event = wait_event(audio, "test_started");
     json_decref(event);
     event = wait_event(audio, "level");

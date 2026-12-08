@@ -16,7 +16,7 @@ if [ "$flavor:$architecture" = ubuntu:x86_64 ]; then
     apt-get install -y clang-tidy
 fi
 status=0
-python dist/build.py --build build --prefix build/release-deps --variants "$variants" --jobs "$jobs" || status=$?
+python dist/build.py --build build --prefix build/release-deps --variants "$variants" --test-jobs "$jobs" --jobs "$jobs" || status=$?
 if [ "$variants" != release ]; then
     if [ -f build/coverage/CMakeCache.txt ]; then
         gcovr --root . --filter src/ --exclude 'src/model/text/emoji_data.inc' \
@@ -26,7 +26,7 @@ if [ "$variants" != release ]; then
 fi
 [ "$status" = 0 ] || exit "$status"
 case "$flavor" in
-    ubuntu) formats=deb,appimage,arch ;;
+    ubuntu) formats=deb,appimage,arch,tarball ;;
     debian) formats=deb ;;
     fedora) formats=rpm ;;
     *) exit 2 ;;

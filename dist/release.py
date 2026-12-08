@@ -2,6 +2,7 @@
 """Validate release identity and assembled assets before publishing."""
 
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -64,14 +65,13 @@ def validate_tag(tag):
 
 
 def version_change(base):
+    """The version a change sets, checked as its tag would be, or None when it keeps the version."""
     previous, current = project_version(base), project_version()
     if previous == current:
         return None
     if precedence(current) <= precedence(previous):
         raise ValueError("The release version must increase")
-    version = validate_tag("v" + current)
-    # Main publishes final releases only; a pre-release is published from its tag.
-    return None if prerelease(version) else version
+    return validate_tag("v" + current)
 
 
 def require_main():
@@ -82,70 +82,30 @@ def require_main():
     )
 
 
-def ensure_tag(tag):
-    if prerelease(validate_tag(tag)):
-        raise ValueError("Pre-release tags are pushed by hand, never created from main")
-    require_main()
-    subprocess.run(
-        [
-            "git",
-            "diff",
-            "--quiet",
-            "HEAD",
-            "--",
-            "CMakeLists.txt",
-            "CHANGELOG.md",
-            f"releases/{tag}.md",
-        ],
-        cwd=ROOT,
-        check=True,
-    )
-    head = git("rev-parse", "HEAD")
-    ref = "refs/tags/" + tag
-    exists = subprocess.run(["git", "show-ref", "--verify", "--quiet", ref], cwd=ROOT, check=False)
-    if exists.returncode == 1:
-        subprocess.run(
-            [
-                "git",
-                "-c",
-                "user.name=github-actions[bot]",
-                "-c",
-                "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-                "-c",
-                "tag.gpgSign=false",
-                "tag",
-                "--annotate",
-                tag,
-                head,
-                "--message",
-                tag,
-            ],
-            cwd=ROOT,
-            check=True,
-        )
-    elif exists.returncode != 0:
-        exists.check_returncode()
-    if git("rev-parse", ref + "^{commit}") != head:
-        raise ValueError("Release tag already points to a different commit")
-    # An explicit tag ref cannot update main. A conflicting remote tag is rejected.
-    subprocess.run(["git", "push", "origin", ref + ":" + ref], cwd=ROOT, check=True)
+def notes(tag, repository):
+    """The release notes, with their links to other notes made absolute at the tag, as a release
+    page needs them."""
+    text = (ROOT / "releases" / f"{tag}.md").read_text(encoding="utf-8")
+    base = f"https://github.com/{repository}/blob/{tag}/releases/"
+    link = re.compile(r"\]\((v[0-9][^)#\s]*\.md)(#[^)\s]*)?\)")
+    return link.sub(lambda match: f"]({base}{match[1]}{match[2] or ''})", text)
 
 
 def assets(version):
+    """The files a release publishes. The sources of the dependencies stay in the workflow's
+    artifacts: they are never release assets."""
     names = {f"papo-tui-{version}-source.tar.gz"}
     for arch in ("x86_64", "aarch64"):
         for flavor, extension in (("ubuntu", "deb"), ("debian", "deb"), ("fedora", "rpm")):
             names.add(f"papo-tui-{version}-{flavor}-{arch}.{extension}")
-            names.add(f"papo-tui-{version}-{flavor}-{arch}-dependency-sources.tar.gz")
         names.update(
             (
                 f"papo-tui-{version}-arch-{arch}.pkg.tar.zst",
                 f"PapoTUI-{version}-linux-{arch}.AppImage",
+                f"papo-tui-{version}-linux-{arch}.tar.gz",
                 f"papo-tui-{version}-flatpak-{arch}.flatpak",
-                f"papo-tui-{version}-flatpak-{arch}-sources.tar.gz",
                 f"papo-tui-{version}-windows-{arch}.zip",
                 f"papo-tui-{version}-windows-{arch}-setup.exe",
-                f"papo-tui-{version}-windows-{arch}-dependency-sources.tar.gz",
             )
         )
     return names
@@ -169,32 +129,41 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tag", nargs="?")
     parser.add_argument("--assets", type=Path)
+    parser.add_argument("--notes", type=Path, help="write the release page's notes here")
     parser.add_argument("--require-head", action="store_true")
     parser.add_argument("--require-main", action="store_true")
-    parser.add_argument("--ensure-tag", action="store_true")
+    parser.add_argument("--project-version", action="store_true", help="print the CMake version")
     parser.add_argument("--changed-since", help="print the new version, or nothing if unchanged")
     args = parser.parse_args()
     if args.changed_since:
-        if args.tag or args.assets or args.require_head or args.require_main or args.ensure_tag:
+        if args.tag or args.assets or args.notes or args.require_head or args.require_main:
             parser.error("--changed-since cannot be combined with tag operations")
         version = version_change(args.changed_since)
         if version:
             print(version)
         return
+    if args.project_version:
+        if args.tag or args.assets or args.notes or args.require_head or args.require_main:
+            parser.error("--project-version cannot be combined with tag operations")
+        print(project_version())
+        return
     if not args.tag:
-        parser.error("Provide a tag or --changed-since")
+        parser.error("Provide a tag, --project-version or --changed-since")
     version = validate_tag(args.tag)
     if args.require_main:
         require_main()
-    if args.ensure_tag:
-        ensure_tag(args.tag)
     if args.require_head:
         head = git("rev-parse", "HEAD")
-        target = git("rev-parse", "refs/tags/" + args.tag + "^{commit}")
+        # ^0 names the tag's commit like ^{commit}, without the braces that the MSYS2 git of
+        # the Windows toolchain expands as a glob before reading them.
+        target = git("rev-parse", "refs/tags/" + args.tag + "^0")
         if head != target:
             raise ValueError("Checkout differs from the requested tag")
     if args.assets:
         check_assets(args.assets, version)
+    if args.notes:
+        repository = os.environ.get("GITHUB_REPOSITORY", "prodesert22/papo-tui")
+        args.notes.write_text(notes(args.tag, repository), encoding="utf-8")
     print(version)
 
 

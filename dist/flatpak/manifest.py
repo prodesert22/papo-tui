@@ -7,9 +7,10 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bootstrap import ROOT, ncurses_options, sha256
+from bootstrap import LEAK_PATCHES, ROOT, ffmpeg_protocol_options, ncurses_options, sha256
 from voice_dependencies import (
     cmake_options as voice_cmake_options,
+    libvpx_options,
     meson_options as voice_meson_options,
 )
 
@@ -54,6 +55,8 @@ def module(entry):
                 "-DCURL_ZSTD=OFF",
                 "-DCURL_USE_LIBSSH2=OFF",
             ]
+        elif name == "md4c":
+            result["config-opts"] += ["-DBUILD_HTML_LIBRARY=OFF", "-DBUILD_MD2HTML_EXECUTABLE=OFF"]
         elif name == "jansson":
             result["config-opts"] += [
                 "-DJANSSON_BUILD_SHARED_LIBS=ON",
@@ -64,6 +67,8 @@ def module(entry):
         result["config-opts"] = ["--enable-shared", "--disable-static", "--libdir=/app/lib"]
         if name == "chafa":
             result["config-opts"] += ["--without-imagemagick", "--without-librsvg"]
+        elif name == "libvpx":
+            result["config-opts"] = libvpx_options()
         elif name == "ncurses":
             result["config-opts"] = ncurses_options("/app")
     elif name == "ffmpeg":
@@ -76,10 +81,7 @@ def module(entry):
             "--disable-gpl",
             "--disable-nonfree",
             "--disable-autodetect",
-            # Only the protocols the player uses: local files and the loopback relay that streams
-            # an attachment while it downloads (video_player.c allows nothing else).
-            "--disable-protocols",
-            "--enable-protocol=file,http,tcp",
+            *ffmpeg_protocol_options(),
             "--enable-zlib",
             "--enable-vaapi",
             "--libdir=/app/lib",
@@ -149,6 +151,10 @@ def module(entry):
                 "type": "patch",
                 "path": str(ROOT / "dist/patches/webrtc-audio-processing-cstdint.patch"),
             }
+        )
+    if name in LEAK_PATCHES:
+        result["sources"].append(
+            {"type": "patch", "path": str(ROOT / "dist/patches" / LEAK_PATCHES[name])}
         )
     if name == "gst-plugins-bad":
         # Meson post-install commands run in the build directory, not the source.

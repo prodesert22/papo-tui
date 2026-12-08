@@ -156,6 +156,51 @@ class AppModes(unittest.TestCase):
             finally:
                 self.assertTrue(t.close())
 
+    def test_embed_image_without_thumbnail_draws_in_light_and_is_named_in_ultralight(self):
+        for mode in ("light", "ultralight"):
+            with self.subTest(mode=mode):
+                self.seed(mode)
+                with self.helper.serve(
+                    media.MediaTerminal.images["png"], "image/png", embed=True
+                ) as server:
+                    server.messages[0]["embeds"] = [
+                        dict(
+                            id=uuid(902),
+                            source_type="custom",
+                            title="Embed fixture",
+                            image=dict(mime_type="image/png", size_bytes=100),
+                        )
+                    ]
+                    t = self.open(server)
+                    try:
+                        self.helper.wait(t, "Embed fixture")
+                        if mode == "ultralight":
+                            self.helper.wait(t, "Imagem: Imagem do embed")
+                            self.assertFalse(any("/embeds/" in req[1] for req in server.requests))
+                            self.assert_no_media_libs(t)
+                        else:
+                            # The red fixture is drawn as cells below the embed's title.
+                            title = next(
+                                y
+                                for y, row in enumerate(t.screen.display)
+                                if "Embed fixture" in row
+                            )
+
+                            def red():
+                                return any(
+                                    "ff0000" in (cell.fg, cell.bg)
+                                    for y in range(title + 1, t.screen.lines)
+                                    for cell in t.screen.buffer[y].values()
+                                )
+
+                            self.wait(t, red)
+                            self.assertEqual(
+                                sum("/embeds/" in req[1] for req in server.requests), 1
+                            )
+                        self.assertNotIn("indisponível no backend", "\n".join(t.screen.display))
+                    finally:
+                        self.assertTrue(t.close())
+
     def test_light_and_normal_fallback_animate_cells_without_graphics_protocols(self):
         for mode in ("light", "normal"):
             with self.subTest(mode=mode):
@@ -487,6 +532,65 @@ class AppModes(unittest.TestCase):
             finally:
                 self.assertTrue(t.close())
 
+    def test_hardware_acceleration_is_on_until_unchecked_and_reaches_the_player(self):
+        # Light draws the video with characters, so the player opens without a
+        # graphics protocol; what it was asked to decode with is in its diagnostics.
+        self.seed("light")
+        log = Path(self.root.name, "video.log")
+        self.environment["PAPO_VIDEO_DIAGNOSTICS"] = str(log)
+
+        def asked():
+            if not log.exists():
+                return []
+            lines = log.read_text(encoding="utf-8").splitlines()
+            return [line.split()[-1] for line in lines if " open hwdec " in line]
+
+        def cover():
+            return any("▶" in line and "Fixture" not in line for line in t.screen.display)
+
+        def saved():
+            return json.loads(self.config.read_text(encoding="utf-8"))
+
+        with self.helper.serve(media.MediaTerminal.video, "video/mp4") as server:
+            t = self.open(server)
+            try:
+                self.helper.wait(t, "Fixture")
+                self.wait(t, cover)
+                t.send("rascunho do vídeo\x1b\ue00a\n")
+                self.helper.wait(t, "Reproduzindo")
+                self.wait(t, lambda: asked() == ["auto-copy"])
+                t.send("\x1b")
+                self.helper.wait(t, "rascunho do vídeo")
+                # Aparência opens on the mode in use: the language and then the
+                # switch follow the three modes.
+                t.send("\x13")
+                self.helper.wait(t, "Configurações")
+                t.send("\x1bOC\t" + "\x1bOB" * 3)
+                self.helper.wait(t, "[x] Aceleração por hardware")
+                # The selected item says what it does.
+                self.helper.wait(t, "Usa a placa de vídeo para decodificar vídeos")
+                t.send(" ")
+                self.helper.wait(t, "[ ] Aceleração por hardware")
+                self.assertNotIn("hardware_acceleration", saved())
+                t.send("\t\n")
+                self.wait(t, lambda: saved().get("hardware_acceleration") is False)
+                self.assertEqual(saved()["version"], 18)
+                self.wait(t, lambda: "Configurações" not in "\n".join(t.screen.display))
+                # The next video opened is the processor's.
+                self.wait(t, cover)
+                t.send("\x1b\ue00a\n")
+                self.helper.wait(t, "Reproduzindo")
+                self.wait(t, lambda: asked() == ["auto-copy", "no"])
+                t.send("\x1b")
+                # The choice is this device's: it is there when Settings open again.
+                self.wait(t, lambda: "Reproduzindo" not in "\n".join(t.screen.display))
+                t.send("\x13")
+                self.helper.wait(t, "Configurações")
+                t.send("\x1bOC\t" + "\x1bOB" * 3)
+                self.helper.wait(t, "[ ] Aceleração por hardware")
+            finally:
+                self.assertTrue(t.close())
+
     def test_message_actions_and_reply_drafts_survive_settings_and_mode_changes(self):
         for mode, destination in (
             ("normal", "light"),
@@ -646,7 +750,7 @@ class AppModes(unittest.TestCase):
                                 and "order=asc" in path
                                 and "/messages?" in path
                             ):
-                                time.sleep(0.8)
+                                server.withhold(0.8)
                                 return 503, None
                             if method == "GET" and path.split("?")[0].endswith("/pinned"):
                                 return 200, dict(
@@ -843,7 +947,7 @@ class AppModes(unittest.TestCase):
 
             def route(method, path, body):
                 if "order=asc" in path and "/messages?" in path:
-                    time.sleep(0.8)
+                    server.withhold(0.8)
                     return 503, None
                 if method == "GET" and path.split("?")[0].endswith("/pinned"):
                     return 200, dict(
@@ -1225,7 +1329,7 @@ class AppModes(unittest.TestCase):
                 self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["version"], 1)
                 t.resize(24, 80)
                 self.choose(t, "ultralight")
-                self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["version"], 15)
+                self.assertEqual(json.loads(self.config.read_text(encoding="utf-8"))["version"], 18)
             finally:
                 self.assertTrue(t.close())
 

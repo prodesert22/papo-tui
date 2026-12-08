@@ -9,9 +9,11 @@
 #include "model/conversation/history.h"
 #include "model/conversation/user_settings.h"
 #include "model/text/mentions.h"
+#include "model/text/spoiler.h"
 #include "model/text/translation.h"
 #include "net/clock.h"
 #include "net/retry.h"
+#include "platform/screen_capture.h"
 #include "ui/components/terminal_title.h"
 #include "ui/input/editor.h"
 #include "ui/input/text.h"
@@ -173,6 +175,8 @@ static bool alert_attachment(const json_t *preview, char output[TEXT_UTF8_BYTES]
         snprintf(label, sizeof(label), _("Vídeo"));
     else if (!strncmp(mime, "audio/", 6))
         snprintf(label, sizeof(label), _("Áudio"));
+    else if (json_is_true(json_object_get(preview, "attachment_spoiler")))
+        snprintf(label, sizeof(label), _("Arquivo com spoiler"));
     else if (name && *name) {
         char safe[TEXT_UTF8_BYTES];
         if (!alert_plain(name, safe))
@@ -193,7 +197,11 @@ static bool alert_message_body(const instance_connection *item, inbox *box, cons
 {
     char text[TEXT_UTF8_BYTES], attachment[TEXT_UTF8_BYTES], reply[TEXT_UTF8_BYTES];
     text_buffer buffer, projected;
-    if (!text_decode(&buffer, content ? content : ""))
+    /* What a spoiler hides never reaches the system's notifications. */
+    char *hidden = spoiler_hide(content ? content : "");
+    bool decoded = hidden && text_decode(&buffer, hidden);
+    g_free(hidden);
+    if (!decoded)
         return false;
     text_mentions(&buffer, desktop_mention_username, (void *)item);
     text_project(&buffer, &projected);
@@ -261,6 +269,7 @@ void instances_destroy(instance_connections *connections)
 {
     if (!connections)
         return;
+    screen_capture_end(connections->screen_capture);
     finish_renewals(connections);
     for (size_t i = 0; i < connections->count; ++i) {
         session_store_unwatch(connections->sessions, connections->items[i].auth);
@@ -303,9 +312,60 @@ void instances_visible(instance_connections *connections, auth_client *auth, con
     snprintf(connections->visible_channel, sizeof(connections->visible_channel), "%s",
              channel ? channel : "");
 }
+/* User id of a client's account: its session's, else the one its saved
+ * session was stored for, which is known while the server is unreachable. */
+static const char *client_account(const instance_connections *connections, const auth_client *auth)
+{
+    const char *id = auth_user_id(auth);
+    return *id ? id : session_store_account(connections->sessions, auth);
+}
+/* Tabs of one server show whose they are; a lone tab shows the server's name.
+ * Returns whether a label changed. */
+static bool refresh_labels(instance_connections *connections)
+{
+    bool changed = false;
+    for (size_t i = 0; i < connections->count; ++i) {
+        instance_connection *item = &connections->items[i];
+        const char *id = auth_user_id(item->auth), *username = auth_username(item->auth);
+        if (*id && strcmp(item->account, id)) {
+            snprintf(item->account, sizeof(item->account), "%s", id);
+            item->username[0] = 0;
+        }
+        if (*id && *username) {
+            /* Whole UTF-8 characters only: the text layer draws the label. */
+            size_t length = strlen(username);
+            if (length >= sizeof(item->username)) {
+                length = sizeof(item->username) - 1;
+                while (length && ((unsigned char)username[length] & 0xc0) == 0x80)
+                    --length;
+            }
+            if (strncmp(item->username, username, length) || item->username[length]) {
+                memcpy(item->username, username, length);
+                item->username[length] = 0;
+            }
+        }
+    }
+    for (size_t i = 0; i < connections->count; ++i) {
+        instance_connection *item = &connections->items[i];
+        bool shared = false;
+        for (size_t j = 0; j < connections->count && !shared; ++j)
+            shared = j != i && !strcmp(connections->items[j].url, item->url);
+        char label[sizeof(item->label)];
+        if (shared && *item->username)
+            snprintf(label, sizeof(label), "%s (%s)", item->name, item->username);
+        else
+            snprintf(label, sizeof(label), "%s", item->name);
+        if (strcmp(label, item->label)) {
+            memcpy(item->label, label, sizeof(label));
+            changed = true;
+        }
+    }
+    return changed;
+}
 static bool attach(instance_connections *connections, auth_client *auth)
 {
     size_t index = instances_index(connections, auth);
+    const char *account = client_account(connections, auth);
     if (index == SIZE_MAX) {
         send_editor *editor = send_editor_create(auth);
         history *model = history_create(auth);
@@ -317,11 +377,16 @@ static bool attach(instance_connections *connections, auth_client *auth)
             return false;
         }
         history_enable_r8(model);
-        for (size_t i = 0; i < connections->count; ++i)
-            if (!strcmp(connections->items[i].url, auth_instance_url(auth))) {
+        /* The same account of the same server replaces its older tab. A tab
+         * whose account is still unknown is taken for the same one. */
+        for (size_t i = 0; i < connections->count; ++i) {
+            const instance_connection *other = &connections->items[i];
+            if (!strcmp(other->url, auth_instance_url(auth)) &&
+                (!*account || !*other->account || !strcmp(other->account, account))) {
                 index = i;
                 break;
             }
+        }
         if (index == SIZE_MAX) {
             if (connections->count == INSTANCE_LIMIT) {
                 send_editor_destroy(editor);
@@ -330,6 +395,7 @@ static bool attach(instance_connections *connections, auth_client *auth)
                 return false;
             }
             index = connections->count++;
+            connections->items[index].account[0] = connections->items[index].username[0] = 0;
         } else {
             session_store_unwatch(connections->sessions, connections->items[index].auth);
             if (connections->items[index].media_destroy)
@@ -337,6 +403,8 @@ static bool attach(instance_connections *connections, auth_client *auth)
             connections->items[index].media = NULL;
             send_editor_destroy(connections->items[index].editor);
             release_model(connections, index);
+            if (connections->forget)
+                connections->forget(connections->items[index].auth);
             auth_destroy(connections->items[index].auth);
         }
         connections->items[index].editor = editor;
@@ -359,6 +427,11 @@ static bool attach(instance_connections *connections, auth_client *auth)
         snprintf(item->name, sizeof(item->name), "%.*s", (int)strcspn(host + 3, "/"), host + 3);
     else if (!*item->name)
         snprintf(item->name, sizeof(item->name), _("Servidor"));
+    if (*account && strcmp(item->account, account)) {
+        snprintf(item->account, sizeof(item->account), "%s", account);
+        item->username[0] = 0;
+    }
+    refresh_labels(connections);
     return true;
 }
 bool instances_attach(instance_connections *connections, auth_client *auth)
@@ -406,6 +479,7 @@ void instances_detach(instance_connections *connections, auth_client *auth)
             (connections->count - index - 1) * sizeof(connections->items[0]));
     --connections->count;
     memset(&connections->items[connections->count], 0, sizeof(connections->items[0]));
+    refresh_labels(connections);
 }
 void instances_media_event(instance_connections *connections, auth_client *auth,
                            const json_t *event)
@@ -449,15 +523,17 @@ bool instances_resume(instance_connections *connections)
     bool changed = false;
     const char *url;
     char *snapshot;
-    while (connections && (snapshot = session_store_take_resume(connections->sessions, &url))) {
-        for (size_t i = 0; i < connections->count; ++i) {
-            auth_client *auth = connections->items[i].auth;
-            if (auth_has_session(auth) || auth_busy(auth) || strcmp(auth_instance_url(auth), url))
-                continue;
+    unsigned slot;
+    auth_client *auth;
+    /* A retried session returns to the tab that saved it, not to another
+     * account's tab of the same server. */
+    while (connections &&
+           (snapshot = session_store_take_resume(connections->sessions, &url, &slot, &auth))) {
+        if (auth && instances_contains(connections, auth) && !auth_has_session(auth) &&
+            !auth_busy(auth)) {
             auth_session_restore(auth, snapshot, url, connections->allow_local_http);
-            session_store_watch(connections->sessions, auth);
+            session_store_watch(connections->sessions, auth, slot);
             changed = true;
-            break;
         }
         auth_session_free(&snapshot);
     }
@@ -552,8 +628,8 @@ bool instances_poll(instance_connections *connections, auth_client *active)
                 const char *message = json_string_value(json_object_get(event, "message_id"));
                 const char *channel = inbox_message_channel(box, message);
                 const char *mode = history_channel_notifications(item->model, channel);
-                if (inbox_message_viewed(box, message) || inbox_conversation_muted(box, channel) ||
-                    (mode && !strcmp(mode, "off")))
+                if (inbox_message_viewed(box, message) || inbox_message_deleted(box, message) ||
+                    inbox_conversation_muted(box, channel) || (mode && !strcmp(mode, "off")))
                     continue;
                 if (connections->visible_auth == auth && *channel &&
                     !strcmp(channel, connections->visible_channel) && text_terminal_focused())
@@ -573,7 +649,7 @@ bool instances_poll(instance_connections *connections, auth_client *active)
                 /* A webhook has no author account: its name travels in the
                  * message's external_author, kept in the inbox preview. */
                 const json_t *preview = inbox_message_preview(box, message);
-                snprintf(title, sizeof(title), "%s · %s", item->name,
+                snprintf(title, sizeof(title), "%s · %s", item->label,
                          preview && history_message_webhook(preview)
                              ? history_message_author(item->model, preview)
                              : history_author(item->model, author ? author : ""));
@@ -598,6 +674,7 @@ bool instances_poll(instance_connections *connections, auth_client *active)
                 sound_play((sound_id)sound);
         }
     }
+    changed |= refresh_labels(connections);
     voice_sounds(connections);
     changed |= desktop_poll(connections->desktop);
     char clicked[80], target[DESKTOP_TARGET_BYTES];

@@ -57,7 +57,7 @@ See Red Hat's [Flatpak installation instructions](https://docs.redhat.com/en/doc
 Update the system, then install the downloaded package for its architecture:
 
 ```sh
-sudo pacman -Syu --needed ca-certificates ncurses fontconfig alsa-lib noto-fonts-emoji
+sudo pacman -Syu --needed ca-certificates ncurses fontconfig alsa-lib libva noto-fonts-emoji
 sudo pacman -U ./papo-tui-*-arch-*.pkg.tar.zst
 papo-tui
 ```
@@ -69,7 +69,7 @@ an AUR helper. Keep only the matching application package in the folder.
 
 For copying or pasting files/images through the local Linux clipboard, install
 **wl-clipboard** on Wayland or **xclip** on X11. Text paste through the terminal
-and F5 file selection remain available without these helpers.
+and file selection with 📎 or Ctrl+O remain available without these helpers.
 
 | System | Wayland | X11 |
 | --- | --- | --- |
@@ -80,6 +80,17 @@ and F5 file selection remain available without these helpers.
 To remember sessions, unlock your desktop's Secret Service or KWallet credential
 store. Without an available store, the application asks you to sign in again.
 
+### Graphics card
+
+To decode video and prepare shared screens on the graphics card, the
+application uses VA-API. The DEB, RPM and Arch packages take the VA-API library
+from the system, where the package manager installs it with them (`libva`), and
+the Flatpak takes its runtime's. The graphics driver for VA-API is the
+system's own as well: your distribution's Mesa or Intel driver package for it.
+Without a driver, or with **Aceleração por hardware** unchecked in the
+application's [settings](usage/settings.md#hardware-acceleration), the
+processor does that work.
+
 ### AppImage
 
 ```sh
@@ -89,6 +100,10 @@ chmod +x PapoTUI-*.AppImage
 
 Without FUSE, extract the file with `--appimage-extract` and run
 `./squashfs-root/AppRun`. Administrator installation is not required.
+
+The AppImage uses the system's VA-API library (`libva`) when the system has one
+at least as recent as its own copy, and then the graphics card can be used; with
+its own copy the processor decodes video.
 
 ### Flatpak
 
@@ -115,7 +130,7 @@ Termux, run:
 
 ```sh
 pkg update
-apt install ./papo-tui-0.5.0-termux-aarch64.deb
+apt install ./papo-tui-*-termux-aarch64.deb
 papo-tui
 ```
 
@@ -182,7 +197,7 @@ for you: open **Configurações** (Settings, Ctrl+S), choose **Atualizações** 
 and select **Baixar atualização** (Download update). It saves the package where
 you choose, after checking its size and SHA-256 against the ones GitHub
 publishes, and shows the command below for your installation. See
-[Download the new version](usage.md#download-the-new-version).
+[Download the new version](usage/updates.md#download-the-new-version).
 
 | Installed from | Install the new file with |
 | --- | --- |
@@ -199,11 +214,11 @@ publishes, and shows the command below for your installation. See
 **Baixar e instalar** (Download and install) appears for an AppImage and for a
 folder unpacked from the portable archive, when you can write to the place
 that holds it; see
-[Let the program install the new version](usage.md#let-the-program-install-the-new-version).
+[Let the program install the new version](usage/updates.md#let-the-program-install-the-new-version).
 
 Both ways only accept a release whose list of checksums is signed with the
 project's key; see
-[How a download is trusted](usage.md#how-a-download-is-trusted).
+[How a download is trusted](usage/updates.md#how-a-download-is-trusted).
 
 Close the program before installing. To verify a download yourself, use the
 `SHA256SUMS` file and the signatures of the release, as its notes describe.

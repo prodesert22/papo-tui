@@ -11,6 +11,8 @@
 /* Messages per history request; the server answers 30 when limit is absent. */
 #define HISTORY_PAGE_LIMIT 100
 #define HISTORY_BYTE_LIMIT (4U * 1024U * 1024U)
+/* Spoiler attachments a session remembers as shown. */
+#define HISTORY_REVEALED_LIMIT 4096
 
 typedef struct history history;
 typedef enum {
@@ -75,6 +77,24 @@ bool history_take_edit_result(history *h, char message[37], bool *success);
  * keeps the server's version; the UI shows this text over it meanwhile. */
 bool history_pending_edit(history *h, const char *message, const char **content);
 bool history_react(history *h, const char *message, const json_t *emoji, bool remove);
+/* Spoilers: attachments the sender marked (spoiler: true) or named SPOILER_,
+ * and the spoilers of a message's text (model/text/spoiler.h). They stay
+ * hidden until the reader shows them, and showing one lasts while the
+ * conversation stays open: leaving it, or this account's session ending,
+ * hides them again. Nothing is sent to the server. Shown ones carry
+ * "_papo_revealed" (attachments) or "_papo_text_revealed" (messages). */
+#define HISTORY_SPOILERS SIZE_MAX           /* Every spoiler of the message. */
+#define HISTORY_SPOILER_TEXT (SIZE_MAX - 1) /* The spoilers of its text. */
+/* Shows the attachment at that index of "attachments", the text or all of
+ * them; true when something was hidden. */
+bool history_reveal_spoilers(history *h, const char *message, size_t which);
+/* Hides again every spoiler of the message; true when one was shown. */
+bool history_hide_spoilers(history *h, const char *message);
+bool history_attachment_spoiler(const json_t *attachment);
+bool history_spoiler_hidden(const json_t *attachment);
+bool history_spoiler_shown(const json_t *attachment);
+bool history_text_spoilers(const json_t *message);
+bool history_text_hidden(const json_t *message);
 void history_reactors_open(history *h, const char *message);
 void history_reactors_close(history *h);
 void history_reactors_more(history *h);
@@ -143,6 +163,14 @@ bool history_set_channel_notifications_synced(history *h, const char *channel, b
 bool history_refresh_channel_settings(history *h);
 bool history_channel_notifications_pending(const history *h);
 bool history_instance_unread(const history *h);
+/* The conversation has news or unread notifications: what Marcar como lido clears. */
+bool history_conversation_unread(const history *h, const char *channel);
+/* Asked for by the user: registers the read of channel up to its newest message
+ * and marks its notifications read, or every listed conversation and every
+ * notification of the instance for NULL. Each read is sent once, in turn,
+ * through the request budget; failures are reported and never repeated.
+ * False when there was nothing to mark. */
+bool history_mark_read(history *h, const char *channel);
 /* Schedule a coalesced read of the active, actually visible latest message.
  * NULL cancels a queued read when the view loses visibility/focus. */
 void history_read_visible(history *h, const char *message_id);
@@ -170,7 +198,14 @@ size_t history_user_count(const history *h);
 bool history_users_complete(const history *h);
 uint64_t history_users_revision(const history *h);
 json_t *history_user(const history *h, size_t index);
+/* The people of the active DM, the other one first and then the signed-in
+ * user; NULL outside a DM and past them. A missing summary is cached from
+ * the DM or the session, without reading the server directory. */
+json_t *history_dm_participant(history *h, size_t index);
 const char *history_users_notice(const history *h);
+/* The user list is loaded and usable, or still loading; neither after a failure. */
+bool history_users_ready(const history *h);
+bool history_users_loading(const history *h);
 const char *history_mention_name(void *context, const char *id);
 const char *history_author(const history *h, const char *id);
 unsigned history_member_color(const history *h, const char *id);

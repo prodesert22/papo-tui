@@ -7,7 +7,6 @@ import json
 import os
 import re
 import threading
-import time
 from pathlib import Path
 import unittest
 
@@ -53,6 +52,16 @@ class Members(unittest.TestCase):
         terminal.send("\x15")
         self.wait(terminal, "Membros (")
         self.wait(terminal, "Equipe")
+
+    def test_alt_arrows_leave_the_member_list(self):
+        with MemberMock() as server:
+            terminal = self.open(server)
+            self.drawer(terminal)
+            self.wait(terminal, "Foco: Membros")
+            # The list keeps its keys, but Alt+← moves the focus back to the history.
+            terminal.send("\x1b[1;3D")
+            self.settled(terminal, lambda: "Foco: Membros" not in self.screen(terminal))
+            self.assertIn("Membros (", self.screen(terminal))
 
     def search(self, terminal, text):
         terminal.send("/" + text + "\n")
@@ -192,7 +201,7 @@ class Members(unittest.TestCase):
 
             def route(method, path, body):
                 if method == "GET" and path.endswith("/blocks"):
-                    ready.wait(12)
+                    server.withhold(12, ready)
                 return original(method, path, body)
 
             server.api_handler = route
@@ -230,7 +239,7 @@ class Members(unittest.TestCase):
 
             def route(method, path, body):
                 if method == "GET" and path.endswith("/blocks"):
-                    ready.wait(12)
+                    server.withhold(12, ready)
                 return original(method, path, body)
 
             server.api_handler = route
@@ -470,10 +479,20 @@ class Members(unittest.TestCase):
             self.menu(terminal)
             self.wait(terminal, "Banir")
             server.user_roles = []
+            emitted = len(server.requests)
             server.emit(dict(type="role_remove", user_id=uuid(1), role_id=server.roles[0]["id"]))
             self.settled(terminal, lambda: "Gerar link" not in self.screen(terminal))
             self.assertIn("Bloquear", self.screen(terminal))
             terminal.send("\x1b")
+            # The event has the client read its roles and its identity once more. Those reads
+            # are let through first: the count below is of what opening the menu starts.
+            self.settled(
+                terminal,
+                lambda: all(
+                    any(path.endswith(end) for _, path, *_ in server.requests[emitted:])
+                    for end in ("/roles", "/auth/whoami")
+                ),
+            )
             terminal.read(0.3)
             before = len(server.requests)
             self.right_click(terminal, "Bia")
@@ -530,7 +549,7 @@ class Members(unittest.TestCase):
 
             def route(method, path, body):
                 if path.endswith("/user_summary_batch") or path.endswith("/blocks"):
-                    time.sleep(0.15)
+                    server.withhold(0.15)
                 return original(method, path, body)
 
             server.api_handler = route
@@ -624,17 +643,28 @@ class Members(unittest.TestCase):
                 self.drawer(terminal)
                 terminal.send("\x15")
                 self.click(terminal, "DMs")
-                self.wait(terminal, "Carol")
-                terminal.send("\x1bOH")
-                terminal.read(0.1)
 
                 def style(name):
                     row = next(
-                        i for i, line in enumerate(terminal.screen.display) if name in line[:24]
+                        (i for i, line in enumerate(terminal.screen.display) if name in line[:24]),
+                        None,
                     )
+                    if row is None:
+                        return None
                     cell = terminal.screen.buffer[row][2]
                     return cell.fg, cell.bg, cell.bold, cell.reverse
 
+                # A frame is drawn from the top, and Windows still reads it by
+                # pauses: wait for both rows before comparing them.
+                self.settled(terminal, lambda: style("Carol") and style("Bia"))
+                terminal.send("\x1bOH")
+                # Home selects Carol: the selected row is highlighted.
+                self.settled(
+                    terminal,
+                    lambda: (
+                        style("Carol") and style("Bia") and style("Carol")[1:] != style("Bia")[1:]
+                    ),
+                )
                 carol, bia = style("Carol"), style("Bia")
                 self.assertEqual(carol[0], bia[0])  # Both have the same role.
                 self.assertEqual(carol[0], "ff0000")
@@ -852,7 +882,7 @@ class Members(unittest.TestCase):
             def slow(method, path, body):
                 if method == "GET" and "/users?" in path and "last_id=" in path:
                     held.set()
-                    release.wait(10)
+                    server.withhold(10, release)
                 return route(method, path, body)
 
             server.api_handler = slow

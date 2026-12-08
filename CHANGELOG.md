@@ -7,6 +7,115 @@ full details are available in `releases/`.
 
 Upcoming changes are recorded in [Unreleased](releases/Unreleased.md).
 
+## [1.0.3]
+
+### Added
+
+- Spoilers: files marked as spoilers or named `SPOILER_`, and text between
+  `||` or after a `spoiler:` label, stay hidden until you show them, and leave
+  the conversation or **Ocultar spoiler** hides them again. Space or a click
+  marks the files you send, on a Papo server with spoiler support.
+
+### Fixed
+
+- A GIF link playing only when it was the last thing in the message.
+
+1.0.3 also brings the fixes and changes of 1.0.2, whose packages were not
+published.
+See the [full 1.0.3 release notes](releases/v1.0.3.md).
+
+## [1.0.2]
+
+### Fixed
+
+- A voice call ending or failing to connect because of a late message about
+  an earlier call, on servers that identify each entry into a call.
+- Shared screens briefly showing pieces of the screen watched before, or
+  staying blank, on servers that report which screen each video slot carries.
+- An open media viewer or audio closing by itself, pictures and avatars being
+  downloaded again and the whole screen being redrawn, in the Debian and
+  Fedora packages among others.
+
+### Changed
+
+- A deleted voice channel ends your call with a notice that says so, and the
+  deletion of another voice channel no longer ends it.
+
+See the [full 1.0.2 release notes](releases/v1.0.2.md).
+
+## [1.0.1]
+
+### Fixed
+
+- Videos recorded with the phone held upright, or upside down, playing on
+  their side in the media viewer.
+- **[Renovar]** on the account screen disappearing, and ignoring clicks, while
+  the program was reading data in the background.
+
+See the [full 1.0.1 release notes](releases/v1.0.1.md).
+
+## [1.0.0]
+
+### Added
+
+- Voice calls with microphone and audio toggles, Audio settings for devices,
+  volumes and push-to-talk, a call view with a tile per member, and screen
+  sharing from Linux and Windows, with the computer's sound on PipeWire.
+- Hardware-accelerated video decoding, also for shared screens on Linux.
+- Updates from inside the program: a daily check for a newer release and a
+  download of the package for the installation, accepted only when signed
+  with the project's key.
+- Every server you were signed in to reopens as a tab; an unreachable one is
+  marked offline and retried, and one server can be open with several accounts.
+- Your profile, typing phrase and password on each server, the account's
+  appearance settings, a light theme and an English interface.
+- Server settings for administrators: overview, roles, channels and their
+  categories, members, emojis, webhooks and the audit log.
+- Ctrl+S sections for Shortcuts (every key can be changed), Accessibility
+  (high contrast, no colors, screen reader mode, visual alerts), Updates,
+  System and About.
+- Audio attachments, SVG images, file cards with a download button, GIF search
+  and GIF previews that play in place.
+- Markdown formatting and terminal hyperlinks in messages, Discord's emoji
+  names, and emoji pictures and `:` suggestions in topics, profiles and
+  statuses.
+- Ctrl+K to go to any conversation, Ctrl+J for message selection, F5 to
+  reconnect, mouse text selection and copying, and Marcar como lido in the
+  menus of channels, DMs and servers.
+- Notification and call sounds, desktop notifications that open their
+  conversation, and a Novas mensagens rule above unread messages.
+- Termux package for Android 9 and newer, and a script for SHA256SUMS.
+
+### Changed
+
+- Sent and edited messages appear at once; more messages can be queued while
+  one is being sent, and unconfirmed ones can be taken back.
+- Drafts and replies survive closing the application, and recent conversations
+  reopen where you left them.
+- The notification center lists only mentions, replies and `@everyone`;
+  conversations with news stand apart from mentions.
+- A conversation is marked read only when its newest message is visible.
+- Server, Canais/DMs and settings tabs look like tabs, the focused item has
+  white text, and the window title shows unread news.
+- Terminals without image graphics, such as the Linux console, run in Light
+  mode with symbols their fonts can draw.
+
+### Fixed
+
+- Conversations staying unread on the server or showing unread dots after
+  being read, and dots left by deleted messages.
+- Realtime connections dropping after a minute on servers expecting PONG
+  replies, and background tabs missing mentions after reconnecting.
+- Images with transparency, rotated phone photos, large JPEGs, animated
+  emoji stopping, and embed images that carry no thumbnail.
+- Windows: startup in folders with accents, emoji shown as `?`, Ctrl+V
+  attachments, slow scrolling with pictures and freezes when quitting.
+- Linux packages decoding videos without the graphics card, Flatpak builds,
+  and DEB packages on clean systems.
+
+See the [full 1.0.0 release notes](releases/v1.0.0.md), which list every change
+since 0.5.0.
+
 ## [0.5.0]
 
 ### Added

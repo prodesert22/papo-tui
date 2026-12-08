@@ -53,7 +53,7 @@ int main(int argc, char **argv)
     const char *password = setting("PAPO_PROBE_PASSWORD", "Synthetic!123");
     const char *server_password = setting("PAPO_PROBE_SERVER_PASSWORD", "");
     bool registered = false, initial = false, concurrent_blocked = false, ws_open = false,
-         logout_started = false;
+         logout_started = false, requested = false;
     uint64_t generation = 0, response_generation = 0;
     long status = -1;
     if (strncmp(mode, "register", 8) == 0) {
@@ -108,6 +108,34 @@ int main(int argc, char **argv)
         json_t *body = auth_take_response(client, &status, &response_generation);
         json_decref(body);
     }
+    if (initial && strncmp(mode, "refresh-after-", 14) == 0) {
+        /* The read is queued, so the renewal cannot start: it has to wait. */
+        requested = auth_get_json(client, "/fixture/read") && auth_request_refresh(client) &&
+                    !auth_request_refresh(client) && !auth_can_request_refresh(client);
+        if (strcmp(mode, "refresh-after-read") == 0) {
+            finish(client);
+            json_decref(auth_take_response(client, &status, &response_generation));
+            uint64_t start, now;
+            if (!net_now_ms(&start))
+                return 2;
+            while (auth_has_session(client) && !auth_can_request_refresh(client)) {
+                poll_for(client, 1);
+                if (!net_now_ms(&now) || now - start > 20000)
+                    return 2;
+            }
+        } else {
+            /* The session that asked for it ends, and another one starts. */
+            if (strcmp(mode, "refresh-after-logout") == 0)
+                logout_started = auth_logout(client);
+            else
+                auth_cancel(client);
+            finish(client);
+            auth_start(client, argv[1], username, password, server_password);
+            finish(client);
+            poll_for(client, 300);
+            finish(client);
+        }
+    }
     if (initial && strcmp(mode, "logout") == 0) {
         logout_started = auth_logout(client) && !auth_has_session(client);
         finish(client);
@@ -134,6 +162,7 @@ int main(int argc, char **argv)
     json_object_set_new(result, "final_generation",
                         json_integer((json_int_t)auth_context_generation(client)));
     json_object_set_new(result, "violation", json_boolean(auth_connection_violation(client)));
+    json_object_set_new(result, "requested", json_boolean(requested));
     json_dumpf(result, stdout, JSON_COMPACT);
     putchar('\n');
     json_decref(result);

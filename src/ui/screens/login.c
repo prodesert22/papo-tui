@@ -3,6 +3,7 @@
 #endif
 #include "ui/screens/login.h"
 #include "app/session_store.h"
+#include "app/test_sync.h"
 #include "app/update.h"
 #include "config/app_mode.h"
 #include "model/text/translation.h"
@@ -50,12 +51,12 @@
 #define TABS_FOCUS (FIELD_COUNT + 4)
 #define RESET_FOCUS (FIELD_COUNT + 5)
 #define FOCUS_COUNT (FIELD_COUNT + 6)
-#define PROFILE_BUTTON "[Selecionar perfil]"
-#define RESET_BUTTON "[Redefinir senha]"
+#define PROFILE_BUTTON _("[Selecionar perfil]")
+#define RESET_BUTTON _("[Redefinir senha]")
 #define CARD_HEIGHT 22
 #define MIN_COLS 44
-#define KEY_PASTE_START (KEY_MAX + 1)
-#define KEY_PASTE_END (KEY_MAX + 2)
+#define KEY_PASTE_START TEXT_PASTE_START
+#define KEY_PASTE_END TEXT_PASTE_END
 
 typedef struct {
     int x, width;
@@ -161,7 +162,8 @@ static unsigned tab_rank(const auth_client *client, void *context)
 {
     return session_store_order(context, client);
 }
-static void restore_instance(const char *url, const char *snapshot, bool allow_local_http)
+static void restore_instance(const char *url, const char *snapshot, unsigned slot,
+                             bool allow_local_http)
 {
     auth_client *client = connections->count < INSTANCE_LIMIT - 1 && restored_count < INSTANCE_LIMIT
                               ? auth_create()
@@ -169,7 +171,8 @@ static void restore_instance(const char *url, const char *snapshot, bool allow_l
     if (!client)
         return;
     auth_session_restore(client, snapshot, url, allow_local_http);
-    session_store_watch(connections->sessions, client);
+    /* Bound to its own slot first: the tab is told apart by that slot's account. */
+    session_store_watch(connections->sessions, client, slot);
     if (!instances_attach_offline(connections, client)) {
         session_store_unwatch(connections->sessions, client);
         auth_destroy(client);
@@ -426,7 +429,7 @@ static void tab_name(const login_ui *ui, auth_client *client, size_t index, char
                      size_t size)
 {
     if (index < connections->count) {
-        snprintf(label, size, "%s", connections->items[index].name);
+        snprintf(label, size, "%s", connections->items[index].label);
         return;
     }
     const char *url = auth_instance_url(client), *host = strstr(url, "://");
@@ -703,7 +706,17 @@ static const char *extra_button(const login_ui *ui, auth_client *client)
     return state == WS_ERROR || state == WS_CLOSED ? _("[Reconectar]") : _("[Renovar]");
 }
 
-static void draw(login_ui *ui, auth_client *client)
+/* Whether the second button can act. A renewal waits for the request in progress, so reading
+ * data in the background neither hides the button nor swallows a click on it. */
+static bool extra_available(auth_client *client)
+{
+    ws_state state = auth_ws_state(client);
+    if (auth_has_session(client) && state != WS_ERROR && state != WS_CLOSED)
+        return auth_can_request_refresh(client);
+    return !auth_busy(client);
+}
+
+static void draw_login(login_ui *ui, auth_client *client)
 {
     /* Painting positions must not appear as the focused input's caret. */
     curs_set(0);
@@ -733,8 +746,8 @@ static void draw(login_ui *ui, auth_client *client)
     mvwhline(ui->header, 0, 0, ' ', ui->width - 4);
     wattrset(ui->header, COLOR_PAIR(THEME_ACCENT) | A_BOLD);
     mvwaddstr(ui->header, 0, 2, "papo");
-    button_draw(ui->header, 0, ui->width - 6 - (int)strlen(PROFILE_BUTTON),
-                (int)strlen(PROFILE_BUTTON), PROFILE_BUTTON,
+    button_draw(ui->header, 0, ui->width - 6 - text_label(NULL, 0, 0, 128, PROFILE_BUTTON),
+                text_label(NULL, 0, 0, 128, PROFILE_BUTTON), PROFILE_BUTTON,
                 ui->focus == THEME_PROFILE_FOCUS ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_CANVAS);
     wattrset(ui->header, COLOR_PAIR(THEME_NORMAL));
     mvwhline(ui->header, 1, 2, ' ', ui->width - 8);
@@ -833,7 +846,7 @@ static void draw(login_ui *ui, auth_client *client)
     const char *button = primary_button(ui, client);
     button_draw(ui->footer, 1, 2, ui->width - 8, button,
                 ui->focus == FIELD_COUNT ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_CANVAS);
-    if (!busy) {
+    if (extra_available(client)) {
         int column = 2 + (int)strlen(button) + 2;
         button_draw(ui->footer, 1, column, ui->width - 6 - column, extra_button(ui, client),
                     ui->focus == EXTRA_FOCUS ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_CANVAS);
@@ -906,9 +919,9 @@ static void draw(login_ui *ui, auth_client *client)
                     ui->focus == CHAT_FOCUS ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_CANVAS);
         hint_x = 15;
     } else if (!busy && !ui->resetting) {
-        button_draw(ui->footer, 4, 0, (int)strlen(RESET_BUTTON), RESET_BUTTON,
+        button_draw(ui->footer, 4, 0, text_label(NULL, 0, 0, 128, RESET_BUTTON), RESET_BUTTON,
                     ui->focus == RESET_FOCUS ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_CANVAS);
-        hint_x = (int)strlen(RESET_BUTTON) + 2;
+        hint_x = text_label(NULL, 0, 0, 128, RESET_BUTTON) + 2;
     }
     wattrset(ui->footer, COLOR_PAIR(THEME_MUTED));
     text(ui->footer, 4, hint_x, ui->width - 4 - hint_x, UI_HELP_HINT);
@@ -954,6 +967,13 @@ static void draw(login_ui *ui, auth_client *client)
     doupdate();
     curs_set(caret ? 1 : 0);
 }
+static void draw(login_ui *ui, auth_client *client)
+{
+    /* All of a frame, from its first byte to its cursor, for the test executable. */
+    test_sync_frame_begin();
+    draw_login(ui, client);
+    test_sync_frame_end();
+}
 
 static void select_focus(login_ui *ui, int selected)
 {
@@ -975,7 +995,7 @@ static bool focus_available(const login_ui *ui, auth_client *client, int selecte
         return ui->fields[selected] && !auth_busy(client) && !auth_has_session(client) &&
                !(selected == 0 && ui->profile_active);
     if (selected == EXTRA_FOCUS)
-        return !auth_busy(client);
+        return extra_available(client);
     if (selected == FIELD_COUNT)
         return !auth_busy(client) || auth_has_session(client);
     if (selected == CHAT_FOCUS)
@@ -1265,7 +1285,7 @@ static bool click_event(login_ui *ui, auth_client *client, MEVENT event)
                 }
         return false;
     }
-    int profile_width = (int)strlen(PROFILE_BUTTON);
+    int profile_width = text_label(NULL, 0, 0, 128, PROFILE_BUTTON);
     int profile_x = ui->width - 4 - profile_width;
     if (y == 1 && x >= profile_x && x < profile_x + profile_width) {
         select_focus(ui, THEME_PROFILE_FOCUS);
@@ -1277,7 +1297,7 @@ static bool click_event(login_ui *ui, auth_client *client, MEVENT event)
         return true;
     }
     if (!ready && !auth_busy(client) && !ui->resetting && y == 20 && x >= 2 &&
-        x < 2 + (int)strlen(RESET_BUTTON)) {
+        x < 2 + text_label(NULL, 0, 0, 128, RESET_BUTTON)) {
         select_focus(ui, RESET_FOCUS);
         reset_action(ui, client);
         return false;
@@ -1291,7 +1311,7 @@ static bool click_event(login_ui *ui, auth_client *client, MEVENT event)
         return false;
     }
     int extra_x = 4 + button_width + 2;
-    if (!auth_busy(client) && y == 17 && x >= extra_x &&
+    if (extra_available(client) && y == 17 && x >= extra_x &&
         x < extra_x + (int)strlen(extra_button(ui, client))) {
         select_focus(ui, EXTRA_FOCUS);
         extra_action(ui, client);
@@ -1415,7 +1435,7 @@ static void extra_action(login_ui *ui, auth_client *client)
             if (!auth_busy(client))
                 auth_connect_ws(client);
         } else
-            auth_refresh(client);
+            auth_request_refresh(client);
         return;
     }
     if (auth_busy(client))
@@ -1434,6 +1454,8 @@ static int manage_profiles(login_ui *ui, auth_client **client, profile_config **
      * profile context. Recreating the client leaves the global budget intact. */
     instances_detach(connections, *client);
     session_store_unwatch(connections->sessions, *client);
+    /* A restored tab may still be validating: it must not be polled later. */
+    forget_restored(*client);
     auth_destroy(*client);
     *client = NULL;
     destroy_layout(ui);
@@ -1505,17 +1527,14 @@ static void leave_form(auth_client *client)
     auth_destroy(client);
 }
 
-/* The form's or an offline tab's client waiting for the session of url. */
-static auth_client *resume_target(auth_client *client, const char *url)
+/* The client a retried session returns to: the one bound to its slot, when it
+ * is still the form's or an offline tab's and waits for a session. Another
+ * account's tab of the same server is never the target. */
+static auth_client *resume_target(auth_client *client, auth_client *bound)
 {
-    if (!auth_has_session(client) && !auth_busy(client) && !strcmp(auth_instance_url(client), url))
-        return client;
-    for (size_t i = 0; i < connections->count; ++i) {
-        auth_client *item = connections->items[i].auth;
-        if (!auth_has_session(item) && !auth_busy(item) && !strcmp(auth_instance_url(item), url))
-            return item;
-    }
-    return NULL;
+    if (!bound || (bound != client && !instances_contains(connections, bound)))
+        return NULL;
+    return !auth_has_session(bound) && !auth_busy(bound) ? bound : NULL;
 }
 
 /* Reads the saved session of an offline server again; the main loop restores
@@ -1707,6 +1726,7 @@ int login_run_profiles(bool open_profiles, bool allow_local_http)
     }
     ui.allow_local_http = allow_local_http;
     connections->allow_local_http = allow_local_http;
+    connections->forget = forget_restored;
     profile_config *config = profiles_create();
     if (!config) {
         auth_destroy(client);
@@ -1775,10 +1795,13 @@ int login_run_profiles(bool open_profiles, bool allow_local_http)
     terminal_title_begin();
     int result = layout(&ui) ? 0 : 1;
     bool startup_restore = !open_profiles, main_restored = false;
-    /* The newest saved instance restores into the visible form; the others
-     * become tabs once the form opens its conversations. */
+    /* The saved session used last restores into the visible form; the others
+     * become tabs once the form opens its conversations. Its slot tells it
+     * from another account's session on the same server. */
     char main_url[2049];
-    snprintf(main_url, sizeof(main_url), "%s", session_store_open_url(connections->sessions));
+    unsigned main_slot = 0;
+    snprintf(main_url, sizeof(main_url), "%s",
+             session_store_open_url(connections->sessions, &main_slot));
     if (!result && !open_profiles && *main_url && !instance_form(&ui, client, main_url))
         result = 1;
     bool quit = false, quit_pending = false;
@@ -1802,17 +1825,20 @@ int login_run_profiles(bool open_profiles, bool allow_local_http)
             redraw = true;
         const char *resume_url;
         char *snapshot;
-        while ((snapshot = session_store_take_resume(connections->sessions, &resume_url))) {
+        unsigned resume_slot;
+        auth_client *bound;
+        while ((snapshot = session_store_take_resume(connections->sessions, &resume_url,
+                                                     &resume_slot, &bound))) {
             auth_client *target = NULL;
-            if (startup_restore && !main_restored && !strcmp(resume_url, main_url)) {
+            if (startup_restore && !main_restored && !bound && resume_slot == main_slot) {
                 target = client;
                 main_restored = true;
             } else
-                target = resume_target(client, resume_url);
+                target = resume_target(client, bound);
             if (target) {
                 /* A retried offline server restores into its own client. */
                 auth_session_restore(target, snapshot, resume_url, allow_local_http);
-                session_store_watch(connections->sessions, target);
+                session_store_watch(connections->sessions, target, resume_slot);
                 /* The server opened first need not be the newest: list it at
                  * its saved position now, like the other restored servers. */
                 if (target == client && startup_restore && restored_count < INSTANCE_LIMIT &&
@@ -1820,8 +1846,8 @@ int login_run_profiles(bool open_profiles, bool allow_local_http)
                     instances_order(connections, tab_rank, connections->sessions);
                     restored[restored_count++] = client;
                 }
-            } else if (startup_restore)
-                restore_instance(resume_url, snapshot, allow_local_http);
+            } else if (startup_restore && !bound)
+                restore_instance(resume_url, snapshot, resume_slot, allow_local_http);
             auth_session_free(&snapshot);
             redraw = true;
         }

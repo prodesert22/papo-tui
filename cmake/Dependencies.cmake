@@ -6,6 +6,7 @@ pkg_check_modules(CRYPTO REQUIRED IMPORTED_TARGET libcrypto>=1.1.1)
 pkg_check_modules(NCURSES REQUIRED IMPORTED_TARGET ncursesw>=6.6)
 pkg_check_modules(FORM REQUIRED IMPORTED_TARGET formw>=6.6)
 pkg_check_modules(UNIBREAK REQUIRED IMPORTED_TARGET libunibreak>=6.1)
+pkg_check_modules(MD4C REQUIRED IMPORTED_TARGET md4c>=0.4.8)
 pkg_check_modules(SIXEL REQUIRED IMPORTED_TARGET libsixel>=1.8)
 pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0>=2.66)
 pkg_check_modules(ZLIB REQUIRED IMPORTED_TARGET zlib>=1.2.11)
@@ -30,7 +31,14 @@ if(PAPO_VOICE)
         gstreamer-webrtc-1.0>=1.28
         gstreamer-sdp-1.0>=1.28
         gstreamer-audio-1.0>=1.28
-        gstreamer-rtp-1.0>=1.28)
+        gstreamer-rtp-1.0>=1.28
+        gstreamer-video-1.0>=1.28
+        gstreamer-app-1.0>=1.28)
+    if(NOT WIN32)
+        # Optional: follows the playback streams of other programs on PipeWire, to share their sound
+        # program by program. Without it, sharing the computer's sound is unavailable.
+        pkg_check_modules(PULSE QUIET IMPORTED_TARGET libpulse)
+    endif()
 endif()
 option(PAPO_DESKTOP_SESSIONS "Enable optional desktop credential managers" ON)
 option(PAPO_DESKTOP_NOTIFICATIONS "Enable optional asynchronous desktop notifications" ON)
@@ -39,6 +47,10 @@ if(WIN32)
     pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0>=2.90)
 else()
     pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0>=2.66)
+endif()
+if(NOT WIN32 AND NOT APPLE)
+    # File descriptors over D-Bus: the desktop's screen chooser hands one over.
+    pkg_check_modules(GIO_UNIX IMPORTED_TARGET gio-unix-2.0)
 endif()
 # macOS has neither the Secret Service nor X11: its desktop integration is separate.
 if(PAPO_DESKTOP_SESSIONS

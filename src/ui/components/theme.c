@@ -460,7 +460,14 @@ static void apply(ui_theme *theme)
          * accent, white or red text fades on it, so focused items take black. */
         if (COLORS < 256 && pair_colors[i].background == PROFILE_HIGHLIGHT)
             foreground = COLOR_BLACK;
-        init_extended_pair(pair_colors[i].pair, foreground, colors[pair_colors[i].background]);
+        int background = colors[pair_colors[i].background];
+        /* There the focused list item would look like the selected one, accent
+         * on black: it takes the accent fill with black text, as buttons do. */
+        if (COLORS < 256 && pair_colors[i].pair == THEME_FOCUSED) {
+            foreground = COLOR_BLACK;
+            background = colors[PROFILE_HIGHLIGHT];
+        }
+        init_extended_pair(pair_colors[i].pair, foreground, background);
     }
     for (int i = 0; i < THEME_COLOR_COUNT; ++i) {
         color_numbers[i] = colors[i];
@@ -522,7 +529,9 @@ bool theme_set_palette(theme_palette next)
 
 bool theme_set_access(const accessibility_config *config)
 {
-    if (!accessibility_valid(config) || !memcmp(config, &accessible, sizeof(accessible)))
+    /* Not memcmp: the padding of a copy may differ and report a change every time, which
+     * would restart the media and draw the whole screen again. */
+    if (!accessibility_valid(config) || accessibility_equal(config, &accessible))
         return false;
     accessible = *config;
     build_tables();

@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "net/http/public_request.h"
+#include "app/test_sync.h"
 #include "net/http/easy.h"
 #include "net/rate_limit.h"
 #include <stdint.h>
@@ -65,6 +66,13 @@ void public_request_cancel(public_request *request)
     request->allowed = NULL;
     request->context = NULL;
 }
+/* The test executable waits for a public request while it runs or is about to get its turn. */
+static unsigned sync_requests(const void *object)
+{
+    const public_request *request = object;
+    return request->state == PUBLIC_RUNNING ||
+           (request->state == PUBLIC_WAITING && net_rate_admits_soon());
+}
 public_request *public_request_create(void)
 {
     public_request *request = calloc(1, sizeof(*request));
@@ -75,12 +83,14 @@ public_request *public_request_create(void)
         free(request);
         return NULL;
     }
+    test_sync_watch(request, sync_requests, NULL);
     return request;
 }
 void public_request_destroy(public_request *request)
 {
     if (!request)
         return;
+    test_sync_forget(request);
     public_request_cancel(request);
     curl_multi_cleanup(request->multi);
     free(request);

@@ -1,6 +1,30 @@
 include(CTest)
 if(BUILD_TESTING)
+    # The program with the tests' synchronization (src/app/test_sync.h): the same objects as
+    # papo-tui, plus test_sync.c, which takes the place of papo_platform's empty one. It has no
+    # install rule, and dist/package.py refuses a package that contains it.
+    add_executable(papo-tui-test src/app/test_sync.c)
+    target_link_libraries(papo-tui-test PRIVATE papo_tui_objects)
+    target_compile_options(papo-tui-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    add_dependencies(papo-tui-test papo_sound_player)
+    # Terminal tests drive papo-tui-test and wait for what it confirms instead of guessing from
+    # pauses in its output. ConPTY is not synchronized yet: on Windows they drive papo-tui. Tests of
+    # the executable itself, and message-send-product, keep papo-tui everywhere.
+    if(WIN32)
+        set(PAPO_TERMINAL_PROGRAM papo-tui)
+    else()
+        set(PAPO_TERMINAL_PROGRAM papo-tui-test)
+    endif()
     include(${PROJECT_SOURCE_DIR}/cmake/TestRegistry.cmake)
+    if(NOT WIN32)
+        # papo-tui-test's messages on a pseudo-terminal of its own: POSIX only, like the harness
+        # that reads them.
+        add_executable(test-sync-test tests/unit/test_test_sync.c src/app/test_sync.c)
+        target_include_directories(test-sync-test PRIVATE src)
+        target_link_libraries(test-sync-test PRIVATE PkgConfig::NCURSES)
+        target_compile_options(test-sync-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        papo_add_test(NAME test-sync-unit COMMAND test-sync-test LABELS harness)
+    endif()
     include(${PROJECT_SOURCE_DIR}/cmake/PortableTests.cmake)
 endif()
 if(BUILD_TESTING AND WIN32)
@@ -20,7 +44,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_member_colors.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         members)
     papo_set_tests_properties(member-colors-terminal PROPERTIES TIMEOUT 90)
@@ -33,7 +57,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_app_modes.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         ${FFMPEG_CLI}
         LABELS
         settings
@@ -45,7 +69,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_linux_console.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         ui
         emoji)
@@ -56,12 +80,48 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${PROJECT_SOURCE_DIR}/tests/terminal/test_members_media.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         ${FFMPEG_CLI}
         LABELS
         members
         media)
     papo_set_tests_properties(members-media-terminal PROPERTIES TIMEOUT 120)
+    if(PAPO_VOICE)
+        papo_add_test(
+            NAME
+            call-media-terminal
+            COMMAND
+            ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/terminal/test_call_media.py
+            $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
+            ${FFMPEG_CLI}
+            LABELS
+            voice
+            media)
+        papo_set_tests_properties(call-media-terminal PROPERTIES TIMEOUT 150)
+        find_program(DBUS_PORTAL_RUN_SESSION NAMES dbus-run-session)
+        if(GIO_UNIX_FOUND AND DBUS_PORTAL_RUN_SESSION)
+            add_executable(fake-portal tests/support/fake_portal.c)
+            target_link_libraries(fake-portal PRIVATE PkgConfig::GIO PkgConfig::GIO_UNIX
+                                                      PkgConfig::JANSSON)
+            target_compile_options(fake-portal PRIVATE -Wall -Wextra -Wpedantic -Werror)
+            papo_add_test(
+                NAME
+                call-portal-terminal
+                COMMAND
+                ${DBUS_PORTAL_RUN_SESSION}
+                --config-file=${CMAKE_CURRENT_SOURCE_DIR}/tests/support/keyring-bus.conf
+                --
+                ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/terminal/test_call_portal.py
+                $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
+                $<TARGET_FILE:fake-portal>
+                LABELS
+                voice
+                platform)
+            papo_set_tests_properties(call-portal-terminal PROPERTIES TIMEOUT 120)
+        endif()
+    endif()
 
     papo_set_tests_properties(media-service-integration PROPERTIES TIMEOUT 45)
     add_executable(emoji-test tests/unit/test_emojis.c)
@@ -84,7 +144,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_emojis_terminal.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         ${FFMPEG_CLI}
         LABELS
         emoji)
@@ -132,7 +192,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_r8_terminal.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         dms
         notifications)
@@ -159,10 +219,18 @@ if(BUILD_TESTING)
     target_link_libraries(draft-state-test PRIVATE papo_auth)
     target_compile_options(draft-state-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     papo_add_test(NAME draft-state-unit COMMAND draft-state-test LABELS send)
+    add_executable(view-state-test tests/unit/test_view_state.c)
+    target_link_libraries(view-state-test PRIVATE papo_auth)
+    target_compile_options(view-state-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    papo_add_test(NAME view-state-unit COMMAND view-state-test LABELS servers)
     add_executable(server-admin-test tests/unit/test_server_admin.c)
     target_link_libraries(server-admin-test PRIVATE papo_auth)
     target_compile_options(server-admin-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     papo_add_test(NAME server-admin-unit COMMAND server-admin-test LABELS admin)
+    add_executable(channel-order-test tests/unit/test_channel_order.c)
+    target_link_libraries(channel-order-test PRIVATE papo_auth)
+    target_compile_options(channel-order-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    papo_add_test(NAME channel-order-unit COMMAND channel-order-test LABELS admin)
     add_executable(read-state-probe tests/probes/read_state_probe.c)
     target_link_libraries(read-state-probe PRIVATE papo_auth)
     target_compile_options(read-state-probe PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -193,7 +261,7 @@ if(BUILD_TESTING)
             --
             ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_desktop_notifications.py
-            $<TARGET_FILE:papo-tui>
+            $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
             $<TARGET_FILE:fake-notifications>
             LABELS
             notifications
@@ -208,7 +276,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_footer_terminal.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         ui)
     papo_set_tests_properties(footer-terminal PROPERTIES TIMEOUT 120)
@@ -218,7 +286,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_language_terminal.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         language
         ui)
@@ -228,7 +296,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_quick_switcher.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         ui
         servers)
@@ -238,7 +306,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_accessibility_terminal.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         settings
         ui)
@@ -248,7 +316,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_shortcuts_terminal.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         input
         settings)
@@ -258,7 +326,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_typing_terminal.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         realtime)
     papo_set_tests_properties(typing-terminal PROPERTIES TIMEOUT 120)
@@ -268,7 +336,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_input_controls.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         input
         text)
@@ -281,11 +349,29 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_termux_keyboard.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         input
         platform)
     papo_set_tests_properties(termux-keyboard-terminal PROPERTIES TIMEOUT 120)
+    add_executable(system-audio-rules-test tests/unit/test_system_audio_rules.c
+                                           src/platform/linux/system_audio_rules.c)
+    target_include_directories(system-audio-rules-test PRIVATE src)
+    target_link_libraries(system-audio-rules-test PRIVATE PkgConfig::GLIB)
+    target_compile_options(system-audio-rules-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    papo_add_test(
+        NAME
+        system-audio-rules-unit
+        COMMAND
+        system-audio-rules-test
+        LABELS
+        voice
+        platform)
+    if(PAPO_VOICE)
+        add_executable(system-audio-probe tests/probes/system_audio_probe.c)
+        target_link_libraries(system-audio-probe PRIVATE papo_auth)
+        target_compile_options(system-audio-probe PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
     add_executable(media-probe tests/probes/media_probe.c)
     target_link_libraries(media-probe PRIVATE papo_auth)
     target_compile_options(media-probe PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -293,13 +379,17 @@ if(BUILD_TESTING)
     target_link_libraries(mentions-test PRIVATE papo_media)
     target_compile_options(mentions-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
     papo_add_test(NAME mentions-unit COMMAND mentions-test LABELS text)
+    add_executable(markdown-test tests/unit/test_markdown.c)
+    target_link_libraries(markdown-test PRIVATE papo_media)
+    target_compile_options(markdown-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    papo_add_test(NAME markdown-unit COMMAND markdown-test LABELS text)
     papo_add_test(
         NAME
         mentions-terminal
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_mentions.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         text)
     papo_set_tests_properties(mentions-terminal PROPERTIES TIMEOUT 120)
@@ -339,7 +429,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_media_backends.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         ${FFMPEG_CLI}
         $<TARGET_FILE:fake-media-backend>
         $<TARGET_FILE:papo_image_codec>
@@ -382,6 +472,28 @@ if(BUILD_TESTING)
         ${FFMPEG_CLI}
         LABELS
         media)
+    add_executable(video-player-test tests/unit/test_video_player.c)
+    target_include_directories(video-player-test PRIVATE src)
+    target_link_libraries(video-player-test PRIVATE PkgConfig::GMODULE PkgConfig::NCURSES)
+    target_compile_options(video-player-test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(PAPO_SANITIZERS)
+        target_compile_options(video-player-test PRIVATE -fsanitize=address,undefined
+                                                         -fno-omit-frame-pointer)
+        target_link_options(video-player-test PRIVATE -fsanitize=address,undefined)
+    endif()
+    add_dependencies(video-player-test papo_video_player)
+    papo_add_test(
+        NAME
+        video-player-rotation
+        COMMAND
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_video_player.py
+        $<TARGET_FILE:video-player-test>
+        $<TARGET_FILE:papo_video_player>
+        ${FFMPEG_CLI}
+        LABELS
+        media)
+    papo_set_tests_properties(video-player-rotation PROPERTIES TIMEOUT 120)
     add_executable(image-buffer-test tests/unit/test_image_buffer.c)
     target_include_directories(image-buffer-test PRIVATE src)
     target_link_libraries(image-buffer-test PRIVATE PkgConfig::GMODULE PkgConfig::NCURSES)
@@ -418,7 +530,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_media_terminal.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         ${FFMPEG_CLI}
         LABELS
         media)
@@ -429,7 +541,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${PROJECT_SOURCE_DIR}/tests/terminal/test_navigation_help.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         ui
         input)
@@ -440,7 +552,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${PROJECT_SOURCE_DIR}/tests/terminal/test_channel_preferences.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         ${FFMPEG_CLI}
         LABELS
         notifications)
@@ -450,7 +562,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_media_cadence.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         ${FFMPEG_CLI}
         LABELS
         media)
@@ -460,7 +572,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_media_navigation.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         ${FFMPEG_CLI}
         LABELS
         media)
@@ -471,7 +583,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_gif_attachments.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         ${FFMPEG_CLI}
         LABELS
         media
@@ -483,7 +595,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_gif_picker.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         ${FFMPEG_CLI}
         LABELS
         media)
@@ -554,7 +666,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_realtime_terminal.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         realtime)
     papo_set_tests_properties(realtime-terminal PROPERTIES TIMEOUT 120)
@@ -582,7 +694,7 @@ if(BUILD_TESTING)
             --
             ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_persistent_sessions.py
-            $<TARGET_FILE:papo-tui>
+            $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
             $<TARGET_FILE:fake-keyring>
             LABELS
             auth
@@ -601,7 +713,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_message_mutations.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         interactions)
     papo_set_tests_properties(message-mutations-terminal PROPERTIES TIMEOUT 180)
@@ -611,7 +723,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_history_terminal.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         history)
     papo_set_tests_properties(history-integration history-terminal PROPERTIES TIMEOUT 120)
@@ -621,7 +733,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_voice_conversation.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         voice)
     papo_set_tests_properties(voice-conversation-terminal PROPERTIES TIMEOUT 120)
@@ -656,7 +768,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_attachments.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         send)
     papo_set_tests_properties(attachments-terminal PROPERTIES TIMEOUT 120)
@@ -666,7 +778,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_downloads.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         media)
     papo_set_tests_properties(downloads-terminal PROPERTIES TIMEOUT 120)
@@ -703,7 +815,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_session_terminal.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         auth)
     papo_set_tests_properties(session-integration session-terminal PROPERTIES TIMEOUT 120)
@@ -726,7 +838,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_profiles_terminal.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         servers)
     papo_set_tests_properties(instance-profiles profiles-terminal PROPERTIES TIMEOUT 120)
@@ -740,7 +852,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_terminal.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         auth
         ui)
@@ -748,6 +860,7 @@ if(BUILD_TESTING)
         text-test
         tests/unit/test_text.c
         src/ui/input/text.c
+        src/app/test_sync_none.c
         src/ui/input/shortcuts.c
         src/ui/input/mouse.c
         src/model/text/mentions.c
@@ -815,7 +928,7 @@ if(BUILD_TESTING)
         COMMAND
         ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/terminal/test_terminal_synchronization.py
-        $<TARGET_FILE:papo-tui>
+        $<TARGET_FILE:${PAPO_TERMINAL_PROGRAM}>
         LABELS
         input
         harness)

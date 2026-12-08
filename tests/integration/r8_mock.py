@@ -1,7 +1,6 @@
 """Synthetic R8 fixtures; no development backend observations."""
 
 from urllib.parse import urlsplit, parse_qs
-import time
 from realtime_mock import RealtimeMock
 from history_mock import uuid, CHANNEL, OTHER, STAMP
 
@@ -100,7 +99,7 @@ class R8Mock(RealtimeMock):
         u = urlsplit(path)
         if u.path.endswith("/notifications") and method == "GET":
             if self.r8_case == "slow-notifications":
-                time.sleep(0.3)
+                self.withhold(0.3)
             q = parse_qs(u.query)
             asc = q.get("order") == ["asc"]
             rows = sorted(self.notifications, key=lambda n: n["id"], reverse=not asc)

@@ -22,6 +22,92 @@ class BuildOrchestration(unittest.TestCase):
             with self.subTest(cpus=cpus):
                 self.assertEqual(ci_build.default_test_jobs(cpus), jobs)
 
+    def test_parts_run_every_selected_test_exactly_once(self):
+        names = [f"suite-{n % 7}/Case.test_{n:04d}" for n in range(1249)]
+        for parts in (1, 2, 6, 7):
+            with self.subTest(parts=parts):
+                chosen = [ci_build.shard_names(names, part, parts) for part in range(1, parts + 1)]
+                self.assertEqual(sorted(sum(chosen, [])), sorted(names))
+                self.assertLessEqual(max(map(len, chosen)) - min(map(len, chosen)), 1)
+                # Each suite is spread across the parts instead of filling one of them.
+                for part in chosen:
+                    self.assertEqual(len({name.split("/")[0] for name in part}), 7)
+        self.assertEqual(ci_build.shard_names(["b", "a"], 1, 4), ["a"])
+        self.assertEqual(ci_build.shard_names(["b", "a"], 4, 4), [])
+
+    def test_source_archives_compressed_by_different_distributions_assemble_once(self):
+        import gzip
+        import zlib
+        from assemble import assemble
+
+        tar = b"papo-tui-1.0.0/README.md\0" * 4096
+
+        def deflate(level, data=tar):
+            compressor = zlib.compressobj(level, zlib.DEFLATED, 31)
+            return compressor.compress(data) + compressor.flush()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, level in (("ubuntu", 9), ("fedora", 1)):
+                (root / name).mkdir()
+                (root / name / "papo-tui-1.0.0-source.tar.gz").write_bytes(deflate(level))
+            self.assertNotEqual(
+                (root / "ubuntu/papo-tui-1.0.0-source.tar.gz").read_bytes(),
+                (root / "fedora/papo-tui-1.0.0-source.tar.gz").read_bytes(),
+            )
+            assemble(root / "ubuntu", root / "out")
+            assemble(root / "fedora", root / "out")
+            self.assertEqual(
+                gzip.decompress((root / "out/papo-tui-1.0.0-source.tar.gz").read_bytes()), tar
+            )
+            # Another tar, or another kind of asset, is still a collision.
+            (root / "debian").mkdir()
+            (root / "debian/papo-tui-1.0.0-source.tar.gz").write_bytes(deflate(9, tar + b"x"))
+            with self.assertRaises(RuntimeError):
+                assemble(root / "debian", root / "out")
+            (root / "a").mkdir()
+            (root / "b").mkdir()
+            (root / "a/papo-tui-1.0.0-linux-x86_64.tar.gz").write_bytes(deflate(9))
+            (root / "b/papo-tui-1.0.0-linux-x86_64.tar.gz").write_bytes(deflate(1))
+            assemble(root / "a", root / "out")
+            with self.assertRaises(RuntimeError):
+                assemble(root / "b", root / "out")
+
+    def test_every_area_belongs_to_one_group_of_each_platform(self):
+        """A test runs in one CI job: an area in no group, or in two, would lose or repeat it."""
+        areas = set(json.loads((ROOT / "tests/areas.json").read_text(encoding="utf-8"))["areas"])
+        for platform in ("linux", "windows"):
+            with self.subTest(platform=platform):
+                groups = ci_build.ci_groups(platform)
+                listed = [area for group in groups for area in group["areas"]]
+                self.assertEqual(sorted(listed), sorted(areas))
+                ids = [group["id"] for group in groups]
+                self.assertEqual(len(ids), len(set(ids)))
+                for group in groups:
+                    self.assertGreaterEqual(group["parts"], 1, group["id"])
+
+    def test_a_test_of_several_areas_runs_in_the_first_group_listing_one(self):
+        groups = [
+            {"id": "media", "parts": 2, "areas": ["media"]},
+            {"id": "calls", "parts": 1, "areas": ["voice", "dms"]},
+        ]
+        self.assertEqual(ci_build.group_of({"voice", "media"}, groups), "media")
+        self.assertEqual(ci_build.group_of({"dms"}, groups), "calls")
+        self.assertIsNone(ci_build.group_of({"admin"}, groups))
+        self.assertIsNone(ci_build.group_of(set(), groups))
+
+    def test_group_is_one_of_this_platforms(self):
+        known = [group["id"] for group in ci_build.ci_groups()]
+        self.assertEqual(ci_build.group_spec(known[0]), known[0])
+        with self.assertRaises(Exception):
+            ci_build.group_spec("no-such-group")
+
+    def test_part_is_written_k_of_n(self):
+        self.assertEqual(ci_build.shard_spec("3/6"), (3, 6))
+        for value in ("0/6", "7/6", "3", "3/0", "a/b", "1/2/3"):
+            with self.subTest(value=value), self.assertRaises(Exception):
+                ci_build.shard_spec(value)
+
     def test_variants_prepare_once_and_run_sequentially_without_hiding_failure(self):
         attempts = []
         active = peak = 0

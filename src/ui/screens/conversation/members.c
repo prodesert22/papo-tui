@@ -37,9 +37,14 @@ static void draw_initial(WINDOW *w, int y, int x, int width, int rows, const jso
     text_buffer name;
     if (!text_decode(&name, display_name(user)))
         text_decode(&name, "?");
+    /* A letter or digit first: an emoji, which the Linux console writes as
+     * its :name:, only when the name has none. */
     size_t first = 0;
-    while (first < name.length && name.data[first] <= ' ')
+    while (first < name.length && !g_unichar_isalnum(name.data[first]))
         ++first;
+    for (size_t k = 0; first == name.length && k < name.length; ++k)
+        if (name.data[k] > ' ')
+            first = k;
     name.data[0] = first < name.length ? name.data[first] : '?';
     name.length = 1;
     name.data[1] = 0;
@@ -466,6 +471,14 @@ bool conversation_members_key(view *ui, int type, uint32_t key)
         (type == KEY_CODE_YES && key == KEY_MOUSE))
         return false;
     struct member_drawer *d = ui->members;
+    /* Keys of the whole conversation, not of the list: Alt+arrows move the
+     * focus away, and the call, player and reconnection keys work from here
+     * as from the other areas. */
+    if (d->panel == MEMBER_NO_MODAL &&
+        ((type == KEY_CODE_YES && key >= TEXT_ALT_LEFT && key <= TEXT_ALT_DOWN) ||
+         shortcut_is(type, key, KEYMAP_CALL_VIEW) || shortcut_is(type, key, KEYMAP_PLAYER) ||
+         shortcut_is(type, key, KEYMAP_RECONNECT)))
+        return false;
     if (shortcut_is(type, key, KEYMAP_MENU)) {
         if (d->panel == MEMBER_MENU || (d->panel == MEMBER_NO_MODAL && d->focus == 2)) {
             type = KEY_CODE_YES;
@@ -697,17 +710,24 @@ static void status_label(view *ui, WINDOW *w, const char *id, int y, int x, int 
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
     text_label(w, y, x + 2, width - 2, _(statuses[status]));
 }
+/* emoji: text people wrote, whose emoji are shown as pictures where the
+ * terminal shows them; the pictures belong to the card, under this scope. */
 static int wrapped(view *ui, WINDOW *w, const char *text, int y, int x, int width, int first,
-                   int limit)
+                   int limit, const char *emoji)
 {
     text_buffer buffer;
     if (!text_decode(&buffer, text))
         return 0;
+    if (emoji)
+        text_icons(&buffer, icons_resolve, icons_paint, ui->icons);
     text_layout *layout = &ui->measured;
     text_measure(&buffer, width, layout);
     int visible = MIN(limit, layout->rows - first);
-    if (visible > 0)
+    if (visible > 0) {
+        if (emoji)
+            icons_scope(ui->icons, emoji, 0);
         text_draw(w, &buffer, layout, first, visible, y, x);
+    }
     return layout->rows;
 }
 static unsigned role_color(const json_t *role)
@@ -789,11 +809,11 @@ static void draw_card(view *ui, WINDOW *w)
             break;
         }
     }
-    int total = wrapped(ui, w, body->str, y, 2, width - 4, 0, 0);
+    int total = wrapped(ui, w, body->str, y, 2, width - 4, 0, 0, "member:profile-text");
     int role_count = (int)json_array_size(user_roles);
     d->scroll = CLAMP(d->scroll, 0, MAX(0, total + MAX(1, role_count) - available));
     wattrset(w, COLOR_PAIR(THEME_PANEL));
-    wrapped(ui, w, body->str, y, 2, width - 4, d->scroll, available);
+    wrapped(ui, w, body->str, y, 2, width - 4, d->scroll, available, "member:profile-text");
     int row_y = y + total - d->scroll;
     if (!role_count && row_y >= y && row_y < y + available)
         text_label(w, row_y, 2, width - 4, _("Sem cargo"));
@@ -874,20 +894,28 @@ static void draw_list(view *ui)
         }
         if (y + member_height > end)
             break;
-        int pair = i == d->cursor && ui->focus == MEMBERS_PANEL && d->focus == 2 ? THEME_FOCUS_AREA
-                                                                                 : THEME_PANEL;
-        wattrset(w, COLOR_PAIR(pair));
+        bool focused = i == d->cursor && ui->focus == MEMBERS_PANEL && d->focus == 2;
+        /* With 8 or 16 colors the focus area is as black as the panel: the
+         * focused member takes the focus fill, its text black on it. */
+        bool filled = focused && COLORS < 256;
+        int pair = filled ? THEME_FOCUSED : focused ? THEME_FOCUS_AREA : THEME_PANEL;
+        wattrset(w, COLOR_PAIR(pair) | (focused ? theme_focus_attributes() : 0));
         for (int k = 0; k < member_height; ++k)
             mvwhline(w, y + k, 1, ' ', width - 2);
+        if (focused)
+            theme_focus_here(w, y, image_columns + 3);
         draw_initial(w, y, 2, image_columns, member_height, r->user);
         char scope[64];
         snprintf(scope, sizeof(scope), "member:%s", s(r->user, "id"));
         icons_member_picture(ui->icons, s(r->user, "id"), false, scope, getbegy(w) + y,
                              getbegx(w) + 2, image_columns, image_rows, pair);
-        wattrset(w, COLOR_PAIR(theme_member_pair(history_member_color(ui->model, s(r->user, "id")),
-                                                 pair)));
+        wattrset(w,
+                 COLOR_PAIR(filled ? pair
+                                   : theme_member_pair(
+                                         history_member_color(ui->model, s(r->user, "id")), pair)) |
+                     (focused ? theme_focus_attributes() : 0));
         text_label(w, y, image_columns + 3, width - image_columns - 7, display_name(r->user));
-        wattrset(w, COLOR_PAIR(theme_status_pair(status_colors[r->status], pair)));
+        wattrset(w, COLOR_PAIR(filled ? pair : theme_status_pair(status_colors[r->status], pair)));
         text_label(w, y, width - 3, 2, "●");
         wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
         text_label(w, y + 1, image_columns + 3, width - image_columns - 5,
@@ -907,7 +935,8 @@ static void draw_list(view *ui)
     }
     wattrset(w, COLOR_PAIR(THEME_PANEL_MUTED));
     const char *users_notice = history_users_notice(ui->model);
-    text_label(w, height - 3, 2, width - 4, !strncmp(users_notice, "Tab /", 5) ? "" : users_notice);
+    /* The mention hint belongs to the message box, not to this list. */
+    text_label(w, height - 3, 2, width - 4, history_users_ready(ui->model) ? "" : users_notice);
     text_label(w, height - 2, 2, width - 4, _("m / botão direito: opções"));
     wnoutrefresh(w);
 }
@@ -984,7 +1013,7 @@ void conversation_members_draw(view *ui)
             : d->confirmation == MEMBER_UNBAN
                 ? _("Desbanir este membro?")
                 : _("Gerar link de reset de senha? O novo link invalida o anterior.");
-        wrapped(ui, w, question, 3, 2, modal_width - 4, 0, 5);
+        wrapped(ui, w, question, 3, 2, modal_width - 4, 0, 5, NULL);
         button_draw(w, modal_height - 2, 2, 14, _("Cancelar"),
                     !d->accept ? BUTTON_FOCUSED : BUTTON_NORMAL, BUTTON_PANEL);
         button_draw(w, modal_height - 2, modal_width - 17, 15, _("Confirmar"),
@@ -992,7 +1021,7 @@ void conversation_members_draw(view *ui)
     } else if (d->panel == MEMBER_LINK) {
         wattrset(w, COLOR_PAIR(THEME_PANEL));
         text_label(w, 2, 2, modal_width - 4, _("Link de reset de senha (uso único)"));
-        wrapped(ui, w, history_member_reset_url(ui->model), 4, 2, modal_width - 4, 0, 3);
+        wrapped(ui, w, history_member_reset_url(ui->model), 4, 2, modal_width - 4, 0, 3, NULL);
         text_label(w, 8, 2, modal_width - 4, history_member_reset_expires(ui->model));
         text_label(w, 9, 2, modal_width - 4, d->notice);
         button_draw(w, modal_height - 2, 2, 18, _("Copiar · Enter"), BUTTON_FOCUSED, BUTTON_PANEL);

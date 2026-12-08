@@ -161,6 +161,31 @@ class MessageInteractions(support.MessageInteractions):
             finally:
                 self.assertTrue(terminal.close())
 
+    def test_end_moves_selection_to_newest_message_without_reloading(self):
+        with InteractionMock(count=60) as server:
+            terminal = self.open(server)
+            try:
+                self.resize(terminal, 32, 100)
+                self.wait(terminal, "Mensagem 0060")
+                terminal.send("" + "\x1bOA" * 30)
+                self.wait(terminal, "Mensagem 0030")
+                self.settled(terminal, lambda: "Mensagem 0060" not in self.screen(terminal))
+                reads = [r for r in server.requests if r[0] == "GET" and "/messages" in r[1]]
+                terminal.send("\x1bOF")
+                self.wait(terminal, "Mensagem 0060")
+                terminal.send("R")
+                self.wait(terminal, "Respondendo a")
+                self.assertIn(
+                    "Mensagem 0060",
+                    next(line for line in terminal.screen.display if "Respondendo a" in line),
+                )
+                # The loaded window already ends at the newest message.
+                self.assertEqual(
+                    [r for r in server.requests if r[0] == "GET" and "/messages" in r[1]], reads
+                )
+            finally:
+                self.assertTrue(terminal.close())
+
     def test_escape_cancels_reply_and_highlight_without_leaving_editor_or_losing_text(self):
         with InteractionMock(count=2) as server:
             terminal = self.open(server)
@@ -318,8 +343,25 @@ class MessageInteractions(support.MessageInteractions):
                 self.click(terminal, "[☕ 2]")
                 self.wait(terminal, "[☕ 3]")
                 self.settled(terminal, lambda: len(server.reaction_calls) == 1)
-                # Allow the authoritative history recovery to finish before the next gesture.
-                terminal.read(1.0)
+                # A reaction reloads the history, and a new one is refused until that ends: wait
+                # for the reload's read to reach the server, then for the end of its notice, which
+                # the history clears once the reload has replaced it.
+                reacted = next(
+                    i
+                    for i, r in enumerate(server.requests)
+                    if r[0] == "POST" and "/reactions" in r[1]
+                )
+                self.settled(
+                    terminal,
+                    lambda: any(
+                        r[0] == "GET" and r[1].split("?")[0].endswith("/messages")
+                        for r in server.requests[reacted:]
+                    ),
+                    seconds=8,
+                )
+                self.settled(
+                    terminal, lambda: "Recuperando canais" not in self.screen(terminal), seconds=8
+                )
                 self.click(terminal, "[☕ 3]")
                 self.wait(terminal, "[☕ 2]")
                 self.settled(terminal, lambda: len(server.reaction_calls) == 2)

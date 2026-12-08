@@ -477,6 +477,21 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(body, "[2 anexos]")
             self.assertEqual(server.marked, [])
 
+    def test_spoilers_never_reach_the_notification(self):
+        with R8Mock(count=0) as server:
+            t = self.login(server)
+            t.send("\x1b[O")
+            body = self.alert_body(server, t, "Final: ||ele volta|| fim")
+            self.assertEqual(body, "Final: ▒▒▒▒▒ fim")
+            body = self.alert_body(server, t, "**spoiler:** o vilão é o pai", n=2)
+            self.assertEqual(body, "▒▒▒▒▒")
+            spoiler = dict(self.attachment("application/pdf", "fim.pdf"), spoiler=True)
+            body = self.alert_body(server, t, attachments=[spoiler], n=3)
+            self.assertEqual(body, "[Arquivo com spoiler]")
+            named = self.attachment("application/pdf", "SPOILER_fim.pdf")
+            body = self.alert_body(server, t, attachments=[named], n=4)
+            self.assertEqual(body, "[Arquivo com spoiler]")
+
     def test_text_with_attachments_keeps_both(self):
         with R8Mock(count=0) as server:
             t = self.login(server)
@@ -645,9 +660,16 @@ class DesktopTests(unittest.TestCase):
                 server.emit(dict(message, type="message"))
                 server.emit(dict(self.event(n, content), message_id=message["id"]))
 
+            def open_notifications():
+                # By name: Marcar como lido comes first while the channel has news.
+                row, line = next(
+                    (y, line) for y, line in enumerate(t.screen.display) if "Notificações…" in line
+                )
+                t.click(row, line.index("Notificações…"))
+
             def setting(index):
                 menu()
-                t.send("\x1bOB\n")
+                open_notifications()
                 t.wait_text("Todas as mensagens")
                 row, line = next(
                     (y, line)
@@ -690,7 +712,11 @@ class DesktopTests(unittest.TestCase):
             def notifications():
                 t.send("\x1b[<2;5;5M\x1b[<2;5;5m")
                 t.wait_text("Notificações…")
-                t.send("\x1bOB\n")
+                # By name: Marcar como lido comes first while the channel has news.
+                row, line = next(
+                    (y, line) for y, line in enumerate(t.screen.display) if "Notificações…" in line
+                )
+                t.click(row, line.index("Notificações…"))
                 t.wait_text("Sincronizar com o servidor")
 
             def choose(label):

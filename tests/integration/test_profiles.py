@@ -18,6 +18,18 @@ from mock_server import MockServer
 PROBE = argument(0)
 
 
+def as_version(value, version, **changes):
+    """value as a file of an earlier version: without what later versions added."""
+    result = dict(value, version=version, **changes)
+    if version < 16:
+        result.pop("screen_share", None)
+    if version < 17:
+        result.pop("hardware_acceleration", None)
+    if version < 18 and "screen_share" in result:
+        result["screen_share"] = {k: v for k, v in result["screen_share"].items() if k != "audio"}
+    return result
+
+
 class ProfilesTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="papo-profiles-")
@@ -75,7 +87,7 @@ class ProfilesTests(unittest.TestCase):
                 self.assertEqual(self.probe("list")["app_mode"], "normal")
                 self.assertTrue(self.probe("mode", "light")["ok"])
                 saved = json.loads(self.path.read_text(encoding="utf-8"))
-                self.assertEqual((saved["version"], saved["app_mode"]), (15, "light"))
+                self.assertEqual((saved["version"], saved["app_mode"]), (18, "light"))
                 self.assertEqual(saved["request_burst"], 7 if version >= 2 else 25)
                 self.assertEqual(saved["player_volume"], 50)
                 self.assertEqual(self.probe("list")["app_mode"], "light")
@@ -89,7 +101,7 @@ class ProfilesTests(unittest.TestCase):
         self.assertTrue(self.probe("volume", "80")["ok"])
         self.assertEqual(self.probe("list")["player_volume"], 80)
         saved = json.loads(self.path.read_text())
-        self.assertEqual((saved["version"], saved["player_volume"]), (15, 80))
+        self.assertEqual((saved["version"], saved["player_volume"]), (18, 80))
         self.assertTrue(self.probe("volume", "0")["ok"])
         self.assertTrue(self.probe("volume", "100")["ok"])
         self.assertEqual(self.probe("list")["player_volume"], 100)
@@ -166,6 +178,8 @@ class ProfilesTests(unittest.TestCase):
                 "language",
                 "update_check",
                 "update_prereleases",
+                "screen_share",
+                "hardware_acceleration",
                 "members_by_status",
                 "player_volume",
                 "audio",
@@ -240,7 +254,7 @@ class ProfilesTests(unittest.TestCase):
         self.assertEqual(self.probe("list")["requests_per_second"], 10)
         self.assertEqual(self.path.read_bytes(), before)
         self.assertTrue(self.probe("rate", "2.5", "3")["ok"])
-        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["version"], 15)
+        self.assertEqual(json.loads(self.path.read_text(encoding="utf-8"))["version"], 18)
         restored = self.probe("list")
         self.assertEqual(
             (restored["requests_per_second"], restored["request_burst"], restored["selected"]),
@@ -276,7 +290,7 @@ class ProfilesTests(unittest.TestCase):
         self.assertFalse(loaded["desktop_notifications"])
         self.assertFalse(loaded["notification_preview"])
         valid = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual(valid["version"], 15)
+        self.assertEqual(valid["version"], 18)
         valid["notification_preview"] = "false"
         self.seed(valid)
         before = self.path.read_bytes()
@@ -290,9 +304,9 @@ class ProfilesTests(unittest.TestCase):
         self.assertTrue(self.probe("list")["notification_sounds"])
         self.assertTrue(self.probe("sounds", "false")["ok"])
         saved = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual((saved["version"], saved["notification_sounds"]), (15, False))
+        self.assertEqual((saved["version"], saved["notification_sounds"]), (18, False))
         self.assertFalse(self.probe("list")["notification_sounds"])
-        legacy = dict(saved, version=7)
+        legacy = as_version(saved, 7)
         for key in (
             "notification_sounds",
             "language",
@@ -322,7 +336,7 @@ class ProfilesTests(unittest.TestCase):
         self.assertEqual(self.probe("list")["language"], "system")
         self.assertTrue(self.probe("language", "en")["ok"])
         saved = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual((saved["version"], saved["language"]), (15, "en"))
+        self.assertEqual((saved["version"], saved["language"]), (18, "en"))
         self.assertEqual(self.probe("list")["language"], "en")
         self.assertTrue(self.probe("language", "pt")["ok"])
         self.assertEqual(self.probe("list")["language"], "pt")
@@ -335,7 +349,7 @@ class ProfilesTests(unittest.TestCase):
             if k
             not in ("language", "shortcuts", "accessibility", "update_check", "update_prereleases")
         }
-        self.seed(dict(legacy, version=8))
+        self.seed(as_version(legacy, 8))
         self.assertEqual(self.probe("list")["language"], "system")
         missing = {k: v for k, v in saved.items() if k != "language"}
         for broken in (missing, dict(saved, language="EN"), dict(saved, language=1)):
@@ -357,7 +371,7 @@ class ProfilesTests(unittest.TestCase):
         }
         self.assertTrue(self.probe("shortcuts", json.dumps(changed))["ok"])
         saved = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual((saved["version"], saved["shortcuts"]), (15, changed))
+        self.assertEqual((saved["version"], saved["shortcuts"]), (18, changed))
         self.assertEqual(self.probe("list")["shortcuts"], changed)
         # Another setting keeps them, including the id this version does not know.
         self.assertTrue(self.probe("sounds", "false")["ok"])
@@ -367,7 +381,7 @@ class ProfilesTests(unittest.TestCase):
             for k, v in saved.items()
             if k not in ("shortcuts", "accessibility", "update_check", "update_prereleases")
         }
-        self.seed(dict(legacy, version=9))
+        self.seed(as_version(legacy, 9))
         self.assertEqual(self.probe("list")["shortcuts"], {})
         for broken in (
             legacy,
@@ -418,23 +432,23 @@ class ProfilesTests(unittest.TestCase):
         }
         self.assertTrue(self.probe("accessibility", json.dumps(chosen))["ok"])
         saved = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual((saved["version"], saved["accessibility"]), (15, chosen))
+        self.assertEqual((saved["version"], saved["accessibility"]), (18, chosen))
         self.assertEqual(self.probe("list")["accessibility"], chosen)
         # Files before version 14 have no update switches either.
         older = {k: v for k, v in saved.items() if k not in ("update_check", "update_prereleases")}
         legacy = {k: v for k, v in older.items() if k != "accessibility"}
-        self.seed(dict(legacy, version=10))
+        self.seed(as_version(legacy, 10))
         self.assertEqual(self.probe("list")["accessibility"], defaults)
         # Version 11 files carry the first four choices only.
         first = {k: chosen[k] for k in ("contrast", "colorblind", "cues", "role_colors")}
-        self.seed(dict(older, version=11, accessibility=first))
+        self.seed(as_version(older, 11, accessibility=first))
         self.assertEqual(self.probe("list")["accessibility"], {**defaults, **first})
         # Version 12 files carry the first eight.
         eight = {k: chosen[k] for k in list(chosen)[:8]}
-        self.seed(dict(older, version=12, accessibility=eight))
+        self.seed(as_version(older, 12, accessibility=eight))
         self.assertEqual(self.probe("list")["accessibility"], {**defaults, **eight})
         # Version 13 files carry all twelve.
-        self.seed(dict(older, version=13))
+        self.seed(as_version(older, 13))
         self.assertEqual(self.probe("list")["accessibility"], chosen)
         for broken in (
             legacy,
@@ -444,8 +458,8 @@ class ProfilesTests(unittest.TestCase):
             dict(saved, accessibility=dict(chosen, extra=True)),
             dict(saved, accessibility=dict(chosen, borders="double")),
             dict(saved, accessibility=dict(chosen, screen_reader="on")),
-            dict(older, version=11),
-            dict(older, version=12),
+            as_version(older, 11),
+            as_version(older, 12),
             dict(saved, accessibility=dict(chosen, visual_alert="loud")),
             dict(saved, accessibility=dict(chosen, mouse="off")),
         ):
@@ -462,10 +476,10 @@ class ProfilesTests(unittest.TestCase):
         self.assertTrue(self.probe("list")["update_check"])
         self.assertTrue(self.probe("update-check", "false")["ok"])
         saved = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual((saved["version"], saved["update_check"]), (15, False))
+        self.assertEqual((saved["version"], saved["update_check"]), (18, False))
         self.assertFalse(self.probe("list")["update_check"])
         legacy = {k: v for k, v in saved.items() if k not in ("update_check", "update_prereleases")}
-        self.seed(dict(legacy, version=13))
+        self.seed(as_version(legacy, 13))
         self.assertTrue(self.probe("list")["update_check"])
         self.assertTrue(self.probe("update-check", "true")["ok"])
         self.assertTrue(json.loads(self.path.read_text(encoding="utf-8"))["update_check"])
@@ -479,25 +493,115 @@ class ProfilesTests(unittest.TestCase):
                 self.assertFalse(self.probe("update-check", "true")["ok"])
                 self.assertEqual(before, self.path.read_bytes())
 
+    def test_hardware_acceleration_defaults_on_migrates_and_rejects_invalid_values(self):
+        # Files before version 17 have no switch: the graphics card may decode.
+        on = dict(saved=True, applied=True)
+        self.seed(self.configuration())
+        self.assertEqual(self.probe("list")["hardware_acceleration"], on)
+        # Saving it tells the rest of the program at once, and again on each load.
+        off = dict(saved=False, applied=False)
+        changed = self.probe("hardware", "false")
+        self.assertTrue(changed["ok"])
+        self.assertEqual(changed["hardware_acceleration"], off)
+        saved = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual((saved["version"], saved["hardware_acceleration"]), (18, False))
+        self.assertEqual(self.probe("list")["hardware_acceleration"], off)
+        # Another preference keeps it, and a version 16 file gains the default.
+        self.assertTrue(self.probe("update-check", "false")["ok"])
+        self.assertEqual(self.probe("list")["hardware_acceleration"], off)
+        self.seed(as_version(saved, 16))
+        listed = self.probe("list")
+        self.assertTrue(listed["writable"])
+        self.assertEqual(listed["hardware_acceleration"], on)
+        # Files from version 17 on must carry the switch, as a boolean.
+        legacy = {k: v for k, v in saved.items() if k != "hardware_acceleration"}
+        for broken in (
+            legacy,
+            dict(saved, hardware_acceleration="false"),
+            dict(saved, hardware_acceleration=0),
+        ):
+            with self.subTest(broken=broken.get("hardware_acceleration")):
+                self.seed(broken)
+                before = self.path.read_bytes()
+                listed = self.probe("list")
+                self.assertFalse(listed["writable"])
+                # A file that is not read leaves the card allowed, as without one.
+                self.assertEqual(listed["hardware_acceleration"], on)
+                self.assertFalse(self.probe("hardware", "true")["ok"])
+                self.assertEqual(before, self.path.read_bytes())
+
+    def test_screen_share_choices_default_migrate_and_reject_invalid_values(self):
+        # Files before version 16 have no choices: 1080p, 15 a second, pointer and sound sent.
+        defaults = dict(height=1080, framerate=15, cursor=True, audio=True)
+        self.seed(self.configuration())
+        self.assertEqual(self.probe("list")["screen_share"], defaults)
+        self.assertTrue(self.probe("screen-share", "720", "30", "false", "false")["ok"])
+        chosen = dict(height=720, framerate=30, cursor=False, audio=False)
+        saved = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual((saved["version"], saved["screen_share"]), (18, chosen))
+        self.assertEqual(self.probe("list")["screen_share"], chosen)
+        # Another preference keeps them, and a version 15 file gains the defaults.
+        self.assertTrue(self.probe("update-check", "false")["ok"])
+        self.assertEqual(self.probe("list")["screen_share"], chosen)
+        self.seed(as_version(saved, 15))
+        listed = self.probe("list")
+        self.assertTrue(listed["writable"])
+        self.assertEqual(listed["screen_share"], defaults)
+        # Files of versions 16 and 17 have the three choices and send the sound, as by default.
+        for version in (16, 17):
+            self.seed(as_version(saved, version))
+            listed = self.probe("list")
+            self.assertTrue(listed["writable"])
+            self.assertEqual(listed["screen_share"], dict(chosen, audio=True))
+        self.assertTrue(self.probe("screen-share", "720", "30", "false", "true")["ok"])
+        self.assertEqual(self.probe("list")["screen_share"], dict(chosen, audio=True))
+        # Values the dialog does not offer are refused and nothing is written.
+        before = self.path.read_bytes()
+        for height, framerate in (("480", "15"), ("1080", "60"), ("0", "0"), ("2160", "30")):
+            self.assertFalse(self.probe("screen-share", height, framerate, "true", "true")["ok"])
+        self.assertEqual(before, self.path.read_bytes())
+        # Files from version 18 on must carry all four, of the right types.
+        for broken in (
+            {k: v for k, v in saved.items() if k != "screen_share"},
+            dict(saved, screen_share=dict(chosen, height=1440)),
+            dict(saved, screen_share=dict(chosen, framerate=24)),
+            dict(saved, screen_share=dict(chosen, cursor="yes")),
+            dict(saved, screen_share=dict(chosen, audio="yes")),
+            dict(saved, screen_share=dict(chosen, height="720")),
+            dict(saved, screen_share={k: v for k, v in chosen.items() if k != "cursor"}),
+            dict(saved, screen_share={k: v for k, v in chosen.items() if k != "audio"}),
+            dict(saved, screen_share=dict(chosen, microphone=True)),
+            dict(saved, screen_share=[720, 30, False, False]),
+        ):
+            with self.subTest(broken=broken.get("screen_share")):
+                self.seed(broken)
+                before = self.path.read_bytes()
+                self.assertFalse(self.probe("list")["writable"])
+                self.assertFalse(self.probe("screen-share", "1080", "15", "true", "true")["ok"])
+                self.assertEqual(before, self.path.read_bytes())
+        # The older formats keep their three: a file of version 17 with the sound is damaged.
+        self.seed(dict(as_version(saved, 17), screen_share=chosen))
+        self.assertFalse(self.probe("list")["writable"])
+
     def test_prereleases_default_off_migrate_and_reject_invalid_values(self):
         # Files before version 15 have no switch: only final versions are offered.
         self.seed(self.configuration())
         self.assertFalse(self.probe("list")["update_prereleases"])
         self.assertTrue(self.probe("update-prereleases", "true")["ok"])
         saved = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual((saved["version"], saved["update_prereleases"]), (15, True))
+        self.assertEqual((saved["version"], saved["update_prereleases"]), (18, True))
         self.assertTrue(self.probe("list")["update_prereleases"])
         # Another preference keeps it, and a version 14 file gains it turned off.
         self.assertTrue(self.probe("update-check", "false")["ok"])
         self.assertTrue(self.probe("list")["update_prereleases"])
         legacy = {k: v for k, v in saved.items() if k != "update_prereleases"}
-        self.seed(dict(legacy, version=14))
+        self.seed(as_version(legacy, 14))
         listed = self.probe("list")
         self.assertTrue(listed["writable"])
         self.assertFalse(listed["update_prereleases"])
         self.assertTrue(self.probe("update-prereleases", "false")["ok"])
         upgraded = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual((upgraded["version"], upgraded["update_prereleases"]), (15, False))
+        self.assertEqual((upgraded["version"], upgraded["update_prereleases"]), (18, False))
         # Files from version 15 on must carry the switch, as a boolean.
         for broken in (
             legacy,

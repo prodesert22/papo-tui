@@ -22,6 +22,11 @@ from r8_mock import R8Mock, AUTHOR, uuid  # noqa: E402 - path and test arguments
 from history_mock import CHANNEL  # noqa: E402 - path and test arguments are prepared above
 
 
+# The account every mock signs "josé" in to.
+JOSE = "00000000-0000-4000-8000-000000000001"
+MARIA = uuid(77)
+
+
 class Persistence(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="papo-private-session-test-")
@@ -146,6 +151,43 @@ class Persistence(unittest.TestCase):
         t.send(server.url + "\tjosé\tSynthetic!123\n")
         self.wait(t, "[" + server.name + "]")
         self.saved(t, server.url)
+        # A restart opens first the server used last, which is recorded when its first
+        # conversation shows: that may come after its tab and its saved session do.
+        self.until(t, lambda: self.used_last() == server.url)
+
+    def view_state(self):
+        return Path(self.env["XDG_STATE_HOME"]) / "papo-tui" / "view-state.json"
+
+    def used_last(self, key="url"):
+        """The address of the server whose conversation was shown last, as saved."""
+        try:
+            contexts = json.loads(self.view_state().read_text(encoding="utf-8"))["contexts"]
+        except (OSError, ValueError, KeyError):
+            return None
+        return contexts[-1].get(key) if contexts else None
+
+    def account_states(self, url):
+        """The markers of url, by the user id each one saved a session for."""
+        states = {}
+        for file in self.markers():
+            state = json.loads(file.read_text(encoding="utf-8"))
+            if state.get("url") == url:
+                states[state.get("user_id")] = state
+        return states
+
+    def add_account(self, t, server, username, user_id):
+        """Signs another account in to a server that already has a tab."""
+        row = t.screen.display[0]
+        t.click(0, row.index("+ Adicionar") + 2)
+        self.wait(t, "URL do servidor")
+        t.send(server.url + "\t" + username + "\tSynthetic!123\n")
+        self.wait(t, "[" + server.name + " (" + username + ")")
+        self.until(
+            t,
+            lambda: self.account_states(server.url).get(user_id, {}).get("restore_allowed"),
+        )
+        # As in add_server: the restart opens the account whose conversation showed last.
+        self.until(t, lambda: self.used_last("user_id") == user_id)
 
     def test_native_wallet6_restart_and_no_cookie_on_disk(self):
         self.keyring()
@@ -366,6 +408,11 @@ class Persistence(unittest.TestCase):
             t.click(0, t.screen.display[0].index("Comunidade") + 1)
             self.wait(t, "[Comunidade")
             self.wait(t, "Tempo real conectado")
+            # The notice may still be the other tab's: the message is for a client that is
+            # connected to this server, or nobody receives it. It comes after the history
+            # is shown, which the mock's answer does not have it in and would replace it with.
+            self.until(t, lambda: any(connection.connected for connection, _ in first.peers))
+            self.wait(t, "Mensagem 0003")
             message = dict(first.message(4), content="Chegou pelo tempo real")
             first.emit(dict(message, type="message"))
             self.wait(t, message["content"])
@@ -611,7 +658,7 @@ class Persistence(unittest.TestCase):
 
             def slow(method, path, body):
                 if path.endswith("/auth/whoami"):
-                    release.wait(5)
+                    second.withhold(5, release)
                 return route(method, path, body)
 
             second.api_handler = slow
@@ -671,7 +718,12 @@ class Persistence(unittest.TestCase):
             self.wait(t, "Remover servidor?")
             t.send("\x1b[C\n")
             deadline = time.monotonic() + 8
-            while "(offline)" in t.screen.display[0] and time.monotonic() < deadline:
+            # The row of tabs is erased and painted again: a read between the two
+            # finds it empty, so wait for the tab that stays, not only for the
+            # one that goes.
+            while (
+                "(offline)" in t.screen.display[0] or "[Comunidade]" not in t.screen.display[0]
+            ) and time.monotonic() < deadline:
                 t.read(0.05)
             self.assertNotIn("(offline)", t.screen.display[0])
             self.assertIn("[Comunidade]", t.screen.display[0])
@@ -730,11 +782,23 @@ class Persistence(unittest.TestCase):
             self.wait(t, "geral")
             self.wait(t, "[Trabalho")
             column = t.screen.display[0].index("Trabalho")
+
+            def remove_row():
+                return next(
+                    (y for y in range(2, 8) if "Remover servidor" in t.screen.display[y]), None
+                )
+
             # A right-click opens the tab's menu under it, titled with the server.
-            # The server in use also offers its settings, above Remover servidor.
+            # The server in use also offers its settings, above Remover servidor,
+            # and Marcar como lido between them while #geral still has news; it
+            # may already be read by then.
             self.right_click(t, 0, column)
-            self.until(t, lambda: "Remover servidor" in t.screen.display[3])
+            self.until(t, lambda: remove_row() is not None)
             self.assertIn("Configurações do servidor", t.screen.display[2])
+            if remove_row() == 4:
+                self.assertIn("Marcar como lido", t.screen.display[3])
+            else:
+                self.assertEqual(remove_row(), 3)
             self.assertIn("Trabalho", t.screen.display[1])
             self.assertNotIn("Remover servidor?", "\n".join(t.screen.display))
             t.click(10, 50)  # A click elsewhere closes it and keeps the server.
@@ -742,12 +806,13 @@ class Persistence(unittest.TestCase):
             self.assertIn("Trabalho", t.screen.display[0])
             # m on the focused tab opens the same menu from the keyboard.
             self.right_click(t, 0, column)
-            self.until(t, lambda: "Remover servidor" in t.screen.display[3])
+            self.until(t, lambda: remove_row() is not None)
             t.send("m")
             self.until(t, lambda: "Remover servidor" not in "\n".join(t.screen.display))
             t.send("m")
-            self.until(t, lambda: "Remover servidor" in t.screen.display[3])
-            t.click(3, t.screen.display[3].index("Remover servidor"))
+            self.until(t, lambda: remove_row() is not None)
+            row = remove_row()
+            t.click(row, t.screen.display[row].index("Remover servidor"))
             self.wait(t, "Remover servidor?")
             t.send("\t\n")
             self.wait(t, "[Comunidade]")
@@ -833,6 +898,143 @@ class Persistence(unittest.TestCase):
             self.assertIn("Comunidade", t.screen.display[0])
             self.assertEqual(self.login_count(first), 1)
             self.assertEqual(self.login_count(second), 1)
+            t.close()
+
+    def test_two_accounts_of_one_server_restore_as_two_tabs(self):
+        self.keyring()
+        with HistoryMock() as server:
+            server.accounts["maria"] = {"id": MARIA, "cookie": "maria-fixture"}
+            t = self.login(server)
+            self.add_account(t, server, "maria", MARIA)
+            # The second account did not take the first one's saved session.
+            states = self.account_states(server.url)
+            self.assertEqual(set(states), {JOSE, MARIA})
+            self.until(t, lambda: self.account_states(server.url)[JOSE]["restore_allowed"])
+            t.close()
+            self.assertEqual(len(self.markers()), 2)
+            self.assertTrue(
+                all(s["restore_allowed"] for s in self.account_states(server.url).values())
+            )
+            before = len(server.requests)
+            t = self.terminal()
+            # The account used last opens; the other one is a tab of its own.
+            self.wait(t, "[Comunidade (maria)]")
+            self.wait(t, "geral")
+            row = t.screen.display[0]
+            self.assertIn("Comunidade (josé)", row, "\n".join(t.screen.display))
+            # The selected tab may carry its unread mark before the closing bracket.
+            self.assertLess(row.index("Comunidade (josé)"), row.index("[Comunidade (maria)"))
+            self.assertEqual(row.count("Comunidade"), 2)
+            self.assertEqual(self.login_count(server), 2)
+            cookies = {r[2] for r in server.requests[before:] if r[1].endswith("/auth/whoami")}
+            self.assertEqual(cookies, {"Auth=user-fixture", "Auth=maria-fixture"})
+            # Each account returns to its own tab and keeps its own session.
+            t.click(0, t.screen.display[0].index("Comunidade (josé)") + 1)
+            self.wait(t, "[Comunidade (josé)")
+            self.wait(t, "geral")
+            self.assertIn("Comunidade (maria)", t.screen.display[0])
+            self.assertEqual(self.login_count(server), 2)
+            t.close()
+            self.assertNotIn("fixture", self.view_state().read_text(encoding="utf-8"))
+            for marker in self.markers():
+                self.assertNotIn("fixture", marker.read_text(encoding="utf-8"))
+
+    def test_logout_forgets_only_that_account_of_the_server(self):
+        self.keyring()
+        with HistoryMock() as server:
+            server.accounts["maria"] = {"id": MARIA, "cookie": "maria-fixture"}
+            t = self.login(server)
+            self.add_account(t, server, "maria", MARIA)
+            self.wait(t, "geral")
+            t.send("\x0c")
+            self.wait(t, "Você saiu da conta")
+            t.close()
+            states = self.account_states(server.url)
+            self.assertFalse(states[MARIA]["restore_allowed"])
+            self.assertTrue(states[JOSE]["restore_allowed"])
+            logouts = [r[2] for r in server.requests if r[1].endswith("/auth/logout")]
+            self.assertEqual(logouts, ["Auth=maria-fixture"])
+            t = self.terminal()
+            # One account left: its tab is named as a lone server again.
+            self.wait(t, "[Comunidade]")
+            self.wait(t, "geral")
+            self.assertEqual(t.screen.display[0].count("Comunidade"), 1)
+            self.assertEqual(self.login_count(server), 2)
+            t.close()
+
+    def test_two_accounts_of_an_unreachable_server_return_to_their_own_tabs(self):
+        self.keyring()
+        with HistoryMock() as server:
+            server.accounts["maria"] = {"id": MARIA, "cookie": "maria-fixture"}
+            t = self.login(server)
+            self.add_account(t, server, "maria", MARIA)
+            self.until(t, lambda: self.account_states(server.url)[JOSE]["restore_allowed"])
+            t.close()
+            server.api_handler = lambda method, path, body: (503, None)
+            before = len(server.requests)
+            t = self.terminal()
+            # Both saved sessions stay listed while the server does not answer.
+            self.wait(t, "Serviço indisponível")
+            self.wait(t, "(offline)")
+            self.assertTrue(
+                all(s["restore_allowed"] for s in self.account_states(server.url).values())
+            )
+            server.api_handler = server.route
+            # Each saved session is read again into its own tab; no password.
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and not (
+                "Comunidade (josé)" in t.screen.display[0]
+                and "[Comunidade (maria)" in t.screen.display[0]
+                and "(offline)" not in t.screen.display[0]
+            ):
+                t.read(0.05)
+            row = t.screen.display[0]
+            self.assertIn("Comunidade (josé)", row, "\n".join(t.screen.display))
+            self.assertIn("[Comunidade (maria)", row, "\n".join(t.screen.display))
+            self.assertNotIn("(offline)", row)
+            self.wait(t, "Conversar em #geral")
+            self.assertEqual(self.login_count(server), 2)
+            answered = {
+                r[2] for r in server.requests[before:] if r[1].endswith("/auth/whoami") and r[2]
+            }
+            self.assertEqual(answered, {"Auth=user-fixture", "Auth=maria-fixture"})
+            t.close()
+
+    def test_session_saved_before_accounts_restores_and_learns_its_account(self):
+        self.keyring()
+        with HistoryMock() as server:
+            server.accounts["maria"] = {"id": MARIA, "cookie": "maria-fixture"}
+            t = self.login(server)
+            self.until(t, lambda: self.used_last() == server.url)
+            t.close()
+            (marker,) = self.markers()
+            state = json.loads(marker.read_text(encoding="utf-8"))
+            self.assertEqual((state["version"], state["user_id"]), (2, JOSE))
+            # Rewrite both files as the versions that kept one session per address did.
+            del state["user_id"]
+            state["version"] = 1
+            marker.write_text(json.dumps(state), encoding="utf-8")
+            view = json.loads(self.view_state().read_text(encoding="utf-8"))
+            for context in view["contexts"]:
+                del context["user_id"]
+            view["version"] = 1
+            self.view_state().write_text(json.dumps(view), encoding="utf-8")
+            t = self.terminal()
+            self.wait(t, "[Comunidade]")
+            self.wait(t, "geral")
+            self.assertEqual(self.login_count(server), 1)
+            # The restored session tells whose it is, and both files say so.
+            self.until(
+                t,
+                lambda: self.account_states(server.url).get(JOSE, {}).get("restore_allowed"),
+            )
+            self.until(t, lambda: self.used_last("user_id") == JOSE)
+            self.assertEqual(len(self.markers()), 1)
+            # A second account now takes a slot of its own beside it.
+            self.add_account(t, server, "maria", MARIA)
+            self.assertEqual(set(self.account_states(server.url)), {JOSE, MARIA})
+            contexts = json.loads(self.view_state().read_text(encoding="utf-8"))["contexts"]
+            self.assertEqual([c.get("user_id") for c in contexts], [JOSE, MARIA])
             t.close()
 
     def test_logout_forgets_only_that_server(self):

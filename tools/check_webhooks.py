@@ -152,7 +152,7 @@ def main():
                 json={
                     "display_name": "Release App",
                     "avatar": base64.b64encode(media.MediaTerminal.animated_gif).decode(),
-                    "avatar_format": "GIF",
+                    "avatar_format": "gif",
                 },
             )
             headers = {"Authorization": "Bearer " + token}

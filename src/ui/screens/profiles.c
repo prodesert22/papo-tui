@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "ui/screens/profiles.h"
+#include "app/test_sync.h"
 #include "model/text/translation.h"
 #include "net/auth/client.h"
 #include "net/rate_limit.h"
@@ -22,8 +23,8 @@
 #include <string.h>
 #include <wctype.h>
 
-#define KEY_PASTE_START (KEY_MAX + 1)
-#define KEY_PASTE_END (KEY_MAX + 2)
+#define KEY_PASTE_START TEXT_PASTE_START
+#define KEY_PASTE_END TEXT_PASTE_END
 
 enum { TAB_AREA, LIST_AREA, SELECT, EDIT, REMOVE, LIMITS, VERIFY, AREA_COUNT };
 #define ACTION_COUNT (AREA_COUNT - SELECT)
@@ -359,7 +360,7 @@ static void draw_chooser(profile_ui *ui)
     doupdate();
 }
 
-static void draw(profile_ui *ui)
+static void draw_profiles(profile_ui *ui)
 {
     curs_set(0);
     if (!ui->window) {
@@ -430,6 +431,13 @@ static void draw(profile_ui *ui)
         caret = true;
     doupdate();
     curs_set(caret ? 1 : 0);
+}
+static void draw(profile_ui *ui)
+{
+    /* All of a frame, from its first byte to its cursor, for the test executable. */
+    test_sync_frame_begin();
+    draw_profiles(ui);
+    test_sync_frame_end();
 }
 
 static bool open_dialog(profile_ui *ui, int kind)

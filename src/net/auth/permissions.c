@@ -15,6 +15,11 @@ void auth_permissions_refresh(auth_client *client)
     if (auth_has_session(client))
         client->recheck_at = 0;
 }
+void auth_permissions_refresh_channels(auth_client *client)
+{
+    if (client)
+        client->permission_wanted |= 4U;
+}
 const char *auth_permissions_notice(const auth_client *client)
 {
     return client->permission_failed

@@ -15,6 +15,7 @@ typedef enum {
     FIELD_HEADING, /* Section title. */
     FIELD_TEXT,
     FIELD_SECRET,
+    FIELD_AREA, /* Text of several rows: Shift+Enter or Ctrl+N starts a new line. */
     FIELD_CHECK,
     FIELD_CHOICE, /* ←/→ cycles the value. */
     FIELD_BUTTON,
@@ -30,6 +31,11 @@ typedef struct {
     int *first;
     size_t max;
     bool checked, destructive;
+    /* A typed field where ":" offers the emoji suggestions of the message box. */
+    bool emoji;
+    /* A save button with changes it has not sent yet: drawn in the accent
+     * color and marked, so the state does not depend on color alone. */
+    bool pending;
     /* A button drawn right of the previous button, on its row. */
     bool same_row;
     unsigned rgb;
@@ -54,6 +60,11 @@ typedef struct {
     void (*activate)(server_settings *s, const admin_field *field, int direction);
     /* Enter in a text field. */
     void (*submit)(server_settings *s);
+    /* submit saves the form: the save shortcut calls it and the footer says so. */
+    bool saves;
+    /* The server confirmed what submit sent. True when the form had more to
+     * send and this sent it: the draft then stays until that is confirmed too. */
+    bool (*sent)(server_settings *s);
     /* A row was chosen in the list (Enter or click). */
     void (*choose)(server_settings *s, const admin_row *row);
 } admin_tab_ops;
