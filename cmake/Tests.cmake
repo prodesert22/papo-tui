@@ -676,7 +676,25 @@ if(BUILD_TESTING)
     papo_add_test(NAME websocket-partial-output COMMAND ws-output-test LABELS realtime)
     find_program(DBUS_RUN_SESSION NAMES dbus-run-session)
     find_program(GDBUS_CLI NAMES gdbus)
-    # The fake keyring is a Secret Service on a private D-Bus; the Keychain is not tested this way.
+    # The login keychain of the Mac that runs the tests, with synthetic credentials removed after.
+    if(APPLE
+       AND PAPO_DESKTOP_SESSIONS
+       AND GIO_FOUND)
+        add_executable(macos-keychain-test tests/unit/test_macos_keychain.c)
+        target_link_libraries(macos-keychain-test PRIVATE papo_sessions "-framework Security"
+                                                          "-framework CoreFoundation")
+        target_compile_options(macos-keychain-test PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic
+                                                           -Werror)
+        papo_add_test(
+            NAME
+            macos-keychain
+            COMMAND
+            macos-keychain-test
+            LABELS
+            auth
+            platform)
+    endif()
+    # The fake keyring is a Secret Service on a private D-Bus; the Keychain is tested above.
     if(PAPO_DESKTOP_SESSIONS
        AND GIO_FOUND
        AND NOT APPLE

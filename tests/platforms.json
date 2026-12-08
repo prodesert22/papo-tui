@@ -24,7 +24,7 @@
   },
   "tests/integration/test_persistent_sessions.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately",
-    "macos": "Needs a D-Bus session bus and the freedesktop services, which macOS does not have; the Keychain backend is a later delivery"
+    "macos": "Drives a fake Secret Service on a private D-Bus, which macOS does not have; macos-keychain tests the login keychain instead"
   },
   "tests/integration/test_profiles.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"

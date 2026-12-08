@@ -20,8 +20,11 @@
 #ifdef HAVE_LIBSECRET
 #include <libsecret/secret.h>
 #endif
+#ifdef HAVE_KEYCHAIN
+#include <Security/Security.h>
+#endif
 
-enum { PROVIDER_NONE, PROVIDER_SECRET, PROVIDER_WALLET6, PROVIDER_WALLET5 };
+enum { PROVIDER_NONE, PROVIDER_SECRET, PROVIDER_WALLET6, PROVIDER_WALLET5, PROVIDER_KEYCHAIN };
 enum { OP_NONE, OP_LOOKUP, OP_SAVE, OP_DELETE };
 typedef struct {
     char url[2049];
@@ -183,7 +186,7 @@ static bool read_state(session_slot *s)
               json_is_string(url) && json_string_length(url) < sizeof(s->state.url) &&
               strlen(json_string_value(url)) == json_string_length(url) &&
               json_is_integer(provider) && json_integer_value(provider) >= 0 &&
-              json_integer_value(provider) <= PROVIDER_WALLET5 && json_is_boolean(allowed) &&
+              json_integer_value(provider) <= PROVIDER_KEYCHAIN && json_is_boolean(allowed) &&
               json_is_integer(revision) && json_integer_value(revision) >= 0;
     if (ok) {
         const char *value = json_string_value(url);
@@ -356,6 +359,7 @@ static void secret_done(GObject *source, GAsyncResult *result, gpointer data)
     release(s);
 }
 #endif
+#ifndef HAVE_KEYCHAIN
 static const char *wallet_name(session_slot *s)
 {
     return s->provider == PROVIDER_WALLET6 ? "org.kde.kwalletd6" : "org.kde.kwalletd5";
@@ -392,6 +396,158 @@ static void wallet_done(GObject *source, GAsyncResult *result, gpointer data)
     g_clear_error(&error);
     release(s);
 }
+#endif
+#ifdef HAVE_KEYCHAIN
+/* The login keychain keeps one generic password for each slot: the service
+ * names the application and the account is the slot's key, as the Secret
+ * Service's attributes do. Its calls wait for the keychain, and for the
+ * person when macOS asks whether a new build may read the item, so they run
+ * on a thread. */
+typedef struct {
+    session_slot *slot;
+    int operation;
+    char key[80];
+    char label[2100];
+    char *value; /* OP_SAVE: a copy of the snapshot written; OP_LOOKUP: what was read. */
+} keychain_job;
+static CFMutableDictionaryRef keychain_query(const char *key)
+{
+    CFMutableDictionaryRef query = CFDictionaryCreateMutable(
+        NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFStringRef account = CFStringCreateWithCString(NULL, key, kCFStringEncodingUTF8);
+    if (query && account) {
+        CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+        CFDictionarySetValue(query, kSecAttrService, CFSTR("Papo TUI"));
+        CFDictionarySetValue(query, kSecAttrAccount, account);
+    } else if (query) {
+        CFRelease(query);
+        query = NULL;
+    }
+    if (account)
+        CFRelease(account);
+    return query;
+}
+static OSStatus keychain_lookup(CFMutableDictionaryRef query, char **value)
+{
+    CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
+    CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);
+    CFTypeRef result = NULL;
+    OSStatus status = SecItemCopyMatching(query, &result);
+    if (status == errSecItemNotFound)
+        status = errSecSuccess; /* Nothing saved: the lookup finds no session. */
+    else if (status == errSecSuccess) {
+        CFIndex length = result && CFGetTypeID(result) == CFDataGetTypeID()
+                             ? CFDataGetLength((CFDataRef)result)
+                             : -1;
+        const UInt8 *bytes = length > 0 ? CFDataGetBytePtr((CFDataRef)result) : NULL;
+        if (length < 0 || length > 16384 || (length && !bytes) ||
+            (length && memchr(bytes, 0, (size_t)length)))
+            status = errSecDecode;
+        else if (length) {
+            *value = malloc((size_t)length + 1);
+            if (*value) {
+                memcpy(*value, bytes, (size_t)length);
+                (*value)[length] = 0;
+            } else
+                status = errSecAllocate;
+        }
+    }
+    if (result)
+        CFRelease(result);
+    return status;
+}
+static OSStatus keychain_save(CFMutableDictionaryRef query, const char *value, const char *label)
+{
+    /* The keychain reads the snapshot in place, so it is wiped with the job. */
+    CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, (const UInt8 *)value, (CFIndex)strlen(value),
+                                                 kCFAllocatorNull);
+    CFStringRef name = CFStringCreateWithCString(NULL, label, kCFStringEncodingUTF8);
+    CFMutableDictionaryRef update = CFDictionaryCreateMutable(
+        NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    OSStatus status = errSecAllocate;
+    if (data && name && update) {
+        CFDictionarySetValue(update, kSecValueData, data);
+        CFDictionarySetValue(update, kSecAttrLabel, name);
+        status = SecItemUpdate(query, update);
+        if (status == errSecItemNotFound) {
+            CFDictionarySetValue(query, kSecValueData, data);
+            CFDictionarySetValue(query, kSecAttrLabel, name);
+            status = SecItemAdd(query, NULL);
+        }
+    }
+    if (update)
+        CFRelease(update);
+    if (name)
+        CFRelease(name);
+    if (data)
+        CFRelease(data);
+    return status;
+}
+static void keychain_worker(GTask *task, gpointer source, gpointer data, GCancellable *cancel)
+{
+    (void)source;
+    (void)cancel;
+    keychain_job *job = data;
+    CFMutableDictionaryRef query = keychain_query(job->key);
+    OSStatus status = errSecAllocate;
+    if (query && job->operation == OP_LOOKUP)
+        status = keychain_lookup(query, &job->value);
+    else if (query && job->operation == OP_SAVE)
+        status = keychain_save(query, job->value, job->label);
+    else if (query) {
+        status = SecItemDelete(query);
+        if (status == errSecItemNotFound)
+            status = errSecSuccess;
+    }
+    if (query)
+        CFRelease(query);
+    g_task_return_boolean(task, status == errSecSuccess);
+}
+static void keychain_job_free(gpointer data)
+{
+    keychain_job *job = data;
+    auth_session_free(&job->value);
+    free(job);
+}
+static void keychain_done(GObject *source, GAsyncResult *result, gpointer data)
+{
+    (void)source;
+    (void)data;
+    keychain_job *job = g_task_get_task_data(G_TASK(result));
+    session_slot *s = job->slot;
+    bool ok = g_task_propagate_boolean(G_TASK(result), NULL);
+    char *value = NULL;
+    if (ok && job->operation == OP_LOOKUP) {
+        value = job->value;
+        job->value = NULL;
+    }
+    operation_done(s, ok, value);
+    release(s);
+}
+static void keychain_start(session_slot *s)
+{
+    keychain_job *job = calloc(1, sizeof(*job));
+    if (job && s->operation == OP_SAVE)
+        job->value = strdup(s->pending);
+    if (!job || (s->operation == OP_SAVE && !job->value)) {
+        if (job)
+            free(job);
+        s->operation = OP_NONE;
+        s->operation_busy = false;
+        unavailable(s);
+        auth_session_free(&s->pending);
+        return;
+    }
+    job->slot = retain(s);
+    job->operation = s->operation;
+    snprintf(job->key, sizeof(job->key), "%s", s->key);
+    snprintf(job->label, sizeof(job->label), "Papo TUI — %s", s->state.url);
+    GTask *task = g_task_new(NULL, s->cancel, keychain_done, NULL);
+    g_task_set_task_data(task, job, keychain_job_free);
+    g_task_run_in_thread(task, keychain_worker);
+    g_object_unref(task);
+}
+#endif
 static void start_operation(session_slot *s)
 {
     if (!s->available || s->operation_busy || s->dying)
@@ -410,6 +566,9 @@ static void start_operation(session_slot *s)
     s->operation_busy = true;
     s->operation_revision = s->state.revision;
     g_main_context_push_thread_default(s->context);
+#ifdef HAVE_KEYCHAIN
+    keychain_start(s);
+#else
 #ifdef HAVE_LIBSECRET
     if (s->provider == PROVIDER_SECRET) {
         if (s->operation == OP_LOOKUP)
@@ -450,6 +609,7 @@ static void start_operation(session_slot *s)
                                args, type, G_DBUS_CALL_FLAGS_NONE, 15000, s->cancel, wallet_done,
                                retain(s));
     }
+#endif
     if (s->operation == OP_SAVE) {
         auth_session_free(&s->saved);
         s->saved = s->pending;
@@ -457,6 +617,7 @@ static void start_operation(session_slot *s)
     }
     g_main_context_pop_thread_default(s->context);
 }
+#ifndef HAVE_KEYCHAIN
 static void wallet_folder_done(GObject *source, GAsyncResult *result, gpointer data)
 {
     session_slot *s = data;
@@ -665,6 +826,7 @@ static void bus_done(GObject *source, GAsyncResult *result, gpointer data)
     g_clear_error(&error);
     release(s);
 }
+#endif
 #else
 static void schedule_state(session_slot *s)
 {
@@ -798,9 +960,16 @@ session_slot *session_slot_create(const profile_config *configuration, unsigned 
     g_hash_table_insert(s->attributes, g_strdup("application"), g_strdup("papo-tui"));
     g_hash_table_insert(s->attributes, g_strdup("scope"), g_strdup(s->key));
 #endif
+#ifdef HAVE_KEYCHAIN
+    /* macOS has no session bus: the keychain is always there. */
+    s->provider = PROVIDER_KEYCHAIN;
+    s->available = true;
+    start_operation(s);
+#else
     g_main_context_push_thread_default(s->context);
     g_bus_get(G_BUS_TYPE_SESSION, s->cancel, bus_done, retain(s));
     g_main_context_pop_thread_default(s->context);
+#endif
 #else
     s->restore = false;
     notice(s, _("Este build não oferece chaveiro. A sessão fica apenas nesta execução."));

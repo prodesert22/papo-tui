@@ -142,6 +142,12 @@ if(PAPO_DESKTOP_SESSIONS
         target_compile_definitions(papo_sessions PRIVATE HAVE_LIBSECRET)
         target_link_libraries(papo_sessions PRIVATE PkgConfig::SECRET)
     endif()
+    if(APPLE)
+        # macOS keeps the session credentials in the login keychain.
+        target_compile_definitions(papo_sessions PRIVATE HAVE_KEYCHAIN)
+        target_link_libraries(papo_sessions PRIVATE "-framework Security"
+                                                    "-framework CoreFoundation")
+    endif()
 endif()
 add_library(papo_desktop src/platform/${PAPO_PLATFORM}/notifications.c)
 target_link_libraries(papo_desktop PUBLIC papo_auth)

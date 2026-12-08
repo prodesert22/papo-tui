@@ -42,7 +42,10 @@
 - **Session is not remembered:** unlock the system credential store. Without an
   available store, you must sign in at the next start; cookies are not saved as
   plain text. A second window of the application does not restore or save
-  sessions while the first one is open.
+  sessions while the first one is open. On macOS sessions are kept in the login
+  keychain, as **Papo TUI** items in Keychain Access. After an update, macOS may
+  ask whether papo-tui may use its confidential information in the keychain:
+  choose **Always Allow**, or the session is asked for again at each start.
 
 ## Terminal and keyboard
 

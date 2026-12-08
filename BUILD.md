@@ -272,9 +272,13 @@ over SSH copying uses OSC 52 instead. Attaching (**Ctrl+O**/**📎**) and saving
 attachment open the Finder's dialogs, and the terminal's own picker over SSH.
 Desktop notifications go to Notification Center through `osascript`, listed
 there as Script Editor, unless the terminal shows them itself (kitty); clicking
-one does not bring the conversation forward yet. These Linux desktop integrations
-have no macOS version yet: voice calls and saved sessions, which need a secure
-store and do not use the macOS Keychain yet.
+one does not bring the conversation forward yet. Saved sessions go to the login
+keychain, one generic password named **Papo TUI** for each account, beside a
+marker in `~/.local/state/papo-tui`. Voice calls use Core Audio through GStreamer's
+`osxaudio`, and sharing the screen captures a display with `applemedia`'s
+`avfvideosrc`; the terminal application needs the Microphone and Screen Recording
+permissions for them. The voice prefix builds GStreamer's OpenGL library with
+Cocoa for `applemedia` and enables it in place of VA-API.
 
 Install the Xcode Command Line Tools (`xcode-select --install`) and
 [Homebrew](https://brew.sh/). [dist/Brewfile](dist/Brewfile) lists the host
