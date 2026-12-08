@@ -1197,11 +1197,13 @@ void session_slot_destroy(session_slot *s)
         }
         s->dying = true;
         g_cancellable_cancel(s->cancel);
+#ifndef HAVE_KEYCHAIN
         if (s->bus && s->wallet_handle >= 0)
             g_dbus_connection_call(
                 s->bus, wallet_name(s), wallet_path(s), "org.kde.KWallet", "close",
                 g_variant_new("(ibs)", s->wallet_handle, FALSE, "papo-tui"), G_VARIANT_TYPE("(i)"),
                 G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, NULL, NULL, NULL);
+#endif
         if (s->bus && s->wallet_signal) {
             g_dbus_connection_signal_unsubscribe(s->bus, s->wallet_signal);
             s->wallet_signal = 0;

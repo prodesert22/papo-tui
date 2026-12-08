@@ -98,11 +98,11 @@ int main(void)
     g_setenv("XDG_CONFIG_HOME", root, TRUE);
     g_setenv("XDG_STATE_HOME", state, TRUE);
     profile_config *config = profiles_create();
-    assert(config && config->writable && config->directory_path);
-    /* The slot is named after the configuration folder as the kernel names it:
-     * /var is /private/var on macOS. */
+    assert(config && config->writable && config->directory >= 0);
+    /* The slot is named after the configuration folder as the kernel names it,
+     * as session_slot.c asks: /var is /private/var on macOS. */
     char resolved[PATH_MAX];
-    assert(realpath(config->directory_path, resolved));
+    assert(fcntl(config->directory, F_GETPATH, resolved) != -1);
     char *scope = g_compute_checksum_for_string(G_CHECKSUM_SHA256, resolved, -1);
     char snapshot[] = "synthetic-keychain-fixture";
     store_credential(scope, snapshot);
