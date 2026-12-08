@@ -600,13 +600,21 @@ class MediaTerminal(support.MediaTerminal):
                                 1,
                                 "Mention number must be centered inside the badge",
                             )
-                        before = len(badges())
+
+                        def tab_placements():
+                            return sum(
+                                position[0] == 0 for position in t.stream.placement_positions
+                            )
+
+                        # The badge drawn for the focused tabs is sent once; the terminal keeps
+                        # its pixels, so focusing the tabs again places it without sending them.
+                        before = tab_placements()
                         t.click(0, t.screen.display[0].index("Comunidade") + 1)
                         self.wait(t, "Foco: Servidores")
                         deadline = time.monotonic() + 8
-                        while len(badges()) <= before and time.monotonic() < deadline:
+                        while tab_placements() <= before and time.monotonic() < deadline:
                             t.read(0.03)
-                        self.assertGreater(len(badges()), before)
+                        self.assertGreater(tab_placements(), before)
                         server_occurrences = {
                             int(p[b"p"])
                             for p, position in zip(
@@ -973,8 +981,22 @@ class MediaTerminal(support.MediaTerminal):
                         if title == "Filtros da busca":
                             t.send("\x1b")
                             self.wait(t, "Buscar mensagens no servidor")
+                        placed = len(t.stream.placements)
                         t.send("\x1b")
-                        self.wait_raster(t, lambda w, h: w > 600 and h > 300)
+                        if protocol == "kitty":
+                            # The terminal kept the picture's pixels: it is placed again whole.
+                            wait_for_screen(
+                                t,
+                                lambda: any(
+                                    int(p[b"w"]) > 600
+                                    and int(p[b"h"]) > 300
+                                    and int(p[b"i"]) in t.stream.live_ids
+                                    for p in t.stream.placements[placed:]
+                                ),
+                                "The picture was not placed whole again",
+                            )
+                        else:
+                            self.wait_raster(t, lambda w, h: w > 600 and h > 300)
                         self.assertEqual(sum("/attachments/" in r[1] for r in server.requests), 1)
                     finally:
                         self.assertTrue(t.close())
@@ -2090,13 +2112,21 @@ class MediaTerminal(support.MediaTerminal):
                 t.read(0.2)
                 t.send("\x1b[5~")
                 # PageUp moves a whole history viewport; four rows back leave
-                # the top of the image cropped at the bottom edge.
+                # the top of the image cropped at the bottom edge. The terminal
+                # kept its pixels, so it is only placed again.
                 for _ in range(4):
                     t.send("\x1bOB")
                     t.read(0.08)
-                self.wait_frames(t, 2)
+                wait_for_screen(
+                    t,
+                    lambda: (
+                        t.stream.live_ids and any(int(p[b"h"]) < 96 for p in t.stream.placements)
+                    ),
+                    "The picture was not placed cropped",
+                )
                 t.read(0.15)
                 frames = len(t.stream.frames)
+                self.assertEqual(frames, 1)
                 image_id = t.stream.placements[-1][b"i"]
                 deletes = len(t.stream.deleted_ids)
                 initial = len(t.stream.placements)
@@ -2109,6 +2139,37 @@ class MediaTerminal(support.MediaTerminal):
                 self.assertEqual({p[b"i"] for p in t.stream.placements[initial:]}, {image_id})
                 self.assertEqual(len({p[b"p"] for p in t.stream.placements}), 1)
                 self.assertTrue(any(int(p[b"h"]) < 96 for p in t.stream.placements))
+                self.assertEqual(sum("/attachments/" in r[1] for r in server.requests), 1)
+            finally:
+                self.assertTrue(t.close())
+
+    def test_kitty_image_scrolled_away_and_back_keeps_its_pixels_in_the_terminal(self):
+        # A trackpad gesture crosses pictures again and again: one that leaves the view loses
+        # only its placement, and coming back places it without sending its pixels again.
+        with self.serve(self.tall_image, "image/png") as server:
+            server.messages[0]["content"] = "\n".join("Line %d" % n for n in range(60))
+            t = self.open(server, protocol="kitty")
+            try:
+                self.wait_frames(t)
+                t.read(0.2)
+                frames = len(t.stream.frames)
+                image_id = t.stream.placements[-1][b"i"]
+                for _ in range(3):
+                    t.send("\x1b[5~")
+                wait_for_screen(
+                    t, lambda: not t.stream.live_ids, "The picture stayed placed out of view"
+                )
+                self.assertIn(int(image_id), t.stream.deleted_ids)
+                placements = len(t.stream.placements)
+                for _ in range(3):
+                    t.send("\x1b[6~")
+                wait_for_screen(
+                    t,
+                    lambda: len(t.stream.placements) > placements,
+                    "The picture was not placed again",
+                )
+                self.assertEqual(t.stream.placements[-1][b"i"], image_id)
+                self.assertEqual(len(t.stream.frames), frames)
                 self.assertEqual(sum("/attachments/" in r[1] for r in server.requests), 1)
             finally:
                 self.assertTrue(t.close())
@@ -2187,11 +2248,19 @@ class MediaTerminal(support.MediaTerminal):
                 self.wait(t, "Visualizador de mídia")
                 self.wait(t, "Trocar a imagem")
                 self.assertNotIn("Pausar ou continuar", "\n".join(t.screen.display))
+                placed = len(t.stream.placements)
                 t.send("\x1b")
                 self.wait(t, "[Info]")
-                self.wait_frames(t, frames + 1)
-                self.assertEqual(t.stream.placements[-1][b"i"], image_id)
-                frames = len(t.stream.frames)
+                # The terminal kept the image's pixels: it is only placed again.
+                wait_for_screen(
+                    t,
+                    lambda: (
+                        len(t.stream.placements) > placed
+                        and t.stream.placements[-1][b"i"] == image_id
+                    ),
+                    "The image was not placed again",
+                )
+                self.assertEqual(len(t.stream.frames), frames)
                 t.click(4, 33)
                 self.wait(t, "Propriedades")
                 t.read(0.15)
@@ -2203,20 +2272,23 @@ class MediaTerminal(support.MediaTerminal):
                 self.assertIn("image/png", "\n".join(t.screen.display))
                 self.assertIn(str(len(self.images["png"])) + " bytes", "\n".join(t.screen.display))
                 frames = len(t.stream.frames)
+                placed = len(t.stream.placements)
                 t.click(4, 33)
                 t.read(0.1)
-                self.wait_frames(t, frames + 1)
                 wait_for_screen(
                     t,
-                    lambda: "Propriedades" not in "\n".join(t.screen.display),
+                    lambda: (
+                        "Propriedades" not in "\n".join(t.screen.display)
+                        and len(t.stream.placements) > placed
+                        and t.stream.placements[-1][b"i"] == image_id
+                    ),
                     "Image properties did not close",
                 )
                 self.assertNotIn("Propriedades", "\n".join(t.screen.display))
                 self.assertEqual(t.stream.placement_positions[-1], (6, 38))
-                self.assertEqual(t.stream.placements[-1][b"i"], image_id)
-                # Kitty deleted the inactive placement, so it needs another
-                # upload of the same cached variant when its pane returns.
-                self.assertEqual(len(t.stream.frames), frames + 1)
+                # The terminal kept the larger variant's pixels while the
+                # properties showed the smaller one: it is only placed again.
+                self.assertEqual(len(t.stream.frames), frames)
                 t.click(8, 4)
                 wait_for_screen(
                     t,

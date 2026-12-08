@@ -143,6 +143,96 @@ typedef struct {
 static displayed_image *displayed, *desired;
 static size_t displayed_capacity, desired_capacity;
 static size_t displayed_count, desired_count;
+/* Kitty keeps an image's pixels until they are deleted. A picture that scrolls
+ * out of view keeps its pixels in the terminal, and scrolling back places it
+ * again without sending them: a trackpad gesture over pictures otherwise sent
+ * each one again every time it came back, megabytes a second for the terminal
+ * to decode. The pixels kept stay within KITTY_KEPT_BYTES, well inside the
+ * terminals' own quota; past it, those unseen for longest are deleted. */
+#define KITTY_KEPT_BYTES ((size_t)128 << 20)
+typedef struct {
+    uint32_t id;
+    uint64_t revision, used;
+    int width, height;
+    size_t length, bytes;
+} kept_image;
+static kept_image *kept;
+static size_t kept_count, kept_capacity, kept_bytes;
+static uint64_t kept_clock;
+static kept_image *kept_find(uint32_t id)
+{
+    for (size_t i = 0; i < kept_count; ++i)
+        if (kept[i].id == id)
+            return &kept[i];
+    return NULL;
+}
+/* The terminal holds these very pixels: the same image, revision and size. */
+static bool kept_holds(const graphics_image *image, uint64_t revision)
+{
+    const kept_image *k = kept_find(image->id);
+    return k && k->revision == revision && k->width == image->width && k->height == image->height &&
+           k->length == image->length;
+}
+static void kept_remember(const graphics_image *image, uint64_t revision)
+{
+    kept_image *k = kept_find(image->id);
+    if (!k) {
+        if (kept_count == kept_capacity) {
+            size_t capacity = kept_capacity ? kept_capacity * 2 : 64;
+            kept_image *grown = realloc(kept, capacity * sizeof(*grown));
+            if (!grown)
+                return; /* Not remembered: deleted when it leaves, as before. */
+            kept = grown;
+            kept_capacity = capacity;
+        }
+        k = &kept[kept_count++];
+        k->bytes = 0;
+    }
+    kept_bytes -= k->bytes;
+    *k = (kept_image){.id = image->id,
+                      .revision = revision,
+                      .used = ++kept_clock,
+                      .width = image->width,
+                      .height = image->height,
+                      .length = image->length,
+                      /* The terminal decodes them to four bytes a pixel. */
+                      .bytes = (size_t)MAX(image->width, 1) * (size_t)MAX(image->height, 1) * 4};
+    kept_bytes += k->bytes;
+}
+static void kept_delete(size_t index)
+{
+    fprintf(stdout, "\033_Ga=d,d=I,i=%u,q=2\033\\", kept[index].id);
+    kept_bytes -= kept[index].bytes;
+    kept[index] = kept[--kept_count];
+}
+static bool kept_shown(uint32_t id)
+{
+    for (size_t i = 0; i < desired_count; ++i)
+        if (desired[i].protocol == GRAPHICS_KITTY && desired[i].id == id)
+            return true;
+    return false;
+}
+/* Deletes the pixels unseen for longest until the rest fit; never those of
+ * the frame being drawn. */
+static void kept_trim(void)
+{
+    while (kept_bytes > KITTY_KEPT_BYTES) {
+        size_t oldest = kept_count;
+        for (size_t i = 0; i < kept_count; ++i)
+            if (!kept_shown(kept[i].id) &&
+                (oldest == kept_count || kept[i].used < kept[oldest].used))
+                oldest = i;
+        if (oldest == kept_count)
+            return;
+        kept_delete(oldest);
+    }
+}
+static void kept_clear(void)
+{
+    while (kept_count)
+        kept_delete(kept_count - 1);
+    kept_bytes = 0;
+}
 static WINDOW *physical_snapshot;
 static bool synchronized;
 
@@ -451,6 +541,11 @@ void graphics_frame_invalidate(void)
 {
     for (size_t i = 0; i < displayed_count; ++i)
         displayed[i].revision = 0;
+    /* Everything on screen is sent again; the pixels kept for later go too. */
+    if (kept_count) {
+        kept_clear();
+        fflush(stdout);
+    }
 }
 void graphics_frame_occlude(int y, int x, int rows, int columns)
 {
@@ -643,10 +738,12 @@ void graphics_frame_prepare(void)
             bool retained = false;
             for (size_t j = 0; j < desired_count; ++j)
                 retained |= desired[j].id == old->id;
-            if (!retained)
+            /* Pixels the terminal keeps for scrolling back stay; others go. */
+            if (!retained && !kept_find(old->id))
                 fprintf(stdout, "\033_Ga=d,d=I,i=%u,q=2\033\\", old->id);
         }
     }
+    kept_trim();
     if (pixels)
         fputs("\0338", stdout);
     fflush(stdout);
@@ -772,13 +869,17 @@ void graphics_frame_flush(void)
             continue;
         fprintf(stdout, "\033[%d;%dH", next->y + 1, next->x + 1);
         if (next->protocol == GRAPHICS_KITTY) {
-            bool uploaded = false;
+            bool uploaded = kept_holds(next->image, next->revision);
             for (size_t j = 0; j < displayed_count; ++j)
                 uploaded |= displayed[j].id == next->id && displayed[j].revision == next->revision;
             for (size_t j = 0; j < i; ++j)
                 uploaded |= desired[j].id == next->id && desired[j].revision == next->revision;
             if (!uploaded && !write_pixels(next->image))
                 goto write_failed;
+            if (!uploaded)
+                kept_remember(next->image, next->revision);
+            else if (kept_find(next->id))
+                kept_find(next->id)->used = ++kept_clock;
             /* Reusing the placement ID moves/crops the existing image atomically. */
             fprintf(stdout, "\033_Ga=p,i=%u,p=%u,q=2,C=1,x=0,y=%d,w=%d,h=%d,c=%d,r=%d\033\\",
                     next->id, next->placement_id, next->top, next->image->width,
@@ -827,16 +928,22 @@ void graphics_images_clear(void)
         physical_snapshot = NULL;
     }
     desired_count = 0;
-    if (!displayed_count)
+    if (!displayed_count) {
+        if (kept_count) {
+            kept_clear();
+            fflush(stdout);
+        }
         return;
+    }
     bool pixels = has_pixel_images(displayed, displayed_count);
     if (pixels)
         fputs("\0337", stdout);
     for (size_t i = 0; i < displayed_count; ++i) {
         erase_image(&displayed[i]);
-        if (displayed[i].protocol == GRAPHICS_KITTY)
+        if (displayed[i].protocol == GRAPHICS_KITTY && !kept_find(displayed[i].id))
             fprintf(stdout, "\033_Ga=d,d=I,i=%u,q=2\033\\", displayed[i].id);
     }
+    kept_clear();
     displayed_count = 0;
     if (pixels)
         fputs("\0338", stdout);
