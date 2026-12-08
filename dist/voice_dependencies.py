@@ -118,7 +118,7 @@ def meson_options(name, *, windows=False, macos=False):
         + (
             ["-Dwasapi2=enabled", "-Dwinscreencap=enabled"]
             if windows
-            else ["-Dapplemedia=enabled"]
+            else ["-Dapplemedia=enabled", "-Dgl=enabled"]
             if macos
             else ["-Dva=enabled"]
         ),

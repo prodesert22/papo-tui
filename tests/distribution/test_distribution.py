@@ -360,6 +360,8 @@ class DistributionTests(unittest.TestCase):
             # applemedia captures the displays and needs GStreamer's OpenGL library.
             ("gst-plugins-base", "-Dgl_winsys=cocoa", "-Dalsa=enabled"),
             ("gst-plugins-bad", "-Dapplemedia=enabled", "-Dva=enabled"),
+            # Its own GL option finds GStreamer's OpenGL library for applemedia.
+            ("gst-plugins-bad", "-Dgl=enabled", "-Dva=enabled"),
         ):
             setup = next(
                 args
