@@ -20,6 +20,8 @@ voice_share_kind share_dialog_kind(screen_capture_system system)
         return VOICE_SHARE_PORTAL;
     case SCREEN_CAPTURE_WINDOWS:
         return VOICE_SHARE_WINDOWS;
+    case SCREEN_CAPTURE_MACOS:
+        return VOICE_SHARE_MACOS;
     default:
         return VOICE_SHARE_TEST;
     }

@@ -152,7 +152,7 @@ the button's mark as **▣**.
 
 | In the dialog | Action |
 | --- | --- |
-| ↑ / ↓, Home / End, the wheel or a click | On X11 and Windows, choose what to share under **O que compartilhar:** (What to share): **Todas as telas** (All screens) or one monitor, with its size; **(principal)** marks the primary monitor, chosen at first. A single monitor shows as **Tela inteira** (Entire screen). Windows lists each monitor, without **Todas as telas** |
+| ↑ / ↓, Home / End, the wheel or a click | On X11, Windows and macOS, choose what to share under **O que compartilhar:** (What to share): **Todas as telas** (All screens) or one monitor, with its size; **(principal)** marks the primary monitor, chosen at first. A single monitor shows as **Tela inteira** (Entire screen). Windows and macOS list each monitor, without **Todas as telas**; on macOS the primary one is the display with the menu bar |
 | Tab / Shift+Tab, or ↓ past the list | Move between the list, **Qualidade:** (Quality), **Quadros por segundo:** (Frames per second), **Mostrar o cursor** (Show the pointer), **Compartilhar o áudio do computador** (Share the computer's audio), when it is offered, and the buttons |
 | ← / → or a click | Choose **720p** or **1080p**, and **5**, **15** or **30** frames per second |
 | Space or a click on **Mostrar o cursor** | Include the mouse pointer in what you share, or leave it out |
@@ -185,8 +185,12 @@ A share also ends by itself, with a notice saying why, when the capture stops
 working, when the server refuses or ends it, or when the server does not
 confirm it within 15 seconds.
 
-Sharing needs a Linux desktop or Windows. On Windows a monitor is always
-shared whole. On X11 it needs the libX11 and libXrandr
+Sharing needs a Linux desktop, Windows or macOS. On Windows and macOS a monitor
+is always shared whole. On macOS, the first share asks to allow **Screen
+Recording** for your terminal application (Terminal, iTerm2, Ghostty, kitty or
+WezTerm): allow it in System Settings → Privacy & Security → Screen & System
+Audio Recording, then quit and reopen the terminal. Without it, others see only
+the desktop background instead of your windows. On X11 it needs the libX11 and libXrandr
 libraries. On Wayland it needs a desktop portal that offers screen sharing
 (xdg-desktop-portal with the GNOME, KDE or wlroots backend) and GStreamer's
 PipeWire plugin installed on the system: `gst-plugin-pipewire` on Arch,
@@ -204,8 +208,8 @@ back. Uncheck the box to share only the picture. The choice is saved on this
 device with the others, and the next share starts from it.
 
 The option is offered on Linux systems whose sound server is PipeWire. On any
-other system, such as Windows or a Linux desktop with another sound server, the
-box is absent from the dialog and only the picture is shared.
+other system, such as Windows, macOS or a Linux desktop with another sound
+server, the box is absent from the dialog and only the picture is shared.
 
 ## Audio settings
 
@@ -257,7 +261,10 @@ application has focus.
 ## If a call does not connect
 
 If negotiation fails, check audio permissions, device availability and your
-server's STUN/TURN configuration. **Fluxos desta instância** is an advanced
+server's STUN/TURN configuration. On macOS, the microphone belongs to your
+terminal application: the first call asks to allow it, and System Settings →
+Privacy & Security → Microphone lists the terminal with its switch. Others
+hear silence while it is off. **Fluxos desta instância** is an advanced
 setting: ask the administrator how many audio streams the server allows in a
 call (8 by default). It applies when next joining that server, and the server
 does not tell the application this number on its own. For a source build, see [BUILD.md](../../BUILD.md) for required

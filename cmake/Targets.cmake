@@ -5,6 +5,15 @@ else()
     # where the systems differ.
     set(PAPO_PLATFORM linux)
 endif()
+# Sharing the screen lists what the system can capture: X11 and the desktop portal on Linux, the
+# monitors on Windows, the displays of [NSScreen screens] on macOS.
+if(APPLE)
+    set(PAPO_SCREEN_CAPTURE_SOURCE src/platform/macos/screen_capture.m)
+    set(PAPO_SCREEN_CAPTURE_LIBRARIES "-framework AppKit")
+else()
+    set(PAPO_SCREEN_CAPTURE_SOURCE src/platform/${PAPO_PLATFORM}/screen_capture.c)
+    set(PAPO_SCREEN_CAPTURE_LIBRARIES "")
+endif()
 # test_sync_none.c is the published program's synchronization with the test harness: none.
 # papo-tui-test (cmake/Tests.cmake) links src/app/test_sync.c first, so this one is never used
 # there; every other target gets it from here.
@@ -170,7 +179,7 @@ add_library(
     src/platform/${PAPO_PLATFORM}/file_transfer.c
     src/platform/${PAPO_PLATFORM}/clipboard.c
     src/platform/${PAPO_PLATFORM}/browser.c
-    src/platform/${PAPO_PLATFORM}/screen_capture.c
+    ${PAPO_SCREEN_CAPTURE_SOURCE}
     src/ui/media/backend_module.c
     src/ui/media/sound.c
     src/app/instances.c
@@ -184,6 +193,7 @@ target_link_libraries(
            PkgConfig::UNIBREAK
            PkgConfig::GLIB
            PkgConfig::GMODULE)
+target_link_libraries(papo_send_editor PRIVATE ${PAPO_SCREEN_CAPTURE_LIBRARIES})
 if(GIO_UNIX_FOUND)
     set_property(
         SOURCE src/platform/linux/screen_capture.c

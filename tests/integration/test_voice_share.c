@@ -197,7 +197,7 @@ int main(int argc, char **argv)
     audio_config_default(&config);
     g_assert(voice_audio_devices(audio));
     bool devices = false, encodes = false, test_source = false, x11 = false, gdi = false,
-         reported = false;
+         avf = false, reported = false;
     gint64 deadline = g_get_monotonic_time() + 8000000;
     while ((!devices || !reported) && g_get_monotonic_time() < deadline) {
         json_t *event = voice_audio_pop(audio);
@@ -210,6 +210,7 @@ int main(int argc, char **argv)
             test_source = json_is_true(json_object_get(event, "test"));
             x11 = json_is_true(json_object_get(event, "x11"));
             gdi = json_is_true(json_object_get(event, "windows"));
+            avf = json_is_true(json_object_get(event, "macos"));
             reported = true;
         } else if (!strcmp(string(event, "type"), "devices")) {
             test_voice_devices_select(&config, json_object_get(event, "devices"));
@@ -398,10 +399,10 @@ int main(int argc, char **argv)
         g_object_get(s.rtc, "connection-state", &state, NULL);
         g_assert_cmpint(state, ==, GST_WEBRTC_PEER_CONNECTION_STATE_CONNECTED);
     }
-    /* Windows: the first monitor is captured where the session has a desktop;
-     * a session without one fails the share alone. */
-    if (gdi) {
-        voice_share_request desktop = {.kind = VOICE_SHARE_WINDOWS,
+    /* Windows and macOS: the first monitor is captured where the session has a
+     * desktop and may record it; a session without one fails the share alone. */
+    if (gdi || avf) {
+        voice_share_request desktop = {.kind = gdi ? VOICE_SHARE_WINDOWS : VOICE_SHARE_MACOS,
                                        .cursor = true,
                                        .max_width = 640,
                                        .max_height = 360,

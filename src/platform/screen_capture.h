@@ -13,7 +13,8 @@ typedef enum {
     /* A Wayland desktop: its own chooser decides what is captured, so no
      * areas are listed; see screen_capture_ask. */
     SCREEN_CAPTURE_PORTAL,
-    SCREEN_CAPTURE_WINDOWS /* One area for each monitor, by its index. */
+    SCREEN_CAPTURE_WINDOWS, /* One area for each monitor, by its index. */
+    SCREEN_CAPTURE_MACOS    /* One area for each display, by its place in [NSScreen screens]. */
 } screen_capture_system;
 typedef enum {
     SCREEN_CAPTURE_AVAILABLE,
@@ -26,7 +27,7 @@ typedef struct {
     char name[48]; /* The system's name for a monitor; "" for every monitor together. */
     int x, y, width, height;
     bool primary, whole;
-    int monitor; /* SCREEN_CAPTURE_WINDOWS: the monitor's place in the system's list. */
+    int monitor; /* WINDOWS and MACOS: the monitor's place in the system's list. */
 } screen_capture_area;
 typedef struct {
     screen_capture_system system;

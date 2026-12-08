@@ -35,6 +35,27 @@ int main(int argc, char **argv)
     g_setenv("PAPO_SCREEN_CAPTURE_TEST", "99", TRUE);
     screen_capture_list(&s);
     assert(s.count == SCREEN_CAPTURE_LIMIT);
+#ifdef __APPLE__
+    /* A Mac lists its displays, each whole, in the order of [NSScreen screens];
+     * a session without the window server, as over SSH, has none. */
+    g_unsetenv("PAPO_SCREEN_CAPTURE_TEST");
+    screen_capture_list(&s);
+    if (s.system == SCREEN_CAPTURE_MACOS) {
+        assert(s.count >= 1 && s.count <= SCREEN_CAPTURE_LIMIT && !*s.display);
+        for (size_t i = 0; i < s.count; ++i) {
+            assert(s.areas[i].width > 0 && s.areas[i].height > 0);
+            assert(s.areas[i].monitor == (int)i && s.areas[i].primary == (i == 0));
+            assert(s.areas[i].whole == (s.count == 1));
+            assert((*s.areas[i].name != 0) == (s.count > 1));
+            printf("display %d: %dx%d%s\n", s.areas[i].monitor, s.areas[i].width, s.areas[i].height,
+                   s.areas[i].primary ? " primary" : "");
+        }
+    } else {
+        assert(s.system == SCREEN_CAPTURE_NONE && s.reason == SCREEN_CAPTURE_NO_DISPLAY &&
+               !s.count);
+        puts("no window server in this session");
+    }
+#else
     /* Without the test source, the session decides. */
     g_unsetenv("PAPO_SCREEN_CAPTURE_TEST");
     g_setenv("WAYLAND_DISPLAY", "wayland-test", TRUE);
@@ -51,6 +72,7 @@ int main(int argc, char **argv)
     g_setenv("DISPLAY", ":87", TRUE);
     screen_capture_list(&s);
     assert(s.system == SCREEN_CAPTURE_NONE && s.reason == SCREEN_CAPTURE_NO_X11 && !s.count);
+#endif
 #else
     /* A desktop lists its monitors, each whole; a session without one says so. */
     g_unsetenv("PAPO_SCREEN_CAPTURE_TEST");

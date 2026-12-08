@@ -66,12 +66,13 @@ void voice_share_support(voice_audio *a)
     /* What the processor encodes: asking about the card would load its
      * plugins just to list the devices. */
     voice_worker_emit(
-        a, json_pack("{s:s,s:b,s:b,s:b,s:b,s:b,s:b,s:b}", "type", "share_support", "vp8",
+        a, json_pack("{s:s,s:b,s:b,s:b,s:b,s:b,s:b,s:b,s:b}", "type", "share_support", "vp8",
                      common && voice_chain_select(VOICE_VP8, VOICE_ENCODE, false), "vp9",
                      common && voice_chain_select(VOICE_VP9, VOICE_ENCODE, false), "h264",
                      common && voice_chain_select(VOICE_H264, VOICE_ENCODE, false), "x11",
                      available("ximagesrc"), "test", available("videotestsrc"), "portal",
-                     available("pipewiresrc"), "windows", available("gdiscreencapsrc")));
+                     available("pipewiresrc"), "windows", available("gdiscreencapsrc"), "macos",
+                     available("avfvideosrc")));
 }
 void voice_share_idle(voice_audio *a)
 {
@@ -134,6 +135,17 @@ static bool source(const voice_share_request *r, int framerate, char *out, size_
             return false;
         snprintf(out, size, "gdiscreencapsrc monitor=%d cursor=%s ! video/x-raw,framerate=%d/1",
                  r->monitor, r->cursor ? "true" : "false", framerate);
+        return true;
+    }
+    if (r->kind == VOICE_SHARE_MACOS) {
+        /* AVFoundation captures one display whole, with its pixels: a Retina
+         * display has two for each point. */
+        if (r->monitor < 0 || r->monitor > 63)
+            return false;
+        snprintf(out, size,
+                 "avfvideosrc capture-screen=true capture-screen-cursor=%s device-index=%d ! "
+                 "video/x-raw,framerate=%d/1",
+                 r->cursor ? "true" : "false", r->monitor, framerate);
         return true;
     }
     if (r->kind != VOICE_SHARE_X11 || !display_name(r->display) || r->x < 0 || r->y < 0)

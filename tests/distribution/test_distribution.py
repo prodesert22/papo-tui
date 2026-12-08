@@ -355,7 +355,11 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual(patches, ["mpv-macos-coreaudio-utils.patch"])
         for name, expected, unwanted in (
             ("gst-plugins-good", "-Dosxaudio=enabled", "-Dpulse=enabled"),
+            ("gst-plugins-good", "-Dvpx=enabled", "-Dximagesrc=enabled"),
             ("gst-plugins-base", "-Dopus=enabled", "-Dalsa=enabled"),
+            # applemedia captures the displays and needs GStreamer's OpenGL library.
+            ("gst-plugins-base", "-Dgl_winsys=cocoa", "-Dalsa=enabled"),
+            ("gst-plugins-bad", "-Dapplemedia=enabled", "-Dva=enabled"),
         ):
             setup = next(
                 args

@@ -62,7 +62,14 @@ def meson_options(name, *, windows=False, macos=False):
             "-Dtests=disabled",
             "-Dintrospection=disabled",
         ]
-        + ([] if windows or macos else ["-Dalsa=enabled"]),
+        # macOS: applemedia, which captures the displays, needs the OpenGL integration library.
+        + (
+            ["-Dgl=enabled", "-Dgl_api=opengl", "-Dgl_platform=cgl", "-Dgl_winsys=cocoa"]
+            if macos
+            else []
+            if windows
+            else ["-Dalsa=enabled"]
+        ),
         "libnice": [
             "-Dgstreamer=enabled",
             "-Dcrypto-library=openssl",

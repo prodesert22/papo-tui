@@ -31,7 +31,8 @@ LIBRARIES = Path("lib/papo-tui")
 SYSTEM = ("/usr/lib/", "/System/")
 # 64-bit Mach-O (either byte order) and universal binaries.
 MACHO = {b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
-# The same plugins as the Linux bundle (cmake/Packaging.cmake), with Core Audio for devices.
+# The same plugins as the Linux bundle (cmake/Packaging.cmake), with Core Audio for devices and
+# applemedia, whose avfvideosrc captures the displays for sharing the screen.
 VOICE_PLUGINS = (
     "coreelements",
     "audioconvert",
@@ -49,7 +50,14 @@ VOICE_PLUGINS = (
     "nice",
     "autodetect",
     "webrtcdsp",
+    "app",
+    "videoconvertscale",
+    "videorate",
+    "vpx",
+    "openh264",
+    "videoparsersbad",
     "osxaudio",
+    "applemedia",
 )
 LAUNCHER = r"""#!/bin/sh
 # Finder starts an app without a terminal, which a terminal program needs. Open the program in the
@@ -330,10 +338,9 @@ def main():
         for plugin in VOICE_PLUGINS:
             found = sorted((prefix / "lib/gstreamer-1.0").glob(f"libgst{plugin}.*"))
             found = [path for path in found if path.suffix in (".dylib", ".so")]
-            if found:
-                shutil.copyfile(found[0], plugins / found[0].name)
-            else:
-                print(f"Voice plugin {plugin} is missing; voice stays unavailable", flush=True)
+            if not found:
+                raise SystemExit(f"GStreamer plugin {plugin} is missing from {prefix}")
+            shutil.copyfile(found[0], plugins / found[0].name)
         # Homebrew's font configuration, links resolved: it lists the macOS font folders.
         shutil.copytree(
             homebrew / "etc/fonts",

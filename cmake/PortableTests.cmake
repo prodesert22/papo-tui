@@ -267,10 +267,10 @@ papo_add_test(
     LABELS
     voice
     ui)
-add_executable(screen-capture-test tests/unit/test_screen_capture.c
-                                   src/platform/${PAPO_PLATFORM}/screen_capture.c)
+add_executable(screen-capture-test tests/unit/test_screen_capture.c ${PAPO_SCREEN_CAPTURE_SOURCE})
 target_include_directories(screen-capture-test PRIVATE src)
-target_link_libraries(screen-capture-test PRIVATE PkgConfig::GLIB PkgConfig::GMODULE)
+target_link_libraries(screen-capture-test PRIVATE PkgConfig::GLIB PkgConfig::GMODULE
+                                                  ${PAPO_SCREEN_CAPTURE_LIBRARIES})
 if(GIO_UNIX_FOUND)
     target_link_libraries(screen-capture-test PRIVATE PkgConfig::GIO PkgConfig::GIO_UNIX)
 endif()

@@ -16,6 +16,8 @@ set(PAPO_PACKAGE_VERSION
     CACHE INTERNAL "Version in package names and --version")
 include(GNUInstallDirs)
 if(APPLE)
+    # The screen capture lists displays with AppKit, which only Objective-C reaches.
+    enable_language(OBJC)
     # dyld has no $ORIGIN: @loader_path is the folder of the file that holds the reference.
     set(CMAKE_INSTALL_RPATH
         "@loader_path/../${CMAKE_INSTALL_LIBDIR}/papo-tui;@loader_path/../../${CMAKE_INSTALL_LIBDIR}/papo-tui"

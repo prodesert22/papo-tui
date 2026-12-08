@@ -64,7 +64,7 @@ struct voice_client {
     char share_notice[192];
     /* From the worker: the coders present and the server's answer. */
     bool encode_vp8, encode_vp9, encode_h264;
-    bool capture_x11, capture_test, capture_portal, capture_windows, capture_audio;
+    bool capture_x11, capture_test, capture_portal, capture_windows, capture_macos, capture_audio;
     bool decode_vp8, decode_vp9, decode_h264;
     char video_codec[16];
     unsigned video_slots;
@@ -1289,6 +1289,7 @@ bool voice_poll(voice_client *v)
             v->capture_test = json_is_true(json_object_get(event, "test"));
             v->capture_portal = json_is_true(json_object_get(event, "portal"));
             v->capture_windows = json_is_true(json_object_get(event, "windows"));
+            v->capture_macos = json_is_true(json_object_get(event, "macos"));
             ++v->revision;
         } else if (!strcmp(type, "share_audio")) {
             /* Read when the share dialog opens: nothing on screen changes with it. */
@@ -1538,6 +1539,8 @@ bool voice_share_captures(const voice_client *v, voice_share_kind kind)
         return v->capture_portal;
     case VOICE_SHARE_WINDOWS:
         return v->capture_windows;
+    case VOICE_SHARE_MACOS:
+        return v->capture_macos;
     default:
         return v->capture_test;
     }
