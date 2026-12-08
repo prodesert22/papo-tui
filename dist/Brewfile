@@ -3,8 +3,9 @@
 # The libraries that dist/bootstrap.py builds into the private prefix (ncurses, curl, Jansson,
 # libunibreak, libsixel, Chafa, FFmpeg, libplacebo, libass, mpv, GStreamer and its voice
 # dependencies) are deliberately absent: the system copies are old, lack the required options or
-# are GPL builds. The tests also call the ffmpeg command (brew install ffmpeg); only the command is
-# used, because the private prefix stays first on PKG_CONFIG_PATH. Python 3.10 or later is needed
+# are GPL builds. The tests also call the ffmpeg command with a WebP encoder, which only
+# ffmpeg-full has (brew install ffmpeg-full, keg-only: put $(brew --prefix ffmpeg-full)/bin first on
+# PATH); only the command is used, because the private prefix stays first on PKG_CONFIG_PATH. Python 3.10 or later is needed
 # too (brew install python@3.13).
 brew "cmake"
 brew "ninja"

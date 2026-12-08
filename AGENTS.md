@@ -51,7 +51,7 @@ Ao alterar menus, modais ou composição de tela, verifique que imagens, avatare
 
 ## Organização pretendida
 
-`src/app/` contém ciclo e estado do aplicativo; `src/ui/` separa telas, componentes, entrada e mídia; `src/net/` separa autenticação/API, HTTP e tempo real. Modelos e configuração ficam em `src/model/` e `src/config/`; `src/platform/` adapta recursos nativos de Linux e Windows; o macOS reutiliza `src/platform/linux/` (implementação POSIX) com `#ifdef __APPLE__` onde os sistemas diferem. `tests/` separa testes unitários, integração, terminal, contrato, distribuição e suporte; `docs/` documenta instalação e uso. Só criar módulos e diretórios quando houver código que os utilize.
+`src/app/` contém ciclo e estado do aplicativo; `src/ui/` separa telas, componentes, entrada e mídia; `src/net/` separa autenticação/API, HTTP e tempo real. Modelos e configuração ficam em `src/model/` e `src/config/`; `src/platform/` adapta recursos nativos de Linux e Windows; o macOS reutiliza `src/platform/linux/` (implementação POSIX) com `#ifdef __APPLE__` onde os sistemas diferem, e `src/platform/macos/` guarda só o que não tem equivalente ali, como a lista de telas em Objective-C. `tests/` separa testes unitários, integração, terminal, contrato, distribuição e suporte; `docs/` documenta instalação e uso. Só criar módulos e diretórios quando houver código que os utilize.
 
 ## Manutenção dos testes e CI
 

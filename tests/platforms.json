@@ -78,7 +78,12 @@
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
   },
   "tests/terminal/test_input_controls.py": {
-    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"
+    "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately",
+    "skips": {
+      "linux": {
+        "InputControls.test_command_backspace_from_ghostty_deletes_the_word_not_the_text": "Ghostty sends Command+Backspace as ^U on macOS"
+      }
+    }
   },
   "tests/terminal/test_installed.py": {
     "linux": "Runs against installed packages in release verification",

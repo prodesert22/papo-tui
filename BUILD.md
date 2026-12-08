@@ -291,7 +291,8 @@ or later is needed (`brew install python@3.13` for the CI version).
 
 ```sh
 brew bundle --file dist/Brewfile
-brew install ffmpeg python@3.13
+brew install ffmpeg-full python@3.13
+export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"   # the tests' media need its WebP encoder
 git clone https://github.com/prodesert22/papo-tui.git
 cd papo-tui
 python3.13 -m venv build/test-env
@@ -340,7 +341,7 @@ notifications, the Secret Service keyring, the file portal) or the GNU toolchain
 For Linux tests, install an **ffmpeg command-line executable** in addition to
 the private FFmpeg libraries: `sudo apt install ffmpeg` on Debian/Ubuntu,
 `sudo dnf install ffmpeg-free` on Fedora, `sudo pacman -S --needed ffmpeg` on
-Arch, or `brew install ffmpeg` on macOS. On RHEL, the executable must come from a repository that supplies it for
+Arch, or `brew install ffmpeg-full` (first on PATH) on macOS. On RHEL, the executable must come from a repository that supplies it for
 your RHEL version; the native binary build above does not require it.
 
 Use **CPython 3.13** and the matching committed lock for the same Python
