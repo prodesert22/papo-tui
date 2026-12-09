@@ -158,7 +158,7 @@ def ffmpeg_protocol_options():
     return ["--disable-protocols", "--enable-protocol=" + ",".join(FFMPEG_PROTOCOLS)]
 
 
-def ncurses_options(prefix, windows=False):
+def ncurses_options(prefix, windows=False, macos=False):
     options = [
         "--prefix=" + prefix,
         "--libdir=" + prefix + "/lib",
@@ -178,7 +178,22 @@ def ncurses_options(prefix, windows=False):
         "--disable-db-install",
         "--with-pkg-config-libdir=" + prefix + "/lib/pkgconfig",
     ]
-    if windows:
+    if macos:
+        # macOS's /usr/share/terminfo comes from ncurses 5.7 (2008): its xterm-256color reports
+        # the mouse in X10 bytes, which stop at column 223 and are not the SGR reports terminals
+        # send, and it has no xterm-direct. Build ncurses' own database, with tic, into the
+        # prefix and search it first; the app carries a copy (dist/macos_bundle.py).
+        options = [
+            option
+            for option in options
+            if option not in ("--without-progs", "--disable-db-install")
+        ]
+        options += [
+            "--disable-pkg-ldflags",
+            "--with-default-terminfo-dir=" + prefix + "/share/terminfo",
+            "--with-terminfo-dirs=" + prefix + "/share/terminfo:/usr/share/terminfo",
+        ]
+    elif windows:
         # The bundled MSYS2 terminfo uses hex directories (78/xterm-256color).
         # Without this, a build on a case-sensitive disk looks in x/ instead.
         options += [
@@ -427,7 +442,9 @@ def build(entry, source, work, prefix, jobs, env):
                         "--input",
                         unix_path(ROOT / "dist/patches" / patch),
                     )
-            options = ncurses_options(unix_path(prefix), windows=os.name == "nt")
+            options = ncurses_options(
+                unix_path(prefix), windows=os.name == "nt", macos=host_platform() == "macos"
+            )
         run("sh", unix_path(source / "configure"), *options, cwd=binary)
         run("make", "-j", jobs, cwd=binary)
         run("make", "install", cwd=binary)
@@ -624,7 +641,7 @@ def main():
         }
         if entry["name"] == "ncurses":
             identity["configure_options"] = ncurses_options(
-                unix_path(prefix), windows=os.name == "nt"
+                unix_path(prefix), windows=os.name == "nt", macos=host_platform() == "macos"
             )
         if stamp.exists() and json.loads(stamp.read_text()) == identity:
             if os.name == "nt" and entry["name"] == "ncurses":

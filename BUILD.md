@@ -278,7 +278,10 @@ marker in `~/.local/state/papo-tui`. Voice calls use Core Audio through GStreame
 `osxaudio`, and sharing the screen captures a display with `applemedia`'s
 `avfvideosrc`; the terminal application needs the Microphone and Screen Recording
 permissions for them. The voice prefix builds GStreamer's OpenGL library with
-Cocoa for `applemedia` and enables it in place of VA-API.
+Cocoa for `applemedia` and enables it in place of VA-API. The private ncurses installs its own terminal
+database in the prefix and searches it before `/usr/share/terminfo`, which on
+macOS dates from 2008 (X10 mouse reports, no `xterm-direct`); the app carries a
+copy and points `TERMINFO_DIRS` at it.
 
 Install the Xcode Command Line Tools (`xcode-select --install`) and
 [Homebrew](https://brew.sh/). [dist/Brewfile](dist/Brewfile) lists the host

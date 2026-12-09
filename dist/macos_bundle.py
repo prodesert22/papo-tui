@@ -348,6 +348,8 @@ def main():
             symlinks=False,
             ignore_dangling_symlinks=True,
         )
+        # ncurses' terminal database, which the program searches before macOS's older one.
+        shutil.copytree(prefix / "share/terminfo", tree / "share/terminfo", symlinks=True)
         copies = bundle_libraries(tree, [prefix / "lib", homebrew / "lib"])
         print(f"Copied {len(copies)} libraries into the app", flush=True)
         macos = app / "Contents/MacOS"

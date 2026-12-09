@@ -49,6 +49,17 @@ void media_resources_init(void)
     g_free(fontconfig);
     g_free(terminfo);
 #elif defined(__APPLE__)
+    /* The app carries ncurses' terminal database: macOS's own, from 2008, reports the mouse in
+     * X10 bytes and has no xterm-direct. It is searched before macOS's; a terminal that brings
+     * its own (TERMINFO, as Ghostty sets) still comes first, and a TERMINFO_DIRS already set
+     * stays as it is. */
+    char *terminfo = g_build_filename(prefix, "share", "terminfo", NULL);
+    if (g_file_test(terminfo, G_FILE_TEST_IS_DIR)) {
+        char *directories = g_strconcat(terminfo, ":/usr/share/terminfo", NULL);
+        g_setenv("TERMINFO_DIRS", directories, FALSE);
+        g_free(directories);
+    }
+    g_free(terminfo);
     /* Only the macOS app carries etc/fonts. Its libraries come from Homebrew, whose compiled-in
      * font configuration and GIO modules live under /opt/homebrew: absent from most Macs, and on
      * one with Homebrew they would load a second copy of GLib. */

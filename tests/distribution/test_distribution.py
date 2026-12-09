@@ -201,6 +201,15 @@ class DistributionTests(unittest.TestCase):
         self.assertNotIn("--disable-home-terminfo", module["config-opts"])
         # Windows packages ship terminfo in hex directories (78/xterm-256color).
         self.assertIn("--disable-mixed-case", bootstrap.ncurses_options("C:/deps", windows=True))
+        # macOS builds ncurses' own database and searches it before the system's from 2008;
+        # Linux keeps the distribution's.
+        macos = bootstrap.ncurses_options("/deps", macos=True)
+        self.assertNotIn("--disable-db-install", macos)
+        self.assertNotIn("--without-progs", macos)
+        self.assertIn("--with-terminfo-dirs=/deps/share/terminfo:/usr/share/terminfo", macos)
+        linux = bootstrap.ncurses_options("/deps")
+        self.assertIn("--disable-db-install", linux)
+        self.assertIn("--with-default-terminfo-dir=/usr/share/terminfo", linux)
 
     def test_flatpak_uses_locked_sources_and_restricted_permissions(self):
         manifest = flatpak.manifest({"path": "/tmp/source.tar.gz"}, "a" * 64)
