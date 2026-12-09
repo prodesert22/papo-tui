@@ -20,5 +20,14 @@ system_audio *system_audio_open(void);
  * them. Never this process's streams nor those of the processes it started.
  * Any thread. */
 size_t system_audio_streams(system_audio *audio, uint32_t *serials, size_t limit);
+/* macOS gives the whole output without this process as one stream, and its samples come from
+ * the system instead of from a capture of the sound server: 48 kHz stereo, interleaved floats.
+ * The sink runs on the system's thread; samples NULL tells that the capture failed. Elsewhere
+ * there is no such stream and system_audio_capture returns false. */
+typedef void (*system_audio_sink)(void *context, const float *samples, size_t frames);
+bool system_audio_capture(system_audio *audio, uint32_t serial, system_audio_sink sink,
+                          void *context);
+/* Stops that capture; the sink is not called any more once this returns. */
+void system_audio_capture_stop(system_audio *audio, uint32_t serial);
 void system_audio_close(system_audio *audio);
 #endif

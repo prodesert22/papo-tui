@@ -19,3 +19,19 @@ void system_audio_close(system_audio *audio)
 {
     (void)audio;
 }
+
+bool system_audio_capture(system_audio *audio, uint32_t serial, system_audio_sink sink,
+                          void *context)
+{
+    (void)audio;
+    (void)serial;
+    (void)sink;
+    (void)context;
+    return false;
+}
+
+void system_audio_capture_stop(system_audio *audio, uint32_t serial)
+{
+    (void)audio;
+    (void)serial;
+}

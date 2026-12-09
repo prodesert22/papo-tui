@@ -104,7 +104,14 @@ if(PAPO_VOICE)
         papo_auth PRIVATE src/net/voice/audio.c src/net/voice/codec.c src/net/voice/video.c
                           src/net/voice/share.c src/net/voice/sound.c src/net/voice/client.c)
     target_link_libraries(papo_auth PUBLIC PkgConfig::GSTREAMER)
-    if(PULSE_FOUND)
+    if(APPLE)
+        # The computer's sound without this process, from ScreenCaptureKit (macOS 13 or later).
+        target_sources(papo_auth PRIVATE src/platform/macos/system_audio.m)
+        set_source_files_properties(src/platform/macos/system_audio.m PROPERTIES COMPILE_OPTIONS
+                                                                                 -fobjc-arc)
+        target_link_libraries(papo_auth PRIVATE "-framework ScreenCaptureKit"
+                                                "-framework CoreMedia" "-framework Foundation")
+    elseif(PULSE_FOUND)
         target_sources(papo_auth PRIVATE src/platform/linux/system_audio.c
                                          src/platform/linux/system_audio_rules.c)
         target_link_libraries(papo_auth PRIVATE PkgConfig::PULSE)

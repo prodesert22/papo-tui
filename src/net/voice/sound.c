@@ -18,6 +18,18 @@
 #include <string.h>
 
 #define SOUND_FORMAT "audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2"
+#ifdef __APPLE__
+/* macOS hands the whole output without this process to the program, which feeds it to the mixer
+ * through an appsrc (platform/macos/system_audio.m). */
+#define SOUND_SOURCE "appsrc"
+#define SOUND_CAPTURE                                                                              \
+    "appsrc name=program is-live=true format=time do-timestamp=true max-bytes=1920000 "            \
+    "caps=audio/x-raw,format=F32LE,layout=interleaved,rate=48000,channels=2 ! "
+#else
+/* Linux captures each program's stream from the sound server. */
+#define SOUND_SOURCE "pulsesrc"
+#define SOUND_CAPTURE "pulsesrc name=program buffer-time=40000 latency-time=10000 ! "
+#endif
 #define SOUND_CHECK_US 300000
 /* A capture that starts while the mixer runs brings its own delay; the mixer
  * waits this long for everyone from the start instead of dropping it. */
@@ -39,7 +51,7 @@ static bool elements(void)
 }
 bool voice_sound_available(void)
 {
-    if (!elements() || !present("pulsesrc"))
+    if (!elements() || !present(SOUND_SOURCE))
         return false;
     /* Asked once, when the worker starts: the server is there and can give
      * each program's sound apart. */
@@ -142,8 +154,26 @@ static void stop_apart(GstElement *element, gpointer data)
     (void)data;
     gst_element_set_state(element, GST_STATE_NULL);
 }
+/* macOS: the system stops calling the sink, then the reference it held goes. */
+static void release_feed(voice_audio *a, size_t index)
+{
+#ifdef __APPLE__
+    if (!a->sound_server || !a->sound_serials[index])
+        return;
+    system_audio_capture_stop(a->sound_server, a->sound_serials[index]);
+    GstElement *program = gst_bin_get_by_name(GST_BIN(a->sound_sources[index]), "program");
+    if (program) {
+        gst_object_unref(program); /* The one taken here. */
+        gst_object_unref(program); /* The capture's. */
+    }
+#else
+    (void)a;
+    (void)index;
+#endif
+}
 static void remove_source(voice_audio *a, size_t index)
 {
+    release_feed(a, index);
     GstElement *source = a->sound_sources[index];
     GstElement *mix = gst_bin_get_by_name(GST_BIN(a->sound_capture), "mix");
     GstPad *output = gst_element_get_static_pad(source, "src");
@@ -163,6 +193,21 @@ static void remove_source(voice_audio *a, size_t index)
     a->sound_sources[index] = a->sound_sources[--a->sound_count];
     a->sound_serials[index] = a->sound_serials[a->sound_count];
 }
+#ifdef __APPLE__
+/* The system's samples, on its thread: into the appsrc, or an error when it could not capture. */
+static void sound_push(void *context, const float *samples, size_t frames)
+{
+    GstElement *program = context;
+    if (!samples) {
+        GST_ELEMENT_ERROR(program, RESOURCE, OPEN_READ,
+                          ("The system gave no sound to share; allow Screen Recording"), (NULL));
+        return;
+    }
+    GstBuffer *buffer = gst_buffer_new_memdup(samples, frames * 2 * sizeof(float));
+    if (buffer)
+        gst_app_src_push_buffer(GST_APP_SRC(program), buffer);
+}
+#endif
 /* One more sound into the mixer: a program's, or the tone of a test. */
 static bool add_source(voice_audio *a, guint32 serial, bool test)
 {
@@ -171,9 +216,9 @@ static bool add_source(voice_audio *a, guint32 serial, bool test)
     GError *error = NULL;
     GstElement *source = gst_parse_bin_from_description(
         test ? "audiotestsrc is-live=true freq=440 volume=0.4 ! capsfilter caps=" SOUND_FORMAT
-             : "pulsesrc name=program buffer-time=40000 latency-time=10000 ! audioconvert ! "
-               "audioresample ! " SOUND_FORMAT " ! "
-               "queue max-size-time=200000000 max-size-buffers=0 max-size-bytes=0 leaky=downstream",
+             : SOUND_CAPTURE
+            "audioconvert ! audioresample ! " SOUND_FORMAT " ! "
+            "queue max-size-time=200000000 max-size-buffers=0 max-size-bytes=0 leaky=downstream",
         true, &error);
     if (error) {
         voice_audio_diagnostic("screen sound: %s", error->message);
@@ -182,6 +227,7 @@ static bool add_source(voice_audio *a, guint32 serial, bool test)
             gst_object_unref(source);
         return false;
     }
+#ifndef __APPLE__
     if (!test) {
         char target[16];
         snprintf(target, sizeof(target), "%u", serial);
@@ -196,6 +242,7 @@ static bool add_source(voice_audio *a, guint32 serial, bool test)
         gst_structure_free(properties);
         gst_object_unref(program);
     }
+#endif
     GstElement *mix = gst_bin_get_by_name(GST_BIN(a->sound_capture), "mix");
     GstPad *input = mix ? gst_element_request_pad_simple(mix, "sink_%u") : NULL;
     GstPad *output = gst_element_get_static_pad(source, "src");
@@ -206,6 +253,14 @@ static bool add_source(voice_audio *a, guint32 serial, bool test)
         a->sound_serials[a->sound_count++] = serial;
         /* A capture that does not start says so on the bus: voice_sound_poll. */
         gst_element_sync_state_with_parent(source);
+#ifdef __APPLE__
+        /* The system's capture holds a reference to the appsrc it feeds until it stops. */
+        GstElement *program = test ? NULL : gst_bin_get_by_name(GST_BIN(source), "program");
+        if (program && !system_audio_capture(a->sound_server, serial, sound_push, program)) {
+            GST_ELEMENT_ERROR(program, RESOURCE, OPEN_READ, ("No sound to share"), (NULL));
+            gst_object_unref(program);
+        }
+#endif
     } else {
         if (input)
             gst_element_release_request_pad(mix, input);
@@ -218,6 +273,8 @@ static bool add_source(voice_audio *a, guint32 serial, bool test)
 }
 static void stop_capture(voice_audio *a)
 {
+    for (size_t i = 0; i < a->sound_count; ++i)
+        release_feed(a, i);
     if (a->sound_capture) {
         gst_element_set_state(a->sound_capture, GST_STATE_NULL);
         gst_object_unref(a->sound_capture);

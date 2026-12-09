@@ -205,3 +205,19 @@ size_t system_audio_streams(system_audio *audio, uint32_t *serials, size_t limit
     g_mutex_unlock(&audio->lock);
     return count;
 }
+
+bool system_audio_capture(system_audio *audio, uint32_t serial, system_audio_sink sink,
+                          void *context)
+{
+    (void)audio;
+    (void)serial;
+    (void)sink;
+    (void)context;
+    return false;
+}
+
+void system_audio_capture_stop(system_audio *audio, uint32_t serial)
+{
+    (void)audio;
+    (void)serial;
+}

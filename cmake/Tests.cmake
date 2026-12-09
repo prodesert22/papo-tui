@@ -694,6 +694,23 @@ if(BUILD_TESTING)
             auth
             platform)
     endif()
+    if(APPLE AND PAPO_VOICE)
+        add_executable(macos-system-audio-test tests/unit/test_macos_system_audio.c
+                                               src/platform/macos/system_audio.m)
+        target_include_directories(macos-system-audio-test PRIVATE src)
+        target_link_libraries(
+            macos-system-audio-test PRIVATE PkgConfig::GLIB "-framework ScreenCaptureKit"
+                                            "-framework CoreMedia" "-framework Foundation")
+        target_compile_options(macos-system-audio-test PRIVATE -UNDEBUG)
+        papo_add_test(
+            NAME
+            macos-system-audio
+            COMMAND
+            macos-system-audio-test
+            LABELS
+            voice
+            platform)
+    endif()
     # The fake keyring is a Secret Service on a private D-Bus; the Keychain is tested above.
     if(PAPO_DESKTOP_SESSIONS
        AND GIO_FOUND

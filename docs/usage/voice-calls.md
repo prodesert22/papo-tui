@@ -207,9 +207,13 @@ call and its notification sounds, is never sent, so nobody hears themselves
 back. Uncheck the box to share only the picture. The choice is saved on this
 device with the others, and the next share starts from it.
 
-The option is offered on Linux systems whose sound server is PipeWire. On any
-other system, such as Windows, macOS or a Linux desktop with another sound
-server, the box is absent from the dialog and only the picture is shared.
+The option is offered on Linux systems whose sound server is PipeWire and on
+macOS 13 or later. On macOS it uses the same **Screen Recording** permission as
+the picture, and it sends everything your Mac plays except the call and the
+notification sounds of Papo TUI; a video or audio attachment that you play in
+Papo TUI's player while sharing is sent too. On any other system, such as
+Windows or a Linux desktop with another sound server, the box is absent from
+the dialog and only the picture is shared.
 
 ## Audio settings
 
