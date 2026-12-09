@@ -361,6 +361,39 @@ def wait_for_screen(terminal, predicate, description, seconds=5):
         terminal.read(0.03)
 
 
+# The flags of each field, by name: fields reuse the same bit values.
+TERMINAL_FLAGS = (
+    "IGNBRK BRKINT IGNPAR PARMRK INPCK ISTRIP INLCR IGNCR ICRNL IXON IXANY IXOFF IMAXBEL IUTF8",
+    "OPOST ONLCR OCRNL ONOCR ONLRET OFILL OFDEL OXTABS",
+    "CSTOPB CREAD PARENB PARODD HUPCL CLOCAL CRTSCTS",
+    "ISIG ICANON ECHO ECHOE ECHOK ECHONL NOFLSH TOSTOP ECHOCTL ECHOPRT ECHOKE FLUSHO PENDIN "
+    "IEXTEN EXTPROC",
+)
+
+
+def terminal_modes_changed(before, after):
+    """Which terminal attributes the program left changed: flag bits, speeds and control
+    characters, for a failure that would otherwise only say False."""
+    changes = []
+    for index, name in enumerate(("iflag", "oflag", "cflag", "lflag")):
+        added, removed = after[index] & ~before[index], before[index] & ~after[index]
+        if not (added or removed):
+            continue
+        bits = sorted(
+            ("+" if added & value else "-") + flag
+            for flag in TERMINAL_FLAGS[index].split()
+            if (value := getattr(termios, flag, 0)) and (added | removed) & value
+        )
+        changes.append(f"{name}: {before[index]:#x} -> {after[index]:#x} {' '.join(bits)}")
+    for index, name in ((4, "ispeed"), (5, "ospeed")):
+        if before[index] != after[index]:
+            changes.append(f"{name}: {before[index]} -> {after[index]}")
+    for position, (old, new) in enumerate(zip(before[6], after[6])):
+        if old != new:
+            changes.append(f"cc[{position}]: {old!r} -> {new!r}")
+    return "Terminal modes left changed: " + ("; ".join(changes) or "none")
+
+
 class PosixTerminal:
     def __init__(
         self,
@@ -786,7 +819,10 @@ class PosixTerminal:
                 self.process.wait(timeout=5)
                 raise
         self._receive(0.1, FRAME_PAUSE)
-        restored = termios.tcgetattr(self.slave) == self.original
+        after = termios.tcgetattr(self.slave)
+        restored = after == self.original
+        if not restored:
+            print(terminal_modes_changed(self.original, after), file=sys.stderr)
         self.reader.stop()
         os.close(self.master)
         os.close(self.slave)
