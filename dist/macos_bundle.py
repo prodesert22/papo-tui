@@ -359,6 +359,13 @@ def main():
         launcher.chmod(0o755)
         resources = app / "Contents/Resources"
         icon_name = icon(resources)
+        # The notifier shows Papo TUI's icon in Notification Center.
+        notifier = tree / "libexec/papo-tui/PapoTUINotifier.app"
+        if icon_name and notifier.is_dir():
+            (notifier / "Contents/Resources").mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(
+                resources / "PapoTUI.icns", notifier / "Contents/Resources/PapoTUI.icns"
+            )
         numeric = full_version.split("-", 1)[0]
         info = {
             "CFBundleDevelopmentRegion": "en",
@@ -385,6 +392,10 @@ def main():
         for path in sorted(app.rglob("*")):
             if is_macho(path):
                 run("codesign", "--force", "--sign", "-", path)
+        # Nested applications, such as the notifier, are signed as bundles before the app.
+        for nested in sorted(app.rglob("*.app"), key=lambda path: -len(path.parts)):
+            if nested != app:
+                run("codesign", "--force", "--sign", "-", nested)
         try:
             run("codesign", "--force", "--sign", "-", app)
         except subprocess.CalledProcessError:

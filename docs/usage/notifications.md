@@ -147,6 +147,13 @@ terminal running Papo TUI to the front:
   on the tab you were using. Once you have read that conversation, a click only
   brings the window to the front. If Windows does not allow the switch, the
   terminal's taskbar button flashes instead.
+- On macOS, Notification Center shows the notification under the name and icon
+  of Papo TUI. The first one asks whether Papo TUI may send notifications:
+  choose **Allow**, or change it later in System Settings → Notifications →
+  Papo TUI. Clicking it opens the conversation and brings your terminal
+  application to the front, on the tab it was showing. Over SSH nothing comes
+  to the front. If notifications from Papo TUI are not allowed, they appear
+  under Script Editor instead, and clicking them does not open anything.
 
 System notification previews show user mentions as **@username**, rather than
 the stored `@mention(<@uuid>)` token. They use the username, even when the person

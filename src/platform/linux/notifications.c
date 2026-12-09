@@ -5,6 +5,7 @@
 #include "model/text/translation.h"
 #include "net/clock.h"
 #include "platform/linux/terminal_focus.h"
+#include "platform/runtime.h"
 #include "platform/terminal_notify.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +37,15 @@ struct desktop_notifier {
     uint64_t epoch;
     bool dying, ready, markup, probing, attempted, connecting;
     char notice[128];
+#ifdef __APPLE__
+    /* Papo TUI Notifier, which posts to Notification Center and reports clicks. */
+    GSubprocess *helper;
+    GOutputStream *helper_input;
+    GDataInputStream *helper_output;
+    unsigned helper_next;
+    bool helper_ready, helper_failed;
+    uint64_t helper_started;
+#endif
 };
 struct delivery {
     char key[80], target[DESKTOP_TARGET_BYTES];
@@ -51,6 +61,11 @@ static void release(desktop_notifier *n)
 {
     if (--n->refs)
         return;
+#ifdef __APPLE__
+    g_clear_object(&n->helper_output);
+    g_clear_object(&n->helper_input);
+    g_clear_object(&n->helper);
+#endif
     g_clear_object(&n->bus);
     g_clear_object(&n->cancel);
     g_main_context_unref(n->context);
@@ -62,8 +77,18 @@ static void unavailable(desktop_notifier *n)
     if (n->attempted)
         snprintf(n->notice, sizeof(n->notice), _("Avisos desktop indisponíveis; central mantida."));
 }
+#ifdef __APPLE__
+static void helper_send(desktop_notifier *n, const char *line);
+#endif
 static void close_notification(desktop_notifier *n, unsigned id)
 {
+#ifdef __APPLE__
+    if (n->helper_ready && id) {
+        char line[32];
+        snprintf(line, sizeof(line), "remove %u\n", id);
+        helper_send(n, line);
+    }
+#endif
     if (!n->bus || !id)
         return;
     g_dbus_connection_call(n->bus, "org.freedesktop.Notifications",
@@ -188,6 +213,126 @@ static void notification_center(const char *title, const char *body)
         argv, G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL);
     g_clear_object(&process);
 }
+/* Notification Center reports clicks only to an application, so the app carries one that posts
+ * for the program: PapoTUINotifier.app, in libexec/papo-tui of the app's tree, or beside the
+ * program in a build. Without it, or when macOS refuses its notifications, osascript posts them. */
+static char *helper_path(void)
+{
+    char *executable = papo_executable_path();
+    if (!executable)
+        return NULL;
+    char *directory = g_path_get_dirname(executable), *prefix = g_path_get_dirname(directory);
+    char *candidates[] = {g_build_filename(prefix, "libexec", "papo-tui", "PapoTUINotifier.app",
+                                           "Contents", "MacOS", "PapoTUINotifier", NULL),
+                          g_build_filename(directory, "PapoTUINotifier.app", "Contents", "MacOS",
+                                           "PapoTUINotifier", NULL)};
+    char *found = NULL;
+    for (size_t i = 0; i < G_N_ELEMENTS(candidates); ++i) {
+        if (!found && g_file_test(candidates[i], G_FILE_TEST_IS_EXECUTABLE))
+            found = candidates[i];
+        else
+            g_free(candidates[i]);
+    }
+    g_free(prefix);
+    g_free(directory);
+    free(executable);
+    return found;
+}
+static void helper_failed(desktop_notifier *n)
+{
+    n->helper_failed = true;
+    n->helper_ready = false;
+}
+static void helper_line(GObject *source, GAsyncResult *result, gpointer context)
+{
+    desktop_notifier *n = context;
+    gsize length = 0;
+    char *line =
+        g_data_input_stream_read_line_finish(G_DATA_INPUT_STREAM(source), result, &length, NULL);
+    if (!line || n->dying) {
+        if (!line)
+            helper_failed(n);
+        g_free(line);
+        release(n);
+        return;
+    }
+    if (!strcmp(line, "ready"))
+        n->helper_ready = !n->helper_failed;
+    else if (!strcmp(line, "denied"))
+        helper_failed(n);
+    else if (!strncmp(line, "click ", 6)) {
+        char *end = NULL;
+        unsigned long id = strtoul(line + 6, &end, 10);
+        for (size_t i = 0; id && end && !*end && i < 32; ++i)
+            if (!n->shown[i].terminal && n->shown[i].id == id) {
+                snprintf(n->clicked_key, sizeof(n->clicked_key), "%s", n->shown[i].key);
+                snprintf(n->clicked_target, sizeof(n->clicked_target), "%s", n->shown[i].target);
+                n->clicked = true;
+                n->clicked_terminal = false;
+                break;
+            }
+    }
+    g_free(line);
+    /* The same reference carries on to the next line. */
+    g_main_context_push_thread_default(n->context);
+    g_data_input_stream_read_line_async(n->helper_output, G_PRIORITY_DEFAULT, n->cancel,
+                                        helper_line, n);
+    g_main_context_pop_thread_default(n->context);
+}
+static void helper_start(desktop_notifier *n)
+{
+    char *path = helper_path();
+    GError *error = NULL;
+    const char *argv[] = {path, NULL};
+    n->helper =
+        path ? g_subprocess_newv(argv,
+                                 G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+                                     G_SUBPROCESS_FLAGS_STDERR_SILENCE,
+                                 &error)
+             : NULL;
+    g_clear_error(&error);
+    g_free(path);
+    if (!n->helper) {
+        helper_failed(n);
+        return;
+    }
+    net_now_ms(&n->helper_started);
+    n->helper_input = g_object_ref(g_subprocess_get_stdin_pipe(n->helper));
+    n->helper_output = g_data_input_stream_new(g_subprocess_get_stdout_pipe(n->helper));
+    ++n->refs;
+    g_main_context_push_thread_default(n->context);
+    g_data_input_stream_read_line_async(n->helper_output, G_PRIORITY_DEFAULT, n->cancel,
+                                        helper_line, n);
+    g_main_context_pop_thread_default(n->context);
+}
+static void helper_send(desktop_notifier *n, const char *line)
+{
+    if (n->helper_input && !n->helper_failed &&
+        !g_output_stream_write_all(n->helper_input, line, strlen(line), NULL, NULL, NULL))
+        helper_failed(n);
+}
+/* Posts through the notifier; false when osascript has to. */
+static bool helper_post(desktop_notifier *n, unsigned *id, const char *title, const char *body)
+{
+    if (!n->helper_ready || n->helper_failed)
+        return false;
+    if (!++n->helper_next)
+        n->helper_next = 1;
+    char *encoded_title = g_base64_encode((const guchar *)title, strlen(title));
+    char *encoded_body = g_base64_encode((const guchar *)body, strlen(body));
+    char *line = g_strdup_printf("post %u %s %s\n", n->helper_next, encoded_title, encoded_body);
+    helper_send(n, line);
+    g_free(line);
+    g_free(encoded_body);
+    g_free(encoded_title);
+    *id = n->helper_next;
+    return !n->helper_failed;
+}
+/* Waits for the notifier's answer about permission for a moment before using osascript. */
+static bool helper_waiting(desktop_notifier *n, uint64_t now)
+{
+    return n->helper && !n->helper_ready && !n->helper_failed && now - n->helper_started < 3000;
+}
 #endif
 static void connect_bus(desktop_notifier *n)
 {
@@ -246,6 +391,9 @@ desktop_notifier *desktop_create(void)
     n->refs = 1;
     n->context = g_main_context_new();
     n->cancel = g_cancellable_new();
+#ifdef __APPLE__
+    helper_start(n);
+#endif
     connect_bus(n);
     return n;
 }
@@ -389,11 +537,22 @@ bool desktop_poll(desktop_notifier *n)
         }
 #ifdef __APPLE__
         {
-            unsigned count = s->count;
+            if (helper_waiting(n, now))
+                continue;
+            unsigned count = s->count, id = 0;
             s->count = 0;
             char body[2200];
             snprintf(body, sizeof(body), count > 1 ? "%s · %u novos avisos" : "%s", s->body, count);
-            notification_center(s->title, body);
+            if (helper_post(n, &id, s->title, body)) {
+                /* Notification Center reports a click on it to the notifier. */
+                s->id = id;
+                s->terminal = false;
+                struct shown *entry = &n->shown[n->shown_next++ % 32];
+                *entry = (struct shown){.id = id, .terminal = false};
+                snprintf(entry->key, sizeof(entry->key), "%.79s", s->key);
+                snprintf(entry->target, sizeof(entry->target), "%s", s->target);
+            } else
+                notification_center(s->title, body);
             n->notice[0] = 0;
             continue;
         }
@@ -484,6 +643,11 @@ void desktop_destroy(desktop_notifier *n)
     desktop_cancel(n, NULL);
     n->dying = true;
     g_cancellable_cancel(n->cancel);
+#ifdef __APPLE__
+    /* Its input closing ends the notifier, which takes the notifications with it. */
+    if (n->helper_input)
+        g_output_stream_close(n->helper_input, NULL, NULL);
+#endif
     if (n->subscription)
         g_dbus_connection_signal_unsubscribe(n->bus, n->subscription);
     if (n->action_subscription)

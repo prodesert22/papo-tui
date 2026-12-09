@@ -270,9 +270,12 @@ The clipboard uses the macOS pasteboard: copying goes through `pbcopy`, and
 **Ctrl+V** reads files copied in Finder, images and text through `osascript`;
 over SSH copying uses OSC 52 instead. Attaching (**Ctrl+O**/**📎**) and saving an
 attachment open the Finder's dialogs, and the terminal's own picker over SSH.
-Desktop notifications go to Notification Center through `osascript`, listed
-there as Script Editor, unless the terminal shows them itself (kitty); clicking
-one does not bring the conversation forward yet. Saved sessions go to the login
+Desktop notifications go to Notification Center through `PapoTUINotifier.app`,
+a small application installed in `libexec/papo-tui` that posts them under the
+name Papo TUI and reports clicks (macOS gives clicks only to an application);
+the program then raises the terminal named by `__CFBundleIdentifier`. Unless the
+terminal shows them itself (kitty), or when the notifier is missing or not
+allowed, `osascript` posts them, listed as Script Editor and without clicks. Saved sessions go to the login
 keychain, one generic password named **Papo TUI** for each account, beside a
 marker in `~/.local/state/papo-tui`. Voice calls use Core Audio through GStreamer's
 `osxaudio`, and sharing the screen captures a display with `applemedia`'s

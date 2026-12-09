@@ -216,6 +216,21 @@ if(WIN32)
     target_link_libraries(papo_send_editor PRIVATE ole32 shell32 uuid windowscodecs)
 endif()
 
+if(APPLE AND PAPO_DESKTOP_NOTIFICATIONS)
+    # Posts the program's notifications in Notification Center and reports their clicks, which macOS
+    # gives only to an application bundle (src/platform/linux/notifications.c starts it).
+    add_executable(papo_notifier MACOSX_BUNDLE src/platform/macos/notifier.m)
+    set_target_properties(
+        papo_notifier
+        PROPERTIES OUTPUT_NAME PapoTUINotifier
+                   MACOSX_BUNDLE_INFO_PLIST ${PROJECT_SOURCE_DIR}/dist/macos/notifier-Info.plist.in
+                   MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+                   MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION})
+    target_compile_options(papo_notifier PRIVATE -fobjc-arc -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(papo_notifier PRIVATE "-framework AppKit" "-framework UserNotifications")
+    install(TARGETS papo_notifier BUNDLE DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/papo-tui)
+endif()
+
 add_library(papo_image_codec MODULE src/ui/media/image_codec.c)
 target_include_directories(papo_image_codec PRIVATE src)
 target_link_libraries(
