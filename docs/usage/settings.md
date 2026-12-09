@@ -61,8 +61,8 @@ hardware** (Hardware acceleration), below the interface language, lets the
 graphics card do the heavy work on video, which leaves the processor free. It
 is checked when the program is first used.
 
-- **Videos you play:** the card decodes them, on Linux through VA-API and on
-  Windows through Direct3D 11.
+- **Videos you play:** the card decodes them, on Linux through VA-API, on
+  Windows through Direct3D 11 and on macOS through VideoToolbox.
 - **Screens in [voice calls](voice-calls.md#shared-screens), on Linux:** the
   card decodes the screens you watch and prepares the one you share, through
   VA-API. What it does depends on the video format the server uses for
@@ -70,6 +70,9 @@ is checked when the program is first used.
   it decodes; with VP8 and VP9 it sizes the picture of your screen and the
   processor encodes it. This needs the card's VA-API driver; see
   [Graphics card](../installation.md#graphics-card).
+- **Screens in voice calls, on macOS:** with H.264, VideoToolbox decodes the
+  screens you watch and encodes the one you share; the processor sizes the
+  picture. With VP8 and VP9 the processor does it all.
 
 The card is used only for what it and its driver support. For anything else,
 and for everything while the box is unchecked, the processor does the work,

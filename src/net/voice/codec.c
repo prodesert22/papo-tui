@@ -119,6 +119,13 @@ static const voice_chain chains[] = {
      .name = "vah264dec",
      .needs = "rtph264depay h264parse vah264dec",
      .launch = "rtph264depay name=depay ! h264parse ! vah264dec"},
+    /* macOS: VideoToolbox, on the Mac's media engine. */
+    {.codec = VOICE_H264,
+     .stage = VOICE_DECODE,
+     .hardware = true,
+     .name = "vtdec_hw",
+     .needs = "rtph264depay h264parse vtdec_hw",
+     .launch = "rtph264depay name=depay ! h264parse ! vtdec_hw"},
     {.codec = VOICE_VP9,
      .stage = VOICE_DECODE,
      .hardware = true,
@@ -159,6 +166,19 @@ static const voice_chain chains[] = {
      .interval = "key-int-max",
      .unit = 1000,
      .unbounded = true},
+    /* macOS: VideoToolbox in real time, without reordered frames, which a viewer would wait
+     * for. Its rate is in kbit/s; a refused profile or session falls back to OpenH264. */
+    {.codec = VOICE_H264,
+     .stage = VOICE_ENCODE,
+     .hardware = true,
+     .name = "vtenc_h264_hw",
+     .needs = "vtenc_h264_hw rtph264pay",
+     .launch = "vtenc_h264_hw name=encoder realtime=true allow-frame-reordering=false ! "
+               "video/x-h264,profile=constrained-baseline ! " H264_PAY,
+     .raw = "NV12",
+     .bitrate = "bitrate",
+     .interval = "max-keyframe-interval",
+     .unit = 1000},
     {.codec = VOICE_VP8,
      .stage = VOICE_ENCODE,
      .name = "vp8enc",
