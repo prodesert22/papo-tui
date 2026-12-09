@@ -187,6 +187,45 @@ From PowerShell in the extracted ZIP folder, run:
 .\papo-tui.exe
 ```
 
+## macOS
+
+Use **macOS 15** or later on a Mac with **Apple Silicon** (M1 or newer) and any
+terminal; images use terminal graphics in kitty, Ghostty, WezTerm and iTerm2,
+and colored characters in Terminal.
+
+1. Open `papo-tui-<version>-macos-aarch64.dmg` and drag **Papo TUI** to
+   **Applications**.
+2. Apple has not notarized the app, so macOS refuses to open it the first time.
+   Run this once in Terminal, or open the app and then choose **Open Anyway** in
+   System Settings → Privacy & Security:
+
+   ```sh
+   xattr -dr com.apple.quarantine "/Applications/Papo TUI.app"
+   ```
+
+3. Double-click **Papo TUI**: it opens in the terminal macOS uses for
+   command-line programs. The first time, it offers to install the `papo-tui`
+   command, which macOS confirms with your administrator password; then
+   `papo-tui` runs it from any terminal. To add the command by hand:
+
+   ```sh
+   sudo mkdir -p /usr/local/bin
+   sudo ln -sf "/Applications/Papo TUI.app/Contents/Resources/papo-tui/bin/papo-tui" \
+       /usr/local/bin/papo-tui
+   ```
+
+macOS asks for some permissions the first time a feature needs them, for your
+terminal application or for Papo TUI:
+
+- **Notifications** for Papo TUI, so that its notifications appear in
+  Notification Center and a click opens the conversation;
+- **Microphone** for the terminal, for voice calls;
+- **Screen Recording** for the terminal, to share your screen and its sound;
+  reopen the terminal after allowing it.
+
+Sessions are kept in the login keychain. The keyboard on a Mac is described in
+[Keyboard on macOS](usage/macos-keyboard.md).
+
 ## Updating
 
 Each package updates by installing the newer one over the old one; your
@@ -210,6 +249,7 @@ publishes, and shows the command below for your installation. See
 | Portable archive | **Baixar e instalar** replaces the folder for you; by hand, extract the new archive and use its folder |
 | Windows installer | Close the program and run the new `-setup.exe` |
 | Windows ZIP | Close the program and extract the new ZIP over the folder |
+| macOS disk image | Close the program and drag the new **Papo TUI** to Applications, replacing the old one; the program does not download it for you there |
 
 **Baixar e instalar** (Download and install) appears for an AppImage and for a
 folder unpacked from the portable archive, when you can write to the place
@@ -234,9 +274,13 @@ x86_64 and ARM64 environments. It also covers optional tests and packaging.
 On Linux, profiles are stored in `$XDG_CONFIG_HOME/papo-tui` or `~/.config/papo-tui`;
 public state is stored in `$XDG_STATE_HOME/papo-tui` or `~/.local/state/papo-tui`.
 On Windows, they are stored in `%LOCALAPPDATA%\papo-tui`, with state in the `state`
-subfolder. Persistent cookies are stored exclusively in the system credential store.
+subfolder. On macOS they are in `~/.config/papo-tui` and `~/.local/state/papo-tui`,
+as on Linux. Persistent cookies are stored exclusively in the system credential store:
+on macOS the login keychain, as **Papo TUI** items in Keychain Access.
 
 Remove the package with the manager used to install it. For ZIP/AppImage, remove
 the downloaded folder/file; for Flatpak, run `flatpak uninstall io.github.prodesert22.PapoTUI`.
+On macOS, drag **Papo TUI** from Applications to the Trash and remove the command
+with `sudo rm /usr/local/bin/papo-tui` if you installed it.
 Uninstalling preserves personal data. To disable session recovery, sign out
 through the application before uninstalling.

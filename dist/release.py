@@ -94,7 +94,7 @@ def notes(tag, repository):
 def assets(version):
     """The files a release publishes. The sources of the dependencies stay in the workflow's
     artifacts: they are never release assets."""
-    names = {f"papo-tui-{version}-source.tar.gz"}
+    names = {f"papo-tui-{version}-source.tar.gz", f"papo-tui-{version}-macos-aarch64.dmg"}
     for arch in ("x86_64", "aarch64"):
         for flavor, extension in (("ubuntu", "deb"), ("debian", "deb"), ("fedora", "rpm")):
             names.add(f"papo-tui-{version}-{flavor}-{arch}.{extension}")

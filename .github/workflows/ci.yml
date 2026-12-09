@@ -414,9 +414,8 @@ jobs:
             build/**/coverage/*.xml
 
   # macOS has no toolchain image: Homebrew brings the build tools and the private prefix is cached
-  # between runs. It is no release target yet, so the release workflow skips it.
+  # between runs. A release makes the disk image a release asset once the suite has passed.
   macos:
-    if: ${{ !inputs.release }}
     name: Build (macos, aarch64)
     runs-on: macos-15
     steps:
@@ -484,6 +483,18 @@ jobs:
         run: |
           export PATH="$PWD/build/test-env/bin:$PATH"
           python dist/build.py --build build --prefix build/release-deps --variants release --test-only
+      - name: macOS release disk image
+        if: inputs.release
+        run: |
+          export PATH="$PWD/build/test-env/bin:$PATH"
+          python dist/macos_bundle.py --build build/release --prefix build/release-deps \
+            --output build/artifacts --release
+      - uses: actions/upload-artifact@v4
+        if: inputs.release
+        with:
+          name: packages-macos-aarch64
+          path: build/artifacts/*.dmg
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -495,7 +506,7 @@ jobs:
   required:
     name: CI required
     if: always()
-    needs: [quality, linux, windows, package, instrumentation]
+    needs: [quality, linux, windows, macos, package, instrumentation]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every applicable job to succeed
@@ -503,12 +514,14 @@ jobs:
           QUALITY: ${{ needs.quality.result }}
           LINUX: ${{ needs.linux.result }}
           WINDOWS: ${{ needs.windows.result }}
+          MACOS: ${{ needs.macos.result }}
           PACKAGE: ${{ needs.package.result }}
           INSTRUMENTATION: ${{ needs.instrumentation.result }}
           RELEASE: ${{ inputs.release }}
         run: |
           test "$QUALITY" = success
           test "$WINDOWS" = success
+          test "$MACOS" = success
           if [ "$RELEASE" = true ]; then
             test "$PACKAGE" = success
             test "$LINUX" = skipped

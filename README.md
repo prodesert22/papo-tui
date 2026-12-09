@@ -61,13 +61,16 @@ version with `papo-tui --version`.
 | Any Linux | glibc 2.39+ | AppImage, portable `.tar.gz` | ✅ | ✅ |
 | Any Linux with Flatpak (including RHEL) | Freedesktop 26.08 runtime | Flatpak bundle | ✅ | ✅ |
 | Windows | 11 | Installer, portable ZIP | ✅ | ✅ |
+| macOS | 15 or later, Apple Silicon | Disk image (`.dmg`) | — | ✅ ² |
 | Android / Termux | Android 9+, standard `com.termux` | Termux DEB | — | ✅ ¹ |
 
 ¹ The Termux package has no voice calls, because the WebRTC stack is not
 published for Android, and no desktop credential storage or notification popups.
 
-There is no macOS package yet: macOS on Apple Silicon (arm64) is built from
-source (see [BUILD.md](BUILD.md#macos)). RHEL 10 can be built from source (see
+² The macOS app is signed ad hoc and not notarized by Apple: macOS asks before
+opening it the first time, and the program does not update itself there.
+
+RHEL 10 can be built from source (see
 [BUILD.md](BUILD.md#rhel-10)); on RHEL 8 and 9 use the Flatpak bundle.
 
 **Terminal requirements:** a UTF-8 terminal with at least 44 columns and 22 rows.
@@ -95,6 +98,7 @@ Release files are named after the version, system and architecture
 | Flatpak | `papo-tui-<version>-flatpak-<arch>.flatpak` |
 | Windows | `papo-tui-<version>-windows-<arch>-setup.exe`, `papo-tui-<version>-windows-<arch>.zip` |
 | Termux | `papo-tui-<version>-termux-aarch64.deb` |
+| macOS | `papo-tui-<version>-macos-aarch64.dmg` |
 
 ### Quick install
 
@@ -158,6 +162,23 @@ the program from Windows Terminal in the extracted folder:
 
 ```powershell
 .\papo-tui.exe
+```
+
+#### macOS (Apple Silicon)
+
+Open the disk image, drag **Papo TUI** to Applications and, before the first
+start, let macOS open an app that Apple has not notarized:
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Papo TUI.app"
+open "/Applications/Papo TUI.app"
+```
+
+The app opens in your terminal and offers to install the `papo-tui` command,
+so that later you can run:
+
+```sh
+papo-tui
 ```
 
 #### Android (Termux)

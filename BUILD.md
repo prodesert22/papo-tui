@@ -262,9 +262,10 @@ installed folder. The ZIP/installer recipes use this same installation layout.
 
 ## macOS
 
-macOS support is new and covers **Apple Silicon (arm64) built from source**: there
-is no macOS package yet, so the installation guide does not apply. CI builds and
-tests on macOS 15; older versions are untested, because the Homebrew libraries
+macOS support covers **Apple Silicon (arm64)**: releases publish a disk image,
+`papo-tui-<version>-macos-aarch64.dmg` (see the
+[installation guide](docs/installation.md#macos)), and this section builds it
+from source. CI builds and tests on macOS 15; older versions are untested, because the Homebrew libraries
 come from the runner's own release. The terminal-only parts work as on Linux.
 The clipboard uses the macOS pasteboard: copying goes through `pbcopy`, and
 **Ctrl+V** reads files copied in Finder, images and text through `osascript`;
@@ -318,7 +319,9 @@ build tree and needs the private prefix, but no library path variable.
 
 To try a build on a Mac without compiling there, the macOS CI job also makes a
 test disk image, `papo-tui-<version>-macos-aarch64-test.dmg`, and attaches it to
-the run as the **macos-test-dmg-aarch64** artifact. Locally, after a build:
+the run as the **macos-test-dmg-aarch64** artifact. In a release, once the
+suite has passed, the same script with `--release` makes
+`papo-tui-<version>-macos-aarch64.dmg`, which the release publishes. Locally, after a build:
 
 ```sh
 python dist/macos_bundle.py --build build/release --prefix build/release-deps --output build/macos-test
@@ -329,8 +332,8 @@ the same layout as the Linux archive), copies every library that is not part of
 macOS, rewrites their references relative to each file, signs everything ad hoc
 and adds a link to Applications. It then loads each library and module of the
 app in a separate process and stops, naming the file and dyld's error, when
-macOS would refuse one of them. It is not notarized and is no release asset:
-it has no update channel, and its `READ ME FIRST.txt` explains how to open it
+macOS would refuse one of them. It is not notarized by Apple, which needs a
+paid developer account, and it has no update channel, and its `READ ME FIRST.txt` explains how to open it
 with `xattr -dr com.apple.quarantine` and how to make the `papo-tui` command
 available, by linking `Contents/Resources/papo-tui/bin/papo-tui` into
 `/usr/local/bin`. Double-clicking the app opens the program in the default

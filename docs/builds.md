@@ -12,6 +12,7 @@ with `--version`. Graphics features depend on the terminal's capabilities.
 | AppImage | Linux with glibc 2.39+, x86_64/ARM64 | `.AppImage` file |
 | Flatpak | Linux with Flatpak, x86_64/ARM64 | `flatpak run io.github.prodesert22.PapoTUI` |
 | ZIP/installer | Windows 11, x86_64/ARM64 | `papo-tui.exe` |
+| Disk image | macOS 15 or later, Apple Silicon | **Papo TUI** in Applications, or `papo-tui` |
 | Termux DEB | Android 9+, standard Termux, ARM64 | `papo-tui` |
 
 DEB/RPM/Arch packages are installed through the package manager. AppImage and

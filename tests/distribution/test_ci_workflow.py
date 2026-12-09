@@ -57,8 +57,10 @@ class WorkflowTests(unittest.TestCase):
         )
         self.assertEqual(
             set(jobs["required"]["needs"]),
-            {"quality", "linux", "windows", "package", "instrumentation"},
+            {"quality", "linux", "windows", "macos", "package", "instrumentation"},
         )
+        # macOS tests every pull request on ARM64 and makes the release's disk image.
+        self.assertNotIn("if", jobs["macos"])
         self.assertIn("!inputs.release", jobs["linux"]["if"])
         self.assertIn("inputs.release", jobs["package"]["if"])
         self.assertNotIn("!inputs.release", jobs["package"]["if"])
@@ -112,13 +114,13 @@ class WorkflowTests(unittest.TestCase):
 
     def test_final_gate_rejects_failure_cancellation_and_unexpected_skips(self):
         gate = WORKFLOW["jobs"]["required"]["steps"][0]["run"]
-        names = ("QUALITY", "LINUX", "WINDOWS", "PACKAGE", "INSTRUMENTATION")
+        names = ("QUALITY", "LINUX", "WINDOWS", "MACOS", "PACKAGE", "INSTRUMENTATION")
         expected = {
-            "false": ("success", "success", "success", "skipped", "success"),
-            "true": ("success", "skipped", "success", "success", "skipped"),
+            "false": ("success", "success", "success", "success", "skipped", "success"),
+            "true": ("success", "skipped", "success", "success", "success", "skipped"),
         }
         for release, wanted in expected.items():
-            for statuses in product(("success", "failure", "cancelled", "skipped"), repeat=5):
+            for statuses in product(("success", "failure", "cancelled", "skipped"), repeat=6):
                 env = dict(os.environ, RELEASE=release, **dict(zip(names, statuses)))
                 result = subprocess.run(
                     ["bash", "-e", "-c", gate], env=env, capture_output=True, timeout=3

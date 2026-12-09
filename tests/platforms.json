@@ -88,7 +88,7 @@
   "tests/terminal/test_installed.py": {
     "linux": "Runs against installed packages in release verification",
     "windows": "Runs against installed packages in release verification",
-    "macos": "Runs against installed packages in release verification; there is no macOS package yet"
+    "macos": "Runs against the Linux and Windows packages a release verification installs; the macOS disk image is checked by its bundle loading check"
   },
   "tests/terminal/test_media_backends.py": {
     "windows": "POSIX terminal/media or Linux desktop fixture; native ConPTY scenarios are registered separately"

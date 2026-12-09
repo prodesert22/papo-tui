@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Make a test disk image of a macOS build: Papo TUI.app with its libraries, ad hoc signed.
+"""Make the disk image of a macOS build: Papo TUI.app with its libraries, ad hoc signed.
 
-This is a build to try the program on a Mac, not a release package: nothing publishes it, it
-carries no update channel and it is not notarized, so macOS asks before opening it once.
+CI makes one for every run, named -test, to try a branch on a Mac; with --release it is the
+release asset, papo-tui-<version>-macos-aarch64.dmg. It is not notarized by Apple, so macOS asks
+before opening it the first time, and it carries no update channel.
 
 The tree that `cmake --install` writes keeps its Linux layout inside the bundle, under
 Contents/Resources/papo-tui, so the program finds its media helper, modules, voice plugins and data
@@ -97,7 +98,7 @@ fi
 
 /usr/bin/open "$program" || exec /usr/bin/open -a Terminal "$program"
 """
-README = """Papo TUI for macOS (Apple Silicon) - test build
+README = """Papo TUI for macOS (Apple Silicon){kind}
 =================================================
 
 1. Drag "Papo TUI" to Applications.
@@ -115,15 +116,16 @@ README = """Papo TUI for macOS (Apple Silicon) - test build
        sudo ln -sf "/Applications/Papo TUI.app/Contents/Resources/papo-tui/bin/papo-tui" \
            /usr/local/bin/papo-tui
 
-Copying uses the macOS clipboard, Ctrl+V pastes files copied in Finder, images and text, and
-attaching or saving a file opens the Finder's dialog. Notifications appear in Notification
-Center under "Script Editor" (allow them in System Settings > Notifications if they do not show).
-Not available on macOS yet: voice calls and saved sessions. Images use terminal graphics in kitty,
-Ghostty, WezTerm and iTerm2, and colored characters in Terminal.
+Notifications appear in Notification Center under "Papo TUI": allow them when macOS asks.
+Voice calls ask for the Microphone, and sharing the screen or its sound for Screen Recording,
+for your terminal application: allow them in System Settings > Privacy & Security, then reopen
+the terminal. Sessions are kept in the login keychain. Images use terminal graphics in kitty,
+Ghostty, WezTerm and iTerm2, and colored characters in Terminal. To update, download the new
+disk image and drag the app over the old one.
 
 ---
 
-Papo TUI para macOS (Apple Silicon) - build de teste: arraste "Papo TUI" para Aplicativos e, antes
+Papo TUI para macOS (Apple Silicon){kind_pt}: arraste "Papo TUI" para Aplicativos e, antes
 de abrir pela primeira vez, rode no Terminal:
     xattr -dr com.apple.quarantine "/Applications/Papo TUI.app"
 Na primeira abertura, o app oferece instalar o comando papo-tui para o terminal.
@@ -323,6 +325,9 @@ def main():
     parser.add_argument("--build", type=Path, required=True, help="configured and built CMake tree")
     parser.add_argument("--prefix", type=Path, required=True, help="private dependency prefix")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--release", action="store_true", help="name and describe it as the release asset"
+    )
     args = parser.parse_args()
     build, prefix = args.build.resolve(), args.prefix.resolve()
     full_version = version(build)
@@ -403,8 +408,12 @@ def main():
         check_loading(app)
         run(tree / "bin/papo-tui", "--version")
         (staging / "Applications").symlink_to("/Applications")
-        (staging / "READ ME FIRST.txt").write_text(README, encoding="utf-8")
-        target = args.output / f"papo-tui-{full_version}-macos-aarch64-test.dmg"
+        readme = README.replace("{kind}", "" if args.release else " - test build").replace(
+            "{kind_pt}", "" if args.release else " - build de teste"
+        )
+        (staging / "READ ME FIRST.txt").write_text(readme, encoding="utf-8")
+        suffix = "" if args.release else "-test"
+        target = args.output / f"papo-tui-{full_version}-macos-aarch64{suffix}.dmg"
         disk_image(staging, target)
     print(f"Wrote {target}", flush=True)
 
